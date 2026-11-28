@@ -75,11 +75,14 @@ export function deriveTitle(title: string, body: string): string {
 /** Tope de caracteres del título automático que arma el editor. */
 export const NOTA_TITULO_AUTO_MAX = 60
 
+/** Mínimo de texto con sentido para gastar un LLM redactando el título. */
+export const NOTAS_TITULO_LLM_MIN = 12
+
 /**
- * Título sugerido desde el texto: la primera línea y, si pasa del tope,
- * recortada en el último espacio antes del límite con «…». Lo usa el editor
- * para llenar el título mientras se escribe; `deriveTitle` sigue siendo el
- * respaldo del servidor cuando el título llega vacío.
+ * Título provisional desde el texto (SIN IA): la primera línea y, si pasa
+ * del tope, recortada en el último espacio antes del límite con «…». Es lo
+ * que muestra el editor mientras el LLM redacta el título bueno y el
+ * respaldo cuando el LLM no está configurado o falla.
  */
 export function tituloAutomatico(body: string): string {
   const primeraLinea = body.trimStart().split(/\r?\n/, 1)[0]?.trim() ?? ""
@@ -91,6 +94,23 @@ export function tituloAutomatico(body: string): string {
       ? base.slice(0, espacio)
       : base
   return `${recorte.trimEnd()}…`
+}
+
+/**
+ * Sanitiza la salida del LLM que redacta el título: sin comillas que lo
+ * envuelvan, sin punto final, saltos/espacios colapsados y tope de
+ * caracteres. Vacío o sin sustancia → null (el editor conserva el
+ * provisional local).
+ */
+export function limpiarTituloLLM(raw: unknown): string | null {
+  if (typeof raw !== "string") return null
+  let titulo = raw.replace(/\s+/g, " ").trim()
+  // Comillas envolventes (una o ambas paredes, repetidas).
+  titulo = titulo.replace(/^[«"']+/u, "").replace(/[»"']+$/u, "")
+  // Punto final suelto (el «…» de un título truncado se conserva).
+  titulo = titulo.replace(/\.$/u, "").trim()
+  if (!titulo || !/\p{L}/u.test(titulo)) return null
+  return titulo.slice(0, NOTA_TITLE_MAX)
 }
 
 /** Texto truncado para el listado (sin elipsis: el estilo la agrega). */

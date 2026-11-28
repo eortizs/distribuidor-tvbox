@@ -21,6 +21,7 @@ import {
   NOTA_BODY_MAX,
   NOTA_TITLE_MAX,
   NOTAS_BUSQUEDA_MIN,
+  NOTAS_TITULO_LLM_MIN,
   previewBody,
   tituloAutomatico,
   type Nota,
@@ -75,11 +76,11 @@ import { useSpeechRecognition } from "@/hooks/use-speech-recognition"
 /**
  * Módulo Notas: lista de notas propias con búsqueda, fijar y borrado con
  * confirmación; el editor es un sheet con dictado por voz, el textarea es
- * el campo principal (foco al abrir) y el título se llena solo con la
- * primera línea del texto mientras se escribe. El servidor es la fuente de
- * verdad: el listado viaja truncado y el cuerpo completo se pide al abrir
- * el editor; la edición exige la `version` conocida y un 409 ofrece
- * recargar la nota vigente en lugar de pisar cambios ajenos.
+ * el campo principal (foco al abrir) y el título lo redacta un LLM con el
+ * contexto del texto (provisional local: la primera línea). El servidor es
+ * la fuente de verdad: el listado viaja truncado y el cuerpo completo se
+ * pide al abrir el editor; la edición exige la `version` conocida y un 409
+ * ofrece recargar la nota vigente en lugar de pisar cambios ajenos.
  */
 
 type Aviso = { tipo: "info" | "error"; texto: string } | null
@@ -169,6 +170,17 @@ export function Notas({
   // estado guarda SOLO el título manual y el efectivo se deriva en render.
   // Vaciar el campo devuelve el automático.
   const [tituloTocado, setTituloTocado] = React.useState(false)
+  // Título redactado por el LLM para un borrador concreto ({ texto, title }):
+  // vigente SOLO mientras el texto del borrador sea exactamente el que lo
+  // produjo (si el cuerpo cambia, vuelve el provisional local hasta que la
+  // siguiente redacción llegue). `tituloFallo` alimenta el aviso de
+  // respaldo cuando el LLM no está disponible.
+  const [tituloLLM, setTituloLLM] = React.useState<{
+    texto: string
+    title: string
+  } | null>(null)
+  const [generandoTitulo, setGenerandoTitulo] = React.useState(false)
+  const [tituloFallo, setTituloFallo] = React.useState(false)
   const [borradorTexto, setBorradorTexto] = React.useState("")
   const [cargandoNota, setCargandoNota] = React.useState(false)
   const [guardando, setGuardando] = React.useState(false)
@@ -229,6 +241,54 @@ export function Notas({
     const raf = requestAnimationFrame(() => textareaRef.current?.focus())
     return () => cancelAnimationFrame(raf)
   }, [editorAbierto, cargandoNota])
+
+  // Redacción del título por LLM: 1.2 s después del último cambio del texto
+  // (con sustancia y sin dictado en curso) pide el título al servidor. La
+  // guardia de secuencia descarta respuestas de borradores ya sustituidos;
+  // un giro de guardia (título manual, dictado, carga, sheet cerrado) deja
+  // de atender lo que venga. Sin modelo configurado o con fallo, el editor
+  // conserva el provisional local y el aviso lo explica.
+  const tituloSeqRef = React.useRef(0)
+  React.useEffect(() => {
+    if (
+      !editorAbierto ||
+      tituloTocado ||
+      cargandoNota ||
+      dictating ||
+      borradorTexto.trim().length < NOTAS_TITULO_LLM_MIN
+    ) {
+      tituloSeqRef.current += 1
+      return
+    }
+    const timer = setTimeout(async () => {
+      const seq = ++tituloSeqRef.current
+      const texto = borradorTexto.trim()
+      setGenerandoTitulo(true)
+      try {
+        const response = await fetch("/api/notas/titulo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ body: texto }),
+        })
+        const body = await leerRespuesta(response)
+        if (seq !== tituloSeqRef.current) return
+        const title = (
+          body as { data?: { title?: unknown } } | null
+        )?.data?.title
+        if (response.ok && body?.ok && typeof title === "string" && title.trim()) {
+          setTituloLLM({ texto, title })
+          setTituloFallo(false)
+        } else {
+          setTituloFallo(true)
+        }
+      } catch {
+        if (seq === tituloSeqRef.current) setTituloFallo(true)
+      } finally {
+        if (seq === tituloSeqRef.current) setGenerandoTitulo(false)
+      }
+    }, 1200)
+    return () => clearTimeout(timer)
+  }, [editorAbierto, tituloTocado, cargandoNota, dictating, borradorTexto])
 
   const termino = busqueda.trim()
   const buscando = termino.length >= NOTAS_BUSQUEDA_MIN
@@ -324,6 +384,10 @@ export function Notas({
       return
     }
     if (guardando) return
+    // El dictado pausa la redacción del título (el efecto no corre con
+    // dictating): un aviso o redacción en vuelo queda desatendida.
+    setGenerandoTitulo(false)
+    setTituloFallo(false)
     dictationBaseRef.current = borradorTexto
     startDictation()
   }, [
@@ -345,11 +409,13 @@ export function Notas({
     setBorradorTexto(next)
   }
 
-  /** Título editado a mano: con algo escrito el automático se retira;
-   * vaciar el campo lo vuelve a activar. */
+  /** Título editado a mano: con algo escrito el automático (LLM incluido)
+   * se retira; vaciar el campo lo vuelve a activar. */
   const editarTitulo = (next: string) => {
     setBorradorTitulo(next)
     setTituloTocado(next.trim() !== "")
+    setGenerandoTitulo(false)
+    setTituloFallo(false)
   }
 
   const abrirNueva = () => {
@@ -358,6 +424,9 @@ export function Notas({
     setBorradorTitulo("")
     setBorradorTexto("")
     setTituloTocado(false)
+    setTituloLLM(null)
+    setGenerandoTitulo(false)
+    setTituloFallo(false)
     setEditor({ modo: "nueva", nota: null })
   }
 
@@ -368,6 +437,10 @@ export function Notas({
     // el cuerpo cambie (con el campo vacío vuelve a activarse).
     setTituloTocado(nota.title.trim() !== "")
     setBorradorTitulo(nota.title)
+    setBorradorTexto(nota.body)
+    setTituloLLM(null)
+    setGenerandoTitulo(false)
+    setTituloFallo(false)
     setBorradorTexto(nota.body)
     setEditor({ modo: "editar", nota: null, notaId: nota.id })
     setCargandoNota(true)
@@ -405,19 +478,27 @@ export function Notas({
     setEditor(null)
     setAvisoEditor(null)
     setConflicto(false)
+    setTituloLLM(null)
+    setGenerandoTitulo(false)
+    setTituloFallo(false)
   }
 
   const notaAbierta =
     editor && editor.modo === "editar" ? editor.nota : null
 
-  // Título efectivo del borrador: el escrito a mano, o el automático con la
-  // primera línea del texto mientras no haya uno propio. Derivado en render
-  // (sin efecto ni estado espejo): el dictado y las ediciones del cuerpo lo
-  // actualizan solos. En edición el título guardado manda y no se reescribe
-  // con cambios del cuerpo — salvo que el usuario vacíe el campo.
+  // Título efectivo del borrador, en cadena: el escrito a mano → el
+  // redactado por el LLM para ESTE texto exacto → el provisional local
+  // (primera línea). Derivado en render (sin efecto ni estado espejo): el
+  // dictado y las ediciones del cuerpo lo actualizan solos. En edición el
+  // título guardado manda y no se reescribe con cambios del cuerpo — salvo
+  // que el usuario vacíe el campo.
+  const tituloLLMVigente =
+    tituloLLM !== null && tituloLLM.texto === borradorTexto.trim()
+      ? tituloLLM.title
+      : null
   const tituloEfectivo =
     editorAbierto && !tituloTocado
-      ? tituloAutomatico(borradorTexto)
+      ? (tituloLLMVigente ?? tituloAutomatico(borradorTexto))
       : borradorTitulo
 
   const puedeGuardar =
@@ -515,6 +596,9 @@ export function Notas({
       )
       setTituloTocado(true)
       setBorradorTitulo(completa.title)
+      setTituloLLM(null)
+      setGenerandoTitulo(false)
+      setTituloFallo(false)
       setBorradorTexto(completa.body)
       setConflicto(false)
       setAvisoEditor(null)
@@ -813,8 +897,8 @@ export function Notas({
               {editor?.modo === "nueva" ? "Nueva nota" : "Editar nota"}
             </SheetTitle>
             <SheetDescription>
-              El título se crea automáticamente con tu texto; edítalo si
-              prefieres otro.
+              El título se redacta automáticamente con IA a partir de tu
+              texto; edítalo si prefieres otro.
             </SheetDescription>
           </SheetHeader>
           <div className="flex flex-col gap-4 px-4 pb-6">
@@ -825,13 +909,34 @@ export function Notas({
               </div>
             ) : (
               <>
-                <Input
-                  aria-label="Título de la nota"
-                  placeholder="Título (opcional)"
-                  value={tituloEfectivo}
-                  maxLength={NOTA_TITLE_MAX}
-                  onChange={(event) => editarTitulo(event.target.value)}
-                />
+                <div className="flex flex-col gap-1">
+                  <Input
+                    aria-label="Título de la nota"
+                    placeholder="Título (opcional)"
+                    value={tituloEfectivo}
+                    maxLength={NOTA_TITLE_MAX}
+                    onChange={(event) => editarTitulo(event.target.value)}
+                  />
+                  {editorAbierto && !tituloTocado && generandoTitulo ? (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      Redactando título…
+                    </p>
+                  ) : null}
+                  {editorAbierto && !tituloTocado && !generandoTitulo && tituloFallo ? (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      No se pudo redactar el título con IA; se usa la primera
+                      línea.
+                    </p>
+                  ) : null}
+                </div>
                 <div className="flex flex-col gap-1.5">
                   {/* El botón de dictar vive dentro de la caja, abajo a la
                       derecha (patrón de lista-compras). */}

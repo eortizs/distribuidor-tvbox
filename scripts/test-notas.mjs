@@ -12,12 +12,14 @@ import assert from "node:assert/strict"
 import {
   deriveTitle,
   esNotaIdValido,
+  limpiarTituloLLM,
   notaDeRow,
   NOTA_BODY_MAX,
   NOTA_PREVIEW_CHARS,
   NOTA_TITULO_AUTO_MAX,
   NOTA_TITLE_MAX,
   NOTAS_BUSQUEDA_MIN,
+  NOTAS_TITULO_LLM_MIN,
   patronBusqueda,
   previewBody,
   previewDeRow,
@@ -89,6 +91,46 @@ check("una línea justo en el tope no se recorta ni lleva «…»", () => {
   const exacta = "a ".repeat(29) + "aa"
   assert.equal(exacta.length, NOTA_TITULO_AUTO_MAX)
   assert.equal(tituloAutomatico(exacta), exacta)
+})
+
+/* ----------------------------- limpiarTituloLLM --------------------------- */
+
+check("el título del LLM llega limpio si viene envuelto en comillas", () => {
+  assert.equal(limpiarTituloLLM("«Configuración del negocio»"), "Configuración del negocio")
+  assert.equal(limpiarTituloLLM('"Configuración del negocio"'), "Configuración del negocio")
+  assert.equal(limpiarTituloLLM("'Configuración del negocio'"), "Configuración del negocio")
+  assert.equal(limpiarTituloLLM('"Solo la derecha"'), "Solo la derecha")
+})
+
+check("el punto final se quita; los puntos suspensivos se conservan", () => {
+  assert.equal(limpiarTituloLLM("Compra del sábado."), "Compra del sábado")
+  assert.equal(limpiarTituloLLM("Pendiente…"), "Pendiente…")
+})
+
+check("saltos y espacios se colapsan a uno", () => {
+  assert.equal(
+    limpiarTituloLLM("Título\n\ncon  saltos   raros"),
+    "Título con saltos raros"
+  )
+})
+
+check("salida sin sustancia o de otro tipo vale null", () => {
+  assert.equal(limpiarTituloLLM(""), null)
+  assert.equal(limpiarTituloLLM("   "), null)
+  assert.equal(limpiarTituloLLM("12345"), null)
+  assert.equal(limpiarTituloLLM("???"), null)
+  assert.equal(limpiarTituloLLM(null), null)
+  assert.equal(limpiarTituloLLM(42), null)
+  assert.equal(limpiarTituloLLM(undefined), null)
+})
+
+check("el título del LLM se recorta al tope de caracteres", () => {
+  const larga = "x".repeat(NOTA_TITLE_MAX + 30)
+  assert.equal(limpiarTituloLLM(larga).length, NOTA_TITLE_MAX)
+})
+
+check("el mínimo de texto para el LLM es 12 caracteres", () => {
+  assert.equal(NOTAS_TITULO_LLM_MIN, 12)
 })
 
 /* --------------------------- validarNotaInput ---------------------------- */
