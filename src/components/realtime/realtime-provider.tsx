@@ -23,6 +23,7 @@ export type RealtimeKind =
   | "notifications"
   | "alerts"
   | "assistant"
+  | "notas"
 
 export type RealtimeStatus = "connecting" | "live" | "offline"
 
@@ -69,6 +70,7 @@ const KINDS: RealtimeKind[] = [
   "notifications",
   "alerts",
   "assistant",
+  "notas",
 ]
 
 function parseMessage(event: Event): RealtimeMessage | null {

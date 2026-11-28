@@ -26,6 +26,24 @@ import { AppError } from "@/server/umejson/types"
 
 const NOTA_COLUMNS = `id, user_id, title, body, pinned, version, created_at, updated_at`
 
+/**
+ * Tiempo real: otras pestañas/dispositivos refrescan el listado en vivo.
+ * Solo-del-dueño (`distribuidorId` = user_id; el SSE lo compara contra la
+ * sesión) y tras el COMMIT: el pool publica en otra conexión y jamás
+ * avisaría de una escritura que aún no existe.
+ */
+function notifyNotasChanged(userId: string, notaId: string): void {
+  import("@/server/realtime/bus")
+    .then(({ publishRealtimeDetached }) =>
+      publishRealtimeDetached({
+        kind: "notas",
+        distribuidorId: userId,
+        entityId: notaId,
+      })
+    )
+    .catch(() => undefined)
+}
+
 /** Renglones del listado: orden fijadas primero, luego últimas editadas. */
 export async function listarNotas(
   userId: string,
@@ -64,7 +82,7 @@ export async function crearNota(
   userId: string,
   input: NotaInput
 ): Promise<Nota> {
-  return withTransaction(async (client) => {
+  const nota = await withTransaction(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
       userId,
     ])
@@ -88,6 +106,8 @@ export async function crearNota(
     )
     return notaDeRow(rows[0])
   })
+  notifyNotasChanged(userId, nota.id)
+  return nota
 }
 
 /**
@@ -103,7 +123,7 @@ export async function actualizarNota(
   version: number
 ): Promise<Nota> {
   if (!esNotaIdValido(id)) throw notaNoEncontrada()
-  return withTransaction(async (client) => {
+  const actualizada = await withTransaction(async (client) => {
     const { rows } = await client.query(
       `SELECT ${NOTA_COLUMNS} FROM notes
         WHERE id = $1::uuid AND user_id = $2::uuid
@@ -130,6 +150,8 @@ export async function actualizarNota(
     )
     return notaDeRow(actualizadas[0])
   })
+  notifyNotasChanged(userId, actualizada.id)
+  return actualizada
 }
 
 /** Borra la nota. 404 si no existe o es de otro usuario. */
@@ -140,6 +162,7 @@ export async function eliminarNota(userId: string, id: string): Promise<void> {
     [id, userId]
   )
   if ((result.rowCount ?? 0) === 0) throw notaNoEncontrada()
+  notifyNotasChanged(userId, id)
 }
 
 function notaNoEncontrada(): AppError {

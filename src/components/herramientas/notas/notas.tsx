@@ -71,6 +71,7 @@ import {
 } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
+import { useRealtimeEvent } from "@/hooks/use-realtime"
 import { useSpeechRecognition } from "@/hooks/use-speech-recognition"
 
 /**
@@ -160,6 +161,10 @@ export function Notas({
   cargaFallida: boolean
 }) {
   const [todas, setTodas] = React.useState<NotaPreview[] | null>(inicial)
+  // Snapshot RSC vigente: se compara por identidad para ADOPTAR en render el
+  // snapshot nuevo que trae `router.refresh()` (eventos realtime de otros
+  // dispositivos y vuelta de segundo plano en móvil), sin segunda descarga.
+  const [servidor, setServidor] = React.useState(inicial)
   const [cargando, setCargando] = React.useState(false)
   const [aviso, setAviso] = React.useState<Aviso>(null)
   const [busqueda, setBusqueda] = React.useState("")
@@ -298,6 +303,17 @@ export function Notas({
     setTodas(ordenar(lista))
   }
 
+  // Adopción del snapshot del servidor EN RENDER (no en effects): cuando la
+  // RSC entrega un listado nuevo (refresh del provider realtime — eventos de
+  // otros dispositivos, reconexión del canal o vuelta de segundo plano en
+  // móvil) se adopta directo, sin segunda descarga. El snapshot es SIEMPRE
+  // el listado completo sin filtrar: con búsqueda activa solo refresca
+  // `todas`, jamás pisa `resultados`.
+  if (servidor !== inicial) {
+    setServidor(inicial)
+    if (inicial !== null) aplicarTodas(inicial)
+  }
+
   /**
    * Recarga silenciosa tras una mutación, con guardia de secuencia. Con
    * búsqueda activa refresca TAMBIÉN la lista completa: una nota ajena
@@ -373,6 +389,16 @@ export function Notas({
     }, 300)
     return () => clearTimeout(timer)
   }, [buscando, termino])
+
+  // Tiempo real (web y PWA comparten el mismo canal SSE del dashboard):
+  // una mutación de notas de ESTE usuario desde otro dispositivo o pestaña
+  // refresca el listado en silencio (guardia de secuencia incluida). La
+  // nota abierta en el editor no se toca: la protege el compare-and-swap
+  // (409 con «Recargar la nota actual»).
+  const alEventoNotas = React.useCallback(() => {
+    void recargar()
+  }, [recargar])
+  useRealtimeEvent(["notas"], alEventoNotas)
 
   const toggleDictation = React.useCallback(() => {
     if (dictating) {

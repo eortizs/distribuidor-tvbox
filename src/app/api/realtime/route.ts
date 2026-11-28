@@ -49,14 +49,15 @@ function inScope(scope: SessionScope, event: RealtimeEvent): boolean {
   if (event.tenantId !== undefined && event.tenantId !== scope.tenantId) {
     return false
   }
-  // Preferencias, notificaciones, alertas y conversación del asistente: solo
-  // las del propio usuario, sea cual sea el rol — ni siquiera un admin recibe
-  // las de otras cuentas.
+  // Preferencias, notificaciones, alertas, conversación del asistente y
+  // notas: solo las del propio usuario, sea cual sea el rol — ni siquiera
+  // un admin recibe las de otras cuentas.
   if (
     event.kind === "prefs" ||
     event.kind === "notifications" ||
     event.kind === "alerts" ||
-    event.kind === "assistant"
+    event.kind === "assistant" ||
+    event.kind === "notas"
   ) {
     return event.distribuidorId === scope.userId
   }

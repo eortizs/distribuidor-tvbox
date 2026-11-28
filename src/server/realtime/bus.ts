@@ -29,6 +29,7 @@ export type RealtimeKind =
   | "notifications"
   | "alerts"
   | "assistant"
+  | "notas"
 
 export interface RealtimeEvent {
   kind: RealtimeKind
@@ -107,6 +108,7 @@ const KIND_REGISTRY: Record<RealtimeKind, true> = {
   notifications: true,
   alerts: true,
   assistant: true,
+  notas: true,
 }
 
 function parsePayload(raw: string | undefined): RealtimeEvent | null {
