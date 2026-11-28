@@ -15,11 +15,13 @@ import {
   notaDeRow,
   NOTA_BODY_MAX,
   NOTA_PREVIEW_CHARS,
+  NOTA_TITULO_AUTO_MAX,
   NOTA_TITLE_MAX,
   NOTAS_BUSQUEDA_MIN,
   patronBusqueda,
   previewBody,
   previewDeRow,
+  tituloAutomatico,
   validarNotaInput,
   validarVersion,
 } from "../src/lib/notas.ts"
@@ -53,6 +55,40 @@ check("título escrito largo también se recorta", () => {
 
 check("sin título ni texto la nota es inválida (cadena vacía)", () => {
   assert.equal(deriveTitle("   ", "  \n  "), "")
+})
+
+/* ---------------------------- tituloAutomatico ---------------------------- */
+
+check("el título automático es la primera línea íntegra si cabe", () => {
+  assert.equal(tituloAutomatico("Compras del sábado\nresto"), "Compras del sábado")
+  assert.equal(tituloAutomatico("  Con espacios iniciales  "), "Con espacios iniciales")
+})
+
+check("el título automático de un cuerpo vacío es vacío", () => {
+  assert.equal(tituloAutomatico(""), "")
+  assert.equal(tituloAutomatico("   "), "")
+  assert.equal(tituloAutomatico("\n\nCompras"), "Compras")
+})
+
+check("la primera línea larga se recorta en el último espacio con «…»", () => {
+  const larga =
+    "Compra de ingredientes para la fiesta de cumpleaños de mi hija mayor este fin de semana"
+  const titulo = tituloAutomatico(larga)
+  assert.ok(titulo.length <= NOTA_TITULO_AUTO_MAX + 1, titulo)
+  assert.ok(titulo.endsWith("…"), titulo)
+  // El recorte termina justo antes de un espacio del texto original.
+  assert.ok(larga.startsWith(titulo.slice(0, -1) + " "), "cortó a mitad de palabra")
+})
+
+check("una sola palabra larguísima se corta duro con «…»", () => {
+  const titulo = tituloAutomatico("x".repeat(100))
+  assert.equal(titulo, `${"x".repeat(NOTA_TITULO_AUTO_MAX)}…`)
+})
+
+check("una línea justo en el tope no se recorta ni lleva «…»", () => {
+  const exacta = "a ".repeat(29) + "aa"
+  assert.equal(exacta.length, NOTA_TITULO_AUTO_MAX)
+  assert.equal(tituloAutomatico(exacta), exacta)
 })
 
 /* --------------------------- validarNotaInput ---------------------------- */

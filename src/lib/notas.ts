@@ -72,6 +72,27 @@ export function deriveTitle(title: string, body: string): string {
   return primeraLinea.trim().slice(0, NOTA_TITLE_MAX)
 }
 
+/** Tope de caracteres del título automático que arma el editor. */
+export const NOTA_TITULO_AUTO_MAX = 60
+
+/**
+ * Título sugerido desde el texto: la primera línea y, si pasa del tope,
+ * recortada en el último espacio antes del límite con «…». Lo usa el editor
+ * para llenar el título mientras se escribe; `deriveTitle` sigue siendo el
+ * respaldo del servidor cuando el título llega vacío.
+ */
+export function tituloAutomatico(body: string): string {
+  const primeraLinea = body.trimStart().split(/\r?\n/, 1)[0]?.trim() ?? ""
+  if (primeraLinea.length <= NOTA_TITULO_AUTO_MAX) return primeraLinea
+  const base = primeraLinea.slice(0, NOTA_TITULO_AUTO_MAX)
+  const espacio = base.lastIndexOf(" ")
+  const recorte =
+    espacio >= Math.floor(NOTA_TITULO_AUTO_MAX / 2)
+      ? base.slice(0, espacio)
+      : base
+  return `${recorte.trimEnd()}…`
+}
+
 /** Texto truncado para el listado (sin elipsis: el estilo la agrega). */
 export function previewBody(body: string): string {
   return body.slice(0, NOTA_PREVIEW_CHARS)

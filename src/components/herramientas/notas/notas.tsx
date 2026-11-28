@@ -22,6 +22,7 @@ import {
   NOTA_TITLE_MAX,
   NOTAS_BUSQUEDA_MIN,
   previewBody,
+  tituloAutomatico,
   type Nota,
   type NotaPreview,
 } from "@/lib/notas"
@@ -73,10 +74,12 @@ import { useSpeechRecognition } from "@/hooks/use-speech-recognition"
 
 /**
  * Módulo Notas: lista de notas propias con búsqueda, fijar y borrado con
- * confirmación; el editor es un sheet con dictado por voz. El servidor es
- * la fuente de verdad: el listado viaja truncado y el cuerpo completo se
- * pide al abrir el editor; la edición exige la `version` conocida y un 409
- * ofrece recargar la nota vigente en lugar de pisar cambios ajenos.
+ * confirmación; el editor es un sheet con dictado por voz, el textarea es
+ * el campo principal (foco al abrir) y el título se llena solo con la
+ * primera línea del texto mientras se escribe. El servidor es la fuente de
+ * verdad: el listado viaja truncado y el cuerpo completo se pide al abrir
+ * el editor; la edición exige la `version` conocida y un 409 ofrece
+ * recargar la nota vigente en lugar de pisar cambios ajenos.
  */
 
 type Aviso = { tipo: "info" | "error"; texto: string } | null
@@ -162,6 +165,10 @@ export function Notas({
   const [resultados, setResultados] = React.useState<NotaPreview[] | null>(null)
   const [editor, setEditor] = React.useState<Editor>(null)
   const [borradorTitulo, setBorradorTitulo] = React.useState("")
+  // El título es automático hasta que el usuario escribe uno propio: el
+  // estado guarda SOLO el título manual y el efectivo se deriva en render.
+  // Vaciar el campo devuelve el automático.
+  const [tituloTocado, setTituloTocado] = React.useState(false)
   const [borradorTexto, setBorradorTexto] = React.useState("")
   const [cargandoNota, setCargandoNota] = React.useState(false)
   const [guardando, setGuardando] = React.useState(false)
@@ -212,6 +219,16 @@ export function Notas({
     if (!dictationError) return
     toast.error(dictationError)
   }, [dictationError])
+
+  // El textarea es el campo principal: `initialFocus` del sheet lo enfoca al
+  // abrir, y este efecto lo re-enfoca cuando la nota completa llega después
+  // (edición: el textarea no está montado durante la carga).
+  const editorAbierto = editor !== null
+  React.useEffect(() => {
+    if (!editorAbierto || cargandoNota) return
+    const raf = requestAnimationFrame(() => textareaRef.current?.focus())
+    return () => cancelAnimationFrame(raf)
+  }, [editorAbierto, cargandoNota])
 
   const termino = busqueda.trim()
   const buscando = termino.length >= NOTAS_BUSQUEDA_MIN
@@ -328,17 +345,28 @@ export function Notas({
     setBorradorTexto(next)
   }
 
+  /** Título editado a mano: con algo escrito el automático se retira;
+   * vaciar el campo lo vuelve a activar. */
+  const editarTitulo = (next: string) => {
+    setBorradorTitulo(next)
+    setTituloTocado(next.trim() !== "")
+  }
+
   const abrirNueva = () => {
     setAvisoEditor(null)
     setConflicto(false)
     setBorradorTitulo("")
     setBorradorTexto("")
+    setTituloTocado(false)
     setEditor({ modo: "nueva", nota: null })
   }
 
   const abrirEdicion = async (nota: NotaPreview) => {
     setAvisoEditor(null)
     setConflicto(false)
+    // El título guardado ya existe: el automático no lo reescribe aunque
+    // el cuerpo cambie (con el campo vacío vuelve a activarse).
+    setTituloTocado(nota.title.trim() !== "")
     setBorradorTitulo(nota.title)
     setBorradorTexto(nota.body)
     setEditor({ modo: "editar", nota: null, notaId: nota.id })
@@ -382,14 +410,24 @@ export function Notas({
   const notaAbierta =
     editor && editor.modo === "editar" ? editor.nota : null
 
+  // Título efectivo del borrador: el escrito a mano, o el automático con la
+  // primera línea del texto mientras no haya uno propio. Derivado en render
+  // (sin efecto ni estado espejo): el dictado y las ediciones del cuerpo lo
+  // actualizan solos. En edición el título guardado manda y no se reescribe
+  // con cambios del cuerpo — salvo que el usuario vacíe el campo.
+  const tituloEfectivo =
+    editorAbierto && !tituloTocado
+      ? tituloAutomatico(borradorTexto)
+      : borradorTitulo
+
   const puedeGuardar =
     !guardando &&
     !cargandoNota &&
     !dictating &&
     (editor?.modo === "nueva"
-      ? deriveTitle(borradorTitulo, borradorTexto) !== ""
+      ? deriveTitle(tituloEfectivo, borradorTexto) !== ""
       : notaAbierta !== null &&
-        (borradorTitulo !== notaAbierta.title ||
+        (tituloEfectivo !== notaAbierta.title ||
           borradorTexto !== notaAbierta.body))
 
   const guardar = async () => {
@@ -404,7 +442,7 @@ export function Notas({
           method: esNueva ? "POST" : "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            title: borradorTitulo,
+            title: tituloEfectivo,
             body: borradorTexto,
             pinned: esNueva ? false : notaAbierta?.pinned === true,
             ...(esNueva ? {} : { version: notaAbierta?.version }),
@@ -475,6 +513,7 @@ export function Notas({
           ? { ...actual, nota: completa }
           : actual
       )
+      setTituloTocado(true)
       setBorradorTitulo(completa.title)
       setBorradorTexto(completa.body)
       setConflicto(false)
@@ -767,14 +806,15 @@ export function Notas({
         <SheetContent
           side="bottom"
           className="mx-auto max-w-lg gap-0 rounded-t-xl"
+          initialFocus={textareaRef}
         >
           <SheetHeader className="pr-12">
             <SheetTitle>
               {editor?.modo === "nueva" ? "Nueva nota" : "Editar nota"}
             </SheetTitle>
             <SheetDescription>
-              El título es opcional: si lo dejas vacío se toma de la primera
-              línea del texto.
+              El título se crea automáticamente con tu texto; edítalo si
+              prefieres otro.
             </SheetDescription>
           </SheetHeader>
           <div className="flex flex-col gap-4 px-4 pb-6">
@@ -788,9 +828,9 @@ export function Notas({
                 <Input
                   aria-label="Título de la nota"
                   placeholder="Título (opcional)"
-                  value={borradorTitulo}
+                  value={tituloEfectivo}
                   maxLength={NOTA_TITLE_MAX}
-                  onChange={(event) => setBorradorTitulo(event.target.value)}
+                  onChange={(event) => editarTitulo(event.target.value)}
                 />
                 <div className="flex flex-col gap-1.5">
                   {/* El botón de dictar vive dentro de la caja, abajo a la
