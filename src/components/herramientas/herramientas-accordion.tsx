@@ -329,7 +329,10 @@ export function HerramientasAccordion({
         .filter(
           (tool) =>
             (!tool.adminOnly || isAdmin) && !hiddenModules.includes(tool.href)
-        ),
+        )
+        // Listado en orden alfabético por título: insensitive a mayúsculas y
+        // acentos (sensibilidad «base», mismo criterio del buscador de arriba).
+        .sort((a, b) => a.title.localeCompare(b.title, "es", { sensitivity: "base" })),
     [modulos, isAdmin, hiddenModules]
   )
 
