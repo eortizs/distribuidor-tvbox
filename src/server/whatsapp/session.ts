@@ -207,7 +207,7 @@ export async function sendTextToJid(
   await socket.sendMessage(jid, { text })
 }
 
-/** Imagen de salida (ticket de compra PNG): buffer + caption. WhatsApp no
+/** Imagen de salida (ticket de compra JPEG): buffer + caption. WhatsApp no
  * muestra nombre de archivo para imágenes. */
 export interface WhatsAppImagenSaliente {
   data: Buffer

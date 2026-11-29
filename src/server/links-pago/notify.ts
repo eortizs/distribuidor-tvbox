@@ -77,6 +77,19 @@ function horaTicket(iso: string): string {
   }).format(new Date(iso))
 }
 
+/** Fecha y hora del depósito acreditado, en hora de México (determinista). */
+function fechaDeposito(iso: string): string {
+  return new Intl.DateTimeFormat("es-MX", {
+    timeZone: "America/Mexico_City",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(new Date(iso))
+}
+
 /** Nombre del CLIENTE para el ticket: cliente ligado a la orden (registry
  * local del negocio), si no el nombre de perfil del pagador, si no genérico. */
 async function clienteDelTicket(order: PaymentOrder): Promise<string> {
@@ -126,7 +139,7 @@ async function datosTicketCompra(
 }
 
 /**
- * Entrega al pagador el TICKET DE COMPRA como IMAGEN PNG por WhatsApp (la
+ * Entrega al pagador el TICKET DE COMPRA como IMAGEN JPEG por WhatsApp (la
  * imagen se ve con el branding de inmediato en el chat; un PDF solo muestra
  * un icono) con caption de confirmación. Es la vía ÚNICA de los dos
  * confirmadores de una orden del módulo Pedidos: la confirmación automática
@@ -160,7 +173,7 @@ export async function entregarTicketCompraAlPagador(
       body: "",
       attachment: {
         path: imagen.filePath,
-        name: `Ticket ${order.code}.webp`,
+        name: `Ticket ${order.code}.jpg`,
         mime: imagen.mime,
       },
     })
@@ -259,9 +272,9 @@ async function notifyDepositConfirmedInTenant(
   order: PaymentOrder
 ): Promise<void> {
   const pagador = order.payerPhone ? ` (WhatsApp ${maskPhone(order.payerPhone)})` : ""
-  const deposito = order.mpDepositAt
-    ? ` acreditado el ${new Date(order.mpDepositAt).toLocaleString("es-MX")}`
-    : ""
+  // Solo la fecha: los dos textos ya dicen «acreditado en tu cuenta» (antes
+  // repetían «…acreditado en tu cuenta acreditado el …»).
+  const deposito = order.mpDepositAt ? ` el ${fechaDeposito(order.mpDepositAt)}` : ""
   notifyCreator(
     order,
     "Cobro confirmado por depósito",

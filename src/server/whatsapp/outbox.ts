@@ -136,7 +136,7 @@ const SEND_TIMEOUT_MS = 60_000
 async function sendOne(row: OutboxClaimRow, tenant: DispatchTenant): Promise<void> {
   try {
     // El envío sale por el socket del tenant propietario de la fila.
-    // Filas con adjunto (ticket de compra en PNG): IMAGEN con el texto como
+    // Filas con adjunto (ticket de compra en JPEG): IMAGEN con el texto como
     // caption — el chat muestra el ticket con su branding de inmediato. Si
     // el archivo ya no está en disco (poda, limpieza), el envío degrada a
     // TEXTO en el momento — el aviso jamás se pierde.
@@ -149,7 +149,7 @@ async function sendOne(row: OutboxClaimRow, tenant: DispatchTenant): Promise<voi
         conImagen = true
         send = sendWhatsAppImage(tenant.id, row.phone, {
           data,
-          mimetype: row.fileMime ?? "image/png",
+          mimetype: row.fileMime ?? "image/jpeg",
           caption: texto,
         })
       } else {

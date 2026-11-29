@@ -5,8 +5,12 @@
  *    secciones del diseño, marco de tamaño exacto y logo incrustado.
  * 2. Captura FIEL con el núcleo REAL (`chrome-print.ts`: resolución del
  *    binario del VPS + captura vía protocolo DevTools con clip exacto y
- *    escala 2x) y compresión WEBP de entrega (ticket-imagen.ts, sharp q75):
- *    WebP válido de 840×2160 (420×1080 @2x) en POCOS KB con contenido real.
+ *    escala 2x) y compresión JPEG de entrega (ticket-imagen.ts, sharp q80):
+ *    JPEG BASELINE de 840×2160 (420×1080 @2x) en ~100 KB con contenido real.
+ *    El formato es un REQUISITO de compatibilidad, no una preferencia: un
+ *    WebP enviado como foto lo despliegan WhatsApp Web/Desktop pero no las
+ *    apps del teléfono (caso real del 28/nov, WAHA #2321), por eso la suite
+ *    fija JPEG y descarta el progresivo (el baseline es el más universal).
  *
  * Corre con Node directo (Node 24 elimina tipos al importar .ts):
  *
@@ -41,6 +45,22 @@ const skips = []
 function check(name, run) {
   run()
   passed += 1
+}
+
+/** Marcadores de un JPEG desde el SOI hasta el SOS (inicio del escaneo). */
+function jpegMarkersUntilScan(buf) {
+  const markers = []
+  let i = 2
+  while (i + 3 < buf.length) {
+    if (buf[i] !== 0xff) break
+    while (buf[i] === 0xff) i += 1
+    const marker = buf[i]
+    markers.push(marker)
+    i += 1
+    if (marker === 0xda) break
+    i += buf.readUInt16BE(i)
+  }
+  return markers
 }
 
 const DATOS = {
@@ -112,49 +132,60 @@ check("sin JavaScript en la plantilla de servidor", () => {
   assert.ok(!html.includes("<script"))
 })
 
-// ── 2. Captura WebP (núcleo real, como produce el ticket) ─────────────────
+// ── 2. Captura JPEG (núcleo real, como produce el ticket) ─────────────────
 
 const chrome = resolverChromeBin()
-let webpBuffer = null
+let jpegBuffer = null
 
 if (!chrome) {
   skips.push("imagen (sin Chrome headless disponible)")
 } else {
   // A través de generarTicketImagen: la MISMA pieza que usa producción
-  // (captura + compresión WebP + archivo en storage/tickets/).
+  // (captura + compresión JPEG + archivo en storage/tickets/).
   const generado = await generarTicketImagen(
     { ...DATOS, folio: "ZZTEST" },
     "ticket-ZZTEST"
   )
   const { readFile } = await import("node:fs/promises")
-  webpBuffer = await readFile(generado.filePath)
+  jpegBuffer = await readFile(generado.filePath)
   await rm(generado.filePath, { force: true })
 
-  check("el archivo se genera como WebP válido", () => {
-    assert.equal(generado.mime, "image/webp")
-    assert.ok(generado.fileName.endsWith(".webp"))
-    // Firma RIFF....WEBP
-    assert.equal(webpBuffer.subarray(0, 4).toString("latin1"), "RIFF")
-    assert.equal(webpBuffer.subarray(8, 12).toString("latin1"), "WEBP")
-    assert.ok(webpBuffer.length > 2_000, `peso sospechoso: ${webpBuffer.length}`)
+  check("el archivo se genera como JPEG válido", () => {
+    assert.equal(generado.mime, "image/jpeg")
+    assert.ok(generado.fileName.endsWith(".jpg"))
+    // Firma JFIF/Exif: SOI (FFD8) seguido de un marcador.
+    assert.equal(jpegBuffer.subarray(0, 2).toString("hex"), "ffd8")
+    assert.equal(jpegBuffer[2], 0xff)
+    // Cierre EOI: el archivo no está truncado.
+    assert.equal(jpegBuffer.subarray(-2).toString("hex"), "ffd9")
+    assert.ok(jpegBuffer.length > 2_000, `peso sospechoso: ${jpegBuffer.length}`)
+  })
+
+  check("el JPEG es BASELINE (SOF0, sin SOF2 de progresivo)", () => {
+    // Recorrido estructural: el SOF dice cómo está codificado el escaneo.
+    const markers = jpegMarkersUntilScan(jpegBuffer)
+    assert.ok(markers.includes(0xc0), `falta el SOF0 (baseline): ${markers.map((m) => m.toString(16)).join(" ")}`)
+    assert.ok(!markers.includes(0xc2), "el JPEG salió progresivo: debe ser baseline")
+    assert.equal(markers.at(-1), 0xda, "el recorrido debe terminar en el SOS")
   })
 
   check("dimensiones 420×1080 @2x = 840×2160", async () => {
-    const meta = await sharp(webpBuffer).metadata()
-    assert.equal(meta.format, "webp")
+    const meta = await sharp(jpegBuffer).metadata()
+    assert.equal(meta.format, "jpeg")
     assert.equal(meta.width, TICKET_ANCHO_PX * 2)
     assert.equal(meta.height, TICKET_ALTO_PX * 2)
+    assert.equal(meta.hasAlpha, false)
   })
 
   check("la imagen está COMPRIMIDA en POCOS KB (<120 KB)", () => {
-    // El PNG crudo de la misma captura pesa ~150 KB; el WebP de entrega debe
-    // quedar muy por debajo conservando el contenido.
-    assert.ok(webpBuffer.length < 120_000, `peso: ${webpBuffer.length}`)
+    // El PNG crudo de la misma captura pesa ~150 KB; el JPEG de entrega debe
+    // quedar por debajo conservando el contenido (medido: ~100 KB a q80).
+    assert.ok(jpegBuffer.length < 120_000, `peso: ${jpegBuffer.length}`)
   })
 
   check("la captura trae contenido real (fuentes y gradientes)", () => {
     // Una captura en blanco vacía queda muy por debajo de este piso.
-    assert.ok(webpBuffer.length > 10_000, `peso: ${webpBuffer.length}`)
+    assert.ok(jpegBuffer.length > 10_000, `peso: ${jpegBuffer.length}`)
   })
 
   // Datos con caracteres HTML: el escape sigue aplicando en el flujo real.
@@ -164,10 +195,10 @@ if (!chrome) {
   )
   await rm(escapado.filePath, { force: true })
   check("el flujo real genera sin lanzar con datos con caracteres HTML", () => {
-    assert.ok(escapado.filePath.endsWith(".webp"))
+    assert.ok(escapado.filePath.endsWith(".jpg"))
   })
 }
 
 await rm(tmp, { recursive: true, force: true })
 console.log(`ticket-imagen: ${passed} pruebas OK${skips.length ? ` (omitidas: ${skips.join(", ")})` : ""}`)
-if (webpBuffer) console.log(`  WebP de muestra: ${webpBuffer.length} bytes (${Math.round(webpBuffer.length / 1024)} KB)`)
+if (jpegBuffer) console.log(`  JPEG de muestra: ${jpegBuffer.length} bytes (${Math.round(jpegBuffer.length / 1024)} KB)`)

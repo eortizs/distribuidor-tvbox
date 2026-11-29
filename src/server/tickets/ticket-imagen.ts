@@ -8,15 +8,22 @@ import { capturarImagenConChrome, resolverChromeBin } from "./chrome-print"
 import { renderTicketHtml, TICKET_ALTO_PX, TICKET_ANCHO_PX, type TicketCompraDatos } from "./ticket-html"
 
 /*
- * Captura del ticket de compra como IMAGEN WEBP con el Chrome headless que
+ * Captura del ticket de compra como IMAGEN JPEG con el Chrome headless que
  * ya vive en el VPS (caché de navegadores de Playwright), vía protocolo
  * DevTools con marco de tamaño EXACTO y escala 2x — WhatsApp muestra la
  * imagen con el branding de inmediato (un PDF solo muestra un icono). La
- * captura sale PNG de Chrome y se comprime a WEBP con sharp (calidad 75:
- * ~50 KB vs ~150 KB del PNG — carga ligera en datos móviles manteniendo el
- * texto nítido). Sin dependencias nuevas. El fallo es DATO (el llamador
- * degrada al mensaje de texto de siempre — el pagador nunca se queda sin
- * aviso).
+ * captura sale PNG de Chrome y se comprime a JPEG con sharp (calidad 80:
+ * ~100 KB vs ~150 KB del PNG, sin diferencia visible a tamaño real). Sin
+ * dependencias nuevas. El fallo es DATO (el llamador degrada al mensaje de
+ * texto de siempre — el pagador nunca se queda sin aviso).
+ *
+ * SIEMPRE JPEG BASELINE, NUNCA WEBP: un WebP enviado como foto
+ * (`imageMessage` con `image/webp`) lo despliegan WhatsApp Web y Desktop
+ * (motor de Chromium) pero NO las apps del teléfono — el ticket llegaba
+ * «enviado» y visible en la computadora, ausente en el celular (28/nov;
+ * mismo síntoma documentado en WAHA #2321 con este mismo motor). WebP es el
+ * formato que WhatsApp reserva para stickers, y Baileys no transcodifica:
+ * entrega los bytes y el mimetype tal cual.
  *
  * La imagen queda en `storage/tickets/` (gitignored) porque la fila de
  * `wa_outbox` la referencia por ruta: el dispatcher puede reenviarla en los
@@ -25,22 +32,23 @@ import { renderTicketHtml, TICKET_ALTO_PX, TICKET_ANCHO_PX, type TicketCompraDat
  */
 
 const TICKETS_DIR = path.join(process.cwd(), "storage", "tickets")
-/** Un PNG válido del ticket pesa >5 KB (fuentes + gradientes); menos = fallo. */
+/** Piso del archivo entregado en bytes: por debajo = captura vacía (un
+ * ticket real pesa ~100 KB). */
 const IMAGEN_MIN_BYTES = 2_000
-/** Calidad WebP de entrega: el punto donde el texto sigue nítido y el
- * archivo queda en ~50 KB (probado sobre captura real 840×2160). */
-const TICKET_WEBP_CALIDAD = 75
+/** Calidad JPEG de entrega (baseline, 4:2:0): sin diferencia visible a
+ * tamaño real frente al PNG y ~100 KB (probado sobre captura real 840×2160). */
+const TICKET_JPEG_CALIDAD = 80
 const RETENCION_TICKETS_DIAS = 14
 
 export interface TicketImagenGenerado {
   filePath: string
   fileName: string
-  mime: "image/webp"
+  mime: "image/jpeg"
 }
 
 /**
  * Genera la imagen del ticket con los datos dados y la deja en
- * `storage/tickets/<base>.webp`. Lanza si no hay Chrome o la captura falla:
+ * `storage/tickets/<base>.jpg`. Lanza si no hay Chrome o la captura falla:
  * el llamador decide el fallback.
  */
 export async function generarTicketImagen(
@@ -53,7 +61,7 @@ export async function generarTicketImagen(
   if (!seguro) throw new Error("ticket_nombre_invalido")
 
   await mkdir(TICKETS_DIR, { recursive: true })
-  const imagenPath = path.join(TICKETS_DIR, `${seguro}.webp`)
+  const imagenPath = path.join(TICKETS_DIR, `${seguro}.jpg`)
   const htmlPath = path.join(TICKETS_DIR, `${seguro}-${randomUUID()}.html`)
   await writeFile(htmlPath, renderTicketHtml(datos), "utf8")
   try {
@@ -66,14 +74,17 @@ export async function generarTicketImagen(
     if (png.length < IMAGEN_MIN_BYTES) {
       throw new Error("ticket_imagen_vacia")
     }
-    const webp = await sharp(png)
-      .webp({ quality: TICKET_WEBP_CALIDAD, effort: 4, smartSubsample: true })
+    // `flatten` compone un posible canal alfa de la captura sobre blanco
+    // (el JPEG no tiene alfa; sin esto un fondo transparente saldría negro).
+    const jpeg = await sharp(png)
+      .flatten({ background: "#ffffff" })
+      .jpeg({ quality: TICKET_JPEG_CALIDAD })
       .toBuffer()
-    if (webp.length < IMAGEN_MIN_BYTES) {
+    if (jpeg.length < IMAGEN_MIN_BYTES) {
       throw new Error("ticket_imagen_vacia")
     }
-    await writeFile(imagenPath, webp)
-    return { filePath: imagenPath, fileName: `${seguro}.webp`, mime: "image/webp" }
+    await writeFile(imagenPath, jpeg)
+    return { filePath: imagenPath, fileName: `${seguro}.jpg`, mime: "image/jpeg" }
   } finally {
     await rm(htmlPath, { force: true }).catch(() => {})
   }

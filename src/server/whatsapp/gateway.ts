@@ -1197,7 +1197,7 @@ export async function sendWhatsAppText(
 }
 
 /**
- * Envío de IMAGEN (ticket de compra PNG) para la cola de salida DEL tenant:
+ * Envío de IMAGEN (ticket de compra JPEG) para la cola de salida DEL tenant:
  * misma semántica de fallo que `sendWhatsAppText` — el motivo es dato para
  * `wa_outbox` (reintentos con backoff).
  */
