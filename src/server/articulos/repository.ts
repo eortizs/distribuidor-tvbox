@@ -6,6 +6,7 @@ import {
   ARTICULOS_PAGE_SIZE_DEFAULT,
   ARTICULOS_PAGE_SIZE_MAX,
   esArticuloIdValido,
+  normalizarSku,
   patronBusqueda,
   type Articulo,
   type ArticuloInput,
@@ -123,6 +124,25 @@ export async function obtenerArticulo(id: string): Promise<Articulo> {
   )
   if (rows.length === 0) throw articuloNoEncontrado()
   return articuloDeRow(rows[0])
+}
+
+/**
+ * Artículo completo por SKU exacto (el SKU se guarda en MAYÚSCULAS: la
+ * unicidad por tenant es case-insensitive por construcción). Null si no
+ * existe o es de otro tenant (RLS): la herramienta del Asistente decide
+ * cómo reportarlo. Incluye archivados — restaurar o re-editar un artículo
+ * archivado por SKU es un flujo válido.
+ */
+export async function obtenerArticuloPorSku(
+  sku: string
+): Promise<Articulo | null> {
+  const normalizado = normalizarSku(sku)
+  if (!normalizado) return null
+  const { rows } = await pool.query(
+    `SELECT ${ARTICULO_COLUMNS} FROM articulos WHERE sku = $1`,
+    [normalizado]
+  )
+  return rows.length > 0 ? articuloDeRow(rows[0]) : null
 }
 
 /**

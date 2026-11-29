@@ -20,6 +20,7 @@ import {
   IMPORT_MAX_FILAS,
   leerCsvArticulos,
   mapearEncabezados,
+  mezclarCambiosArticulo,
   normalizarSku,
   normalizarTexto,
   normalizarUm,
@@ -38,7 +39,25 @@ let passed = 0
 function check(name, run) {
   run()
   passed += 1
-  console.log(`ok ${passed} - ${name}`)
+}
+
+/** Artículo vigente de laboratorio para las mezclas del Asistente. */
+function articuloMuestra() {
+  return {
+    id: "0f4d2f5e-1111-4222-8333-444455556666",
+    sku: "PROD-001",
+    nombre: "Capuchino grande",
+    descripcion:
+      "Café espresso con leche vaporizada, 16 oz, con opción de leche de avena sin cargo extra.",
+    um: "pieza",
+    precioUnitario: 55,
+    categoria: "Bebidas",
+    disponible: true,
+    status: "active",
+    version: 7,
+    createdAt: "2026-11-01T15:00:00.000Z",
+    updatedAt: "2026-11-20T15:00:00.000Z",
+  }
 }
 
 /* ------------------------------ normalizarSku ----------------------------- */
@@ -562,6 +581,99 @@ check("serializar y leer hacen round-trip", () => {
   if (lectura.ok) {
     assert.equal(lectura.validas[0].nombre, 'Nombre "raro", sí')
   }
+})
+
+/* ------------------- mezclarCambiosArticulo (Asistente) ------------------- */
+
+check("mezclar sin cambios rechaza con guía", () => {
+  const mezcla = mezclarCambiosArticulo(articuloMuestra(), {})
+  assert.equal(mezcla.ok, false)
+  if (!mezcla.ok) {
+    assert.equal(mezcla.code, "sin_cambios")
+    assert.match(mezcla.error, /al menos un campo/)
+  }
+})
+
+check("mezclar solo precio conserva el resto (descripción completa intacta)", () => {
+  const actual = articuloMuestra()
+  const mezcla = mezclarCambiosArticulo(actual, { precio_unitario: 60.5 })
+  assert.equal(mezcla.ok, true)
+  if (mezcla.ok) {
+    assert.equal(mezcla.input.precioUnitario, 60.5)
+    assert.equal(mezcla.input.descripcion, actual.descripcion)
+    assert.equal(mezcla.input.sku, "PROD-001")
+    assert.equal(mezcla.input.categoria, "Bebidas")
+    assert.equal(mezcla.input.disponible, true)
+    assert.equal(mezcla.estado, undefined)
+  }
+})
+
+check("mezclar acepta alias camelCase y precio como texto", () => {
+  const mezcla = mezclarCambiosArticulo(articuloMuestra(), { precioUnitario: "60,50" })
+  assert.equal(mezcla.ok, true)
+  if (mezcla.ok) assert.equal(mezcla.input.precioUnitario, 60.5)
+})
+
+check("mezclar renombra sku, nombre y cambia um por etiqueta", () => {
+  const mezcla = mezclarCambiosArticulo(articuloMuestra(), {
+    sku: "cap-001",
+    nombre: "Capuchino grande 20 oz",
+    um: "Hora",
+  })
+  assert.equal(mezcla.ok, true)
+  if (mezcla.ok) {
+    assert.equal(mezcla.input.sku, "CAP-001")
+    assert.equal(mezcla.input.nombre, "Capuchino grande 20 oz")
+    assert.equal(mezcla.input.um, "hora")
+    assert.equal(mezcla.input.precioUnitario, 55)
+  }
+})
+
+check("mezclar disponible acepta sí/no y rechaza basura", () => {
+  const si = mezclarCambiosArticulo(articuloMuestra(), { disponible: "no" })
+  assert.equal(si.ok, true)
+  if (si.ok) assert.equal(si.input.disponible, false)
+  const mal = mezclarCambiosArticulo(articuloMuestra(), { disponible: "quizá" })
+  assert.equal(mal.ok, false)
+  if (!mal.ok) assert.equal(mal.code, "disponible_invalido")
+})
+
+check("mezclar categoria vacía la quita y texto la fija", () => {
+  const quita = mezclarCambiosArticulo(articuloMuestra(), { categoria: "  " })
+  assert.equal(quita.ok, true)
+  if (quita.ok) assert.equal(quita.input.categoria, null)
+  const fija = mezclarCambiosArticulo(articuloMuestra(), { categoria: "Bebidas calientes" })
+  assert.equal(fija.ok, true)
+  if (fija.ok) assert.equal(fija.input.categoria, "Bebidas calientes")
+})
+
+check("mezclar estado archivar/restaurar y rechazo de valores ajenos", () => {
+  const archiva = mezclarCambiosArticulo(articuloMuestra(), {
+    estado: "archived",
+    disponible: false,
+  })
+  assert.equal(archiva.ok, true)
+  if (archiva.ok) assert.equal(archiva.estado, "archived")
+  const restaura = mezclarCambiosArticulo(articuloMuestra(), { estado: "active" })
+  assert.equal(restaura.ok, true)
+  if (restaura.ok) assert.equal(restaura.estado, "active")
+  const mal = mezclarCambiosArticulo(articuloMuestra(), { estado: "deleted" })
+  assert.equal(mal.ok, false)
+  if (!mal.ok) assert.equal(mal.code, "status_invalido")
+})
+
+check("mezclar propaga los errores del validador compartido", () => {
+  const malPrecio = mezclarCambiosArticulo(articuloMuestra(), { precio_unitario: 12.345 })
+  assert.equal(malPrecio.ok, false)
+  if (!malPrecio.ok) assert.equal(malPrecio.code, "precio_invalido")
+  const malUm = mezclarCambiosArticulo(articuloMuestra(), { um: "" })
+  assert.equal(malUm.ok, false)
+  if (!malUm.ok) assert.equal(malUm.code, "um_invalida")
+  const skuLargo = mezclarCambiosArticulo(articuloMuestra(), {
+    sku: "X".repeat(ARTICULO_SKU_MAX + 1),
+  })
+  assert.equal(skuLargo.ok, false)
+  if (!skuLargo.ok) assert.equal(skuLargo.code, "sku_invalido")
 })
 
 console.log(`\n${passed} pruebas OK`)

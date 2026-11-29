@@ -1,5 +1,13 @@
 import { isOwnerRole } from "@/server/auth/types"
 import { EXPENSE_CATEGORIES } from "@/lib/finanzas"
+import {
+  esArticuloIdValido,
+  mezclarCambiosArticulo,
+  umEtiqueta,
+  validarArticuloInput,
+  type Articulo,
+  type CambiosArticulo,
+} from "@/lib/articulos"
 import { isRenewalMonths } from "@/lib/flujotv"
 import type { FlujoClient, RenewalMonths } from "@/lib/flujotv"
 import { foldTerm, formatFlujoDate } from "@/lib/flujotv"
@@ -12,6 +20,15 @@ import {
 import type { PaqueteMonths } from "@/lib/paquetes"
 import { getAccountDistribuidorName } from "@/server/auth/accounts"
 import type { AuthUser, UserRole } from "@/server/auth/types"
+import {
+  actualizarArticulo,
+  crearArticulo,
+  listarArticulos,
+  listarCategorias,
+  obtenerArticulo,
+  obtenerArticuloPorSku,
+  type EstadoFiltro,
+} from "@/server/articulos/repository"
 import { pool } from "@/server/db"
 import { FLUJO_PURCHASE_TIMEOUT_MS } from "@/server/flujotv/client"
 import { FlujoApiError } from "@/server/flujotv/errors"
@@ -38,6 +55,7 @@ import { isCouponQaEnabled, licensePriceMxnOrNull } from "@/server/mercadopago/c
 import { clientLicensePriceMxnOrNull } from "@/server/clientes/metadata"
 import { createCouponOrder, getMpOrder } from "@/server/mercadopago/service"
 import { getSaldosActual } from "@/server/saldo/service"
+import { getHiddenModules } from "@/server/modulos/visibility"
 import { listarVista } from "@/server/tickets/service"
 import { AppError } from "@/server/umejson/types"
 
@@ -53,6 +71,14 @@ import { AppError } from "@/server/umejson/types"
  * renovaciones exige confirmación explícita (`confirmar: true`) y usa el
  * mismo guard de alcance y la misma createCouponOrder idempotente que las
  * rutas HTTP.
+ *
+ * Catálogo de artículos (módulo Artículos/Servicios): mismas funciones del
+ * repositorio que las rutas /api/articulos (RLS del tenant aplica igual) con
+ * el gating de visibilidad del hub — el propietario siempre puede, la
+ * sucursal solo con el módulo visible y las cuentas sin negocio no tocan el
+ * catálogo. La edición mezcla en el servidor (mezclarCambiosArticulo): el
+ * modelo cambia solo los campos pedidos sin pisar el resto con datos
+ * truncados del listado.
  */
 
 const DAY_DESC =
@@ -385,6 +411,196 @@ export const ASSISTANT_TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "consultar_articulos",
+      description:
+        "Busca y lista el catálogo de artículos/servicios del negocio (módulo Artículos/Servicios). Devuelve sku, nombre, unidad de medida, precio unitario en MXN, categoría, disponibilidad y estado; la descripción puede venir recortada (usa detalle_articulo para el texto completo).",
+      parameters: {
+        type: "object",
+        properties: {
+          texto: {
+            type: "string",
+            maxLength: 80,
+            description:
+              "Texto a buscar en sku, nombre, descripción o categoría (mínimo 2 caracteres; sin acentos también coincide).",
+          },
+          estado: {
+            type: "string",
+            enum: ["active", "archived", "all"],
+            description:
+              "Filtra por estado: active (vigentes, default), archived (archivados) o all (todos).",
+          },
+          categoria: {
+            type: "string",
+            maxLength: 60,
+            description: "Filtra por una categoría exacta.",
+          },
+          disponible: {
+            type: "boolean",
+            description: "Filtra por disponibilidad para la venta.",
+          },
+          limite: {
+            type: "integer",
+            minimum: 1,
+            maximum: 30,
+            description: "Cantidad máxima de artículos a devolver (por defecto 15).",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "detalle_articulo",
+      description:
+        "Lee un artículo completo por su id o SKU exacto: descripción íntegra, precio, categoría, disponibilidad, estado y versión. Úsala para confirmar los datos vigentes antes de editar.",
+      parameters: {
+        type: "object",
+        properties: {
+          articulo: {
+            type: "string",
+            maxLength: 60,
+            description: "Id (uuid) o SKU exacto del artículo.",
+          },
+        },
+        required: ["articulo"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "crear_articulo",
+      description:
+        "Crea un artículo o servicio en el catálogo del negocio. Requiere sku, nombre, unidad de medida (um) y precio unitario; descripción, categoría y disponible son opcionales (disponible=true por defecto). Si al usuario le falta un dato esencial, pregúntalo antes de crear; nunca inventes precios ni SKUs.",
+      parameters: {
+        type: "object",
+        properties: {
+          sku: {
+            type: "string",
+            maxLength: 40,
+            description:
+              "SKU único del artículo (se guarda en MAYÚSCULAS; máximo 40).",
+          },
+          nombre: {
+            type: "string",
+            maxLength: 120,
+            description: "Nombre del artículo o servicio.",
+          },
+          descripcion: {
+            type: "string",
+            maxLength: 2000,
+            description: "Descripción opcional.",
+          },
+          um: {
+            type: "string",
+            maxLength: 30,
+            description:
+              "Unidad de medida: pieza, servicio, hora, kg, g, l, ml, m, cm, caja o paquete; también se acepta el nombre sin acentos («pieza») o un texto libre corto («bulto»).",
+          },
+          precio_unitario: {
+            type: "number",
+            minimum: 0,
+            description: "Precio unitario en MXN (hasta 2 decimales).",
+          },
+          categoria: {
+            type: "string",
+            maxLength: 60,
+            description: "Categoría opcional.",
+          },
+          disponible: {
+            type: "boolean",
+            description: "Disponible para la venta (por defecto sí).",
+          },
+        },
+        required: ["sku", "nombre", "um", "precio_unitario"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "editar_articulo",
+      description:
+        "Cambia un artículo existente del catálogo: envía SOLO los campos a cambiar (el resto se conserva) y `articulo` con el id o SKU actual del artículo a modificar. `sku` como campo cambia el SKU del artículo (renombra). `estado: \"archived\"` archiva (equivale a eliminar: el catálogo nunca borra) y `active` restaura. El cambio es real e inmediato para todo el negocio.",
+      parameters: {
+        type: "object",
+        properties: {
+          articulo: {
+            type: "string",
+            maxLength: 60,
+            description: "Id (uuid) o SKU ACTUAL del artículo a cambiar.",
+          },
+          sku: {
+            type: "string",
+            maxLength: 40,
+            description: "SKU nuevo (solo para renombrar el SKU del artículo).",
+          },
+          nombre: {
+            type: "string",
+            maxLength: 120,
+            description: "Nombre nuevo.",
+          },
+          descripcion: {
+            type: "string",
+            maxLength: 2000,
+            description: "Descripción nueva (envíala completa: sustituye la anterior).",
+          },
+          um: {
+            type: "string",
+            maxLength: 30,
+            description: "Unidad de medida nueva (misma lista que crear_articulo).",
+          },
+          precio_unitario: {
+            type: "number",
+            minimum: 0,
+            description: "Precio unitario nuevo en MXN.",
+          },
+          categoria: {
+            type: "string",
+            maxLength: 60,
+            description: "Categoría nueva; texto vacío («») para quitarla.",
+          },
+          disponible: {
+            type: "boolean",
+            description: "Disponibilidad nueva.",
+          },
+          estado: {
+            type: "string",
+            enum: ["active", "archived"],
+            description: "«archived» archiva el artículo; «active» lo restaura.",
+          },
+        },
+        required: ["articulo"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "categorias_articulos",
+      description:
+        "Lista las categorías ya usadas en el catálogo del negocio (para responder «qué categorías tengo» o sugerir al clasificar).",
+      parameters: {
+        type: "object",
+        properties: {
+          estado: {
+            type: "string",
+            enum: ["active", "archived", "all"],
+            description: "Estado de los artículos cuyas categorías listar (default active).",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
 ] as const
 
 type ToolCallArgs = Record<string, unknown>
@@ -522,9 +738,20 @@ async function loadAuthUser(userId: string): Promise<AuthUser | null> {
     id: string
     username: string
     role: UserRole
-  }>("SELECT id, username, role FROM users WHERE id = $1::uuid", [userId])
+    tenant_id: string | null
+  }>(
+    "SELECT id, username, role, tenant_id FROM users WHERE id = $1::uuid",
+    [userId]
+  )
   const row = result.rows[0]
-  return row ? { id: row.id, username: row.username, role: row.role } : null
+  return row
+    ? {
+        id: row.id,
+        username: row.username,
+        role: row.role,
+        tenantId: row.tenant_id,
+      }
+    : null
 }
 
 /**
@@ -1021,6 +1248,197 @@ async function canjearRenovacion(args: ToolCallArgs, userId: string) {
   }
 }
 
+/* ------------------- Catálogo: Artículos/Servicios ------------------------ */
+
+const ARTICULOS_MODULE_HREF = "/modulos/alta-de-articulos"
+
+/**
+ * Gate del catálogo con las MISMAS reglas de visibilidad del hub:
+ * cuentas sin negocio (plataforma/afiliado) no tienen catálogo; el
+ * propietario siempre puede (el hub ignora la matriz para él); la sucursal
+ * solo con el módulo visible (Usuarios → Módulos). Devuelve el usuario
+ * (los escritores auditan created_by/updated_by con su id).
+ */
+async function assertAccesoCatalogo(userId: string): Promise<AuthUser> {
+  const user = await loadAuthUser(userId)
+  if (!user) {
+    throw new AppError(401, "unauthorized", "La cuenta ya no está disponible.")
+  }
+  if (!user.tenantId) {
+    throw new AppError(
+      403,
+      "sin_negocio",
+      "Tu cuenta no tiene un negocio con catálogo de artículos."
+    )
+  }
+  if (!isOwnerRole(user.role)) {
+    const ocultos = await getHiddenModules(userId)
+    if (ocultos.includes(ARTICULOS_MODULE_HREF)) {
+      throw new AppError(
+        403,
+        "modulo_oculto",
+        "El módulo Artículos/Servicios no está visible para tu cuenta: el propietario debe activarlo en Usuarios → Módulos para que puedas usarlo aquí."
+      )
+    }
+  }
+  return user
+}
+
+/** Serializa el artículo para el modelo (formato estable y compacto). */
+function articuloPayload(a: Articulo) {
+  return {
+    id: a.id,
+    sku: a.sku,
+    nombre: a.nombre,
+    descripcion: a.descripcion,
+    um: a.um,
+    um_etiqueta: umEtiqueta(a.um),
+    precio_unitario: a.precioUnitario,
+    categoria: a.categoria,
+    disponible: a.disponible,
+    estado: a.status,
+    version: a.version,
+    actualizado: a.updatedAt,
+  }
+}
+
+/** Resuelve id (uuid) o SKU exacto; error con guía si no existe. */
+async function resolverArticulo(ref: string): Promise<Articulo> {
+  if (esArticuloIdValido(ref)) return obtenerArticulo(ref)
+  const porSku = await obtenerArticuloPorSku(ref)
+  if (porSku) return porSku
+  throw new AppError(
+    404,
+    "articulo_no_encontrado",
+    "No encontré ese artículo por id ni por SKU exacto: usa consultar_articulos para ver los SKU vigentes (los archivados requieren estado archived)."
+  )
+}
+
+function estadoDeArgs(raw: unknown): EstadoFiltro {
+  return raw === "archived" || raw === "all" ? raw : "active"
+}
+
+function textoDeArgs(args: ToolCallArgs, key: string, ...aliases: string[]): string {
+  const valor = pickArg(args, key, ...aliases)
+  return typeof valor === "string" ? valor.trim() : ""
+}
+
+async function consultarArticulos(args: ToolCallArgs, userId: string) {
+  await assertAccesoCatalogo(userId)
+  const texto = textoDeArgs(args, "texto", "q", "busqueda")
+  const estado = estadoDeArgs(pickArg(args, "estado", "status"))
+  const categoria = textoDeArgs(args, "categoria")
+  const disponibleRaw = pickArg(args, "disponible")
+  const limiteRaw = Number(pickArg(args, "limite", "limit") ?? 15)
+  const limite = Number.isFinite(limiteRaw)
+    ? Math.min(Math.max(Math.floor(limiteRaw), 1), 30)
+    : 15
+  const { articulos, total } = await listarArticulos({
+    q: texto || undefined,
+    status: estado,
+    categoria: categoria || undefined,
+    disponible:
+      typeof disponibleRaw === "boolean" ? disponibleRaw : undefined,
+    page: 1,
+    pageSize: limite,
+    sort: "updatedAt",
+    dir: "desc",
+  })
+  return {
+    ok: true,
+    estado,
+    texto: texto || null,
+    total_encontrados: total,
+    devueltos: articulos.length,
+    articulos: articulos.map(articuloPayload),
+  }
+}
+
+async function detalleArticulo(args: ToolCallArgs, userId: string) {
+  await assertAccesoCatalogo(userId)
+  const ref = textoDeArgs(args, "articulo", "id", "sku")
+  if (!ref) {
+    throw new AppError(422, "validation_error", "Falta el id o el SKU del artículo.")
+  }
+  const articulo = await resolverArticulo(ref)
+  return { ok: true, articulo: articuloPayload(articulo) }
+}
+
+async function crearArticuloTool(args: ToolCallArgs, userId: string) {
+  const user = await assertAccesoCatalogo(userId)
+  const bruto = {
+    sku: pickArg(args, "sku"),
+    nombre: pickArg(args, "nombre"),
+    descripcion: pickArg(args, "descripcion"),
+    um: pickArg(args, "um", "unidad"),
+    precioUnitario: pickArg(args, "precio_unitario", "precioUnitario", "precio"),
+    categoria: pickArg(args, "categoria"),
+    disponible: pickArg(args, "disponible"),
+  }
+  const validacion = validarArticuloInput(bruto)
+  if (!validacion.ok) {
+    throw new AppError(422, validacion.code, validacion.error)
+  }
+  const articulo = await crearArticulo(validacion.articulo, user.id)
+  return { ok: true, articulo: articuloPayload(articulo) }
+}
+
+async function editarArticuloTool(args: ToolCallArgs, userId: string) {
+  const user = await assertAccesoCatalogo(userId)
+  const ref = textoDeArgs(args, "articulo", "id")
+  if (!ref) {
+    throw new AppError(
+      422,
+      "validation_error",
+      "Falta `articulo`: el id o el SKU actual del artículo a cambiar."
+    )
+  }
+  const actual = await resolverArticulo(ref)
+  const cambios: CambiosArticulo = {
+    sku: pickArg(args, "sku", "sku_nuevo"),
+    nombre: pickArg(args, "nombre"),
+    descripcion: pickArg(args, "descripcion"),
+    um: pickArg(args, "um", "unidad"),
+    precio_unitario: pickArg(args, "precio_unitario", "precioUnitario", "precio"),
+    categoria: pickArg(args, "categoria"),
+    disponible: pickArg(args, "disponible"),
+    estado: pickArg(args, "estado", "status"),
+  }
+  const mezcla = mezclarCambiosArticulo(actual, cambios)
+  if (!mezcla.ok) {
+    throw new AppError(422, mezcla.code, mezcla.error)
+  }
+  try {
+    const articulo = await actualizarArticulo(
+      actual.id,
+      mezcla.input,
+      actual.version,
+      user.id,
+      mezcla.estado
+    )
+    return { ok: true, articulo: articuloPayload(articulo) }
+  } catch (error) {
+    if (
+      error instanceof AppError &&
+      error.code === "version_conflict"
+    ) {
+      throw new AppError(
+        409,
+        "version_conflict",
+        "El artículo acaba de cambiar en otro dispositivo o pestaña: consúltalo de nuevo con detalle_articulo y repite la edición con los datos vigentes."
+      )
+    }
+    throw error
+  }
+}
+
+async function categoriasArticulos(args: ToolCallArgs, userId: string) {
+  await assertAccesoCatalogo(userId)
+  const estado = estadoDeArgs(pickArg(args, "estado", "status"))
+  const categorias = await listarCategorias(estado)
+  return { ok: true, estado, categorias }
+}
+
 const TOOL_TIMEOUT_MS = 20_000
 
 function withTimeout<T>(promise: Promise<T>): Promise<T> {
@@ -1101,6 +1519,16 @@ export async function executeAssistantTool(
         return JSON.stringify(await withTimeout(cotizarRenovacion(args, userId)))
       case "canjear_renovacion":
         return JSON.stringify(await withTimeout(canjearRenovacion(args, userId)))
+      case "consultar_articulos":
+        return JSON.stringify(await withTimeout(consultarArticulos(args, userId)))
+      case "detalle_articulo":
+        return JSON.stringify(await withTimeout(detalleArticulo(args, userId)))
+      case "crear_articulo":
+        return JSON.stringify(await withTimeout(crearArticuloTool(args, userId)))
+      case "editar_articulo":
+        return JSON.stringify(await withTimeout(editarArticuloTool(args, userId)))
+      case "categorias_articulos":
+        return JSON.stringify(await withTimeout(categoriasArticulos(args, userId)))
       default:
         return JSON.stringify({
           ok: false,

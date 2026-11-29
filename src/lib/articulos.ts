@@ -385,6 +385,122 @@ export function validarVersion(raw: unknown): number | null {
   return Number.isInteger(version) && version > 0 ? version : null
 }
 
+/* ------------------- Cambios parciales (Asistente) ------------------------ */
+
+/**
+ * Campos que el Asistente puede cambiar en un artículo existente: solo los
+ * que el modelo envía se aplican; el resto conserva el valor vigente. La
+ * edición del GUI es reemplazo completo (el formulario siempre reenvía todo
+ * el contenido), pero el Asistente trabaja con resúmenes cuya descripción
+ * llega RECORTADA (ARTICULO_LISTA_DESCRIPCION_MAX): mezclar en el servidor
+ * evita que una edición de precio pise la descripción completa con el
+ * recorte. Pure function: probada en scripts/test-articulos.mjs.
+ */
+export interface CambiosArticulo {
+  sku?: unknown
+  nombre?: unknown
+  descripcion?: unknown
+  um?: unknown
+  precio_unitario?: unknown
+  /** Alias camelCase que los modelos a veces usan pese al esquema. */
+  precioUnitario?: unknown
+  /** Texto: vacío = borrar la categoría. */
+  categoria?: unknown
+  disponible?: unknown
+  /** «active» = restaurar, «archived» = archivar (el catálogo nunca borra). */
+  estado?: unknown
+}
+
+export type MezclaArticulo =
+  | { ok: true; input: ArticuloInput; estado?: "active" | "archived" }
+  | { ok: false; code: string; campo?: string; error: string }
+
+/**
+ * Fusiona los cambios pedidos sobre el artículo vigente y valida el
+ * resultado con el MISMO validador del formulario (una sola fuente de
+ * verdad). Devuelve la entrada completa para actualizarArticulo y el
+ * estado opcional (archivar/restaurar) del mismo PATCH.
+ */
+export function mezclarCambiosArticulo(
+  actual: Articulo,
+  cambios: CambiosArticulo
+): MezclaArticulo {
+  const precioBruto =
+    cambios.precio_unitario !== undefined
+      ? cambios.precio_unitario
+      : cambios.precioUnitario
+  const hayCambios =
+    cambios.sku !== undefined ||
+    cambios.nombre !== undefined ||
+    cambios.descripcion !== undefined ||
+    cambios.um !== undefined ||
+    precioBruto !== undefined ||
+    cambios.categoria !== undefined ||
+    cambios.disponible !== undefined ||
+    cambios.estado !== undefined
+  if (!hayCambios) {
+    return {
+      ok: false,
+      code: "sin_cambios",
+      error:
+        "Indica al menos un campo a cambiar: sku, nombre, descripción, um, precio, categoría, disponible o estado.",
+    }
+  }
+
+  if (cambios.disponible !== undefined) {
+    const parseado = parsearBooleano(cambios.disponible, actual.disponible)
+    if (parseado === null) {
+      return {
+        ok: false,
+        code: "disponible_invalido",
+        campo: "disponible",
+        error: "El campo disponible debe ser sí o no.",
+      }
+    }
+  }
+  let estado: "active" | "archived" | undefined
+  if (cambios.estado !== undefined) {
+    const parseado = parsearStatus(cambios.estado)
+    if (!parseado) {
+      return {
+        ok: false,
+        code: "status_invalido",
+        campo: "estado",
+        error: "El estado debe ser active (restaurar) o archived (archivar).",
+      }
+    }
+    estado = parseado
+  }
+
+  const bruto: Record<string, unknown> = {
+    sku: cambios.sku !== undefined ? cambios.sku : actual.sku,
+    nombre: cambios.nombre !== undefined ? cambios.nombre : actual.nombre,
+    descripcion:
+      cambios.descripcion !== undefined
+        ? cambios.descripcion
+        : actual.descripcion,
+    um: cambios.um !== undefined ? cambios.um : actual.um,
+    precioUnitario:
+      precioBruto !== undefined ? precioBruto : actual.precioUnitario,
+    categoria:
+      cambios.categoria !== undefined ? cambios.categoria : actual.categoria,
+    disponible:
+      cambios.disponible !== undefined
+        ? parsearBooleano(cambios.disponible, actual.disponible)
+        : actual.disponible,
+  }
+  const validacion = validarArticuloInput(bruto)
+  if (!validacion.ok) {
+    return {
+      ok: false,
+      code: validacion.code,
+      campo: validacion.campo,
+      error: validacion.error,
+    }
+  }
+  return { ok: true, input: validacion.articulo, estado }
+}
+
 /** Row cruda de Postgres (snake_case, fechas Date) → Articulo para la API. */
 export function articuloDeRow(row: Record<string, unknown>): Articulo {
   return {
