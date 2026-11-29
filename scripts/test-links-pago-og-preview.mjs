@@ -80,6 +80,51 @@ check("el navegador de la persona NO es rastreador (Android Chrome)", () => {
   )
 })
 
+check("el navegador INTERNO de WhatsApp es la persona, no el rastreador", () => {
+  // Quien toca el link dentro de un chat de WhatsApp: motor de navegador
+  // real con el sufijo de la app. Antes caía en la página de vista previa
+  // (un botón extra) y su apertura no se registraba.
+  assert.equal(
+    isPreviewCrawler(
+      "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 WhatsApp/2.24.25.17 A"
+    ),
+    false
+  )
+  assert.equal(
+    isPreviewCrawler(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 WhatsApp/2.24.25.17 A"
+    ),
+    false
+  )
+  assert.equal(
+    isPreviewCrawler(
+      "Mozilla/5.0 (Linux; Android 14; SM-A125M Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36 WhatsApp/2.23.20.0 A"
+    ),
+    false
+  )
+})
+
+check("los rastreadores que SI arrancan con Mozilla siguen siendo rastreador", () => {
+  assert.equal(
+    isPreviewCrawler(
+      "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+    ),
+    true
+  )
+  assert.equal(
+    isPreviewCrawler(
+      "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)"
+    ),
+    true
+  )
+  assert.equal(
+    isPreviewCrawler(
+      "Mozilla/5.0 (compatible; Applebot/0.1; +http://www.apple.com/go/applebot)"
+    ),
+    true
+  )
+})
+
 check("user-agent ausente o vacio no es rastreador", () => {
   assert.equal(isPreviewCrawler(null), false)
   assert.equal(isPreviewCrawler(undefined), false)

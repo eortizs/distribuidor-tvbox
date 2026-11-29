@@ -717,3 +717,144 @@ export function desambiguarComprobantePorConcepto(input: {
 
   return { order: null, ambiguo: true, via: null }
 }
+
+/**
+ * Notas digitales PENDIENTES ligadas al teléfono que envía el comprobante:
+ * el pagador abrió el link de su folio desde ese número y todavía no tiene
+ * un comprobante validado. Es la IDENTIDAD del pagador de una nota —su
+ * concepto de pago es libre y no se descubre por palabra impresa— y por eso
+ * manda sobre la palabra de un link que ese teléfono nunca recibió (ver
+ * `linksCompetentesConNotas`).
+ */
+export function notasPendientesDelTelefono<
+  T extends Pick<PaymentOrder, "origin" | "status" | "payerPhone">,
+>(orders: readonly T[], phone: string): T[] {
+  return orders.filter(
+    (order) =>
+      order.origin === "nota" &&
+      order.status === "pending" &&
+      order.payerPhone === phone
+  )
+}
+
+/**
+ * Links cuyo ancla coincide con el concepto impreso y que SÍ pueden
+ * quedarse el comprobante de un teléfono con notas pendientes: solo los que
+ * ese mismo número ya tiene ligados (dos señales de acuerdo —la palabra y la
+ * entrega del link a ese chat—). Un link que el teléfono nunca recibió no le
+ * gana a la nota que está pagando: en su SPEI el pagador escribe lo que
+ * quiere (su nombre, con frecuencia) y la palabra del creador no es única
+ * entre sus cobros — caso real 4HHC/PXV3: un link de ayer con concepto
+ * «Ruben», nunca abierto, se llevó el pago de la nota que ese mismo número
+ * acababa de abrir (la nota siguió pendiente y el link cobrado no manda
+ * ticket). Sin notas pendientes en el teléfono compiten todos.
+ */
+export function linksCompetentesConNotas<T extends Pick<PaymentOrder, "payerPhone">>(
+  coincidentes: T[],
+  notasPendientes: readonly unknown[],
+  phone: string
+): T[] {
+  if (notasPendientes.length === 0) return coincidentes
+  return coincidentes.filter((order) => order.payerPhone === phone)
+}
+
+export interface DescubrimientoDeComprobante {
+  /** Orden elegida; null si ninguna señal la dejó clara. */
+  order: PaymentOrder | null
+  /** El concepto coincide con varias órdenes y nada desambiguó: pedir el código. */
+  ambiguo: boolean
+  /** Links que compitieron por la palabra impresa. */
+  coincidentes: number
+  /** Señal que eligió la orden; null si no hubo elección. */
+  via: "concepto" | "codigo" | "nota" | null
+  /** Con varios links de la misma palabra: la sub-señal que desambiguó. */
+  por: DesambiguacionComprobante["via"]
+  /** El teléfono tiene varias notas activas y nada eligió: pedir el folio (fail-closed). */
+  pedirFolio: boolean
+  /** Links cuya palabra coincidía pero cedieron ante una nota pendiente del teléfono. */
+  cedidos: number
+}
+
+/**
+ * Elección de la orden a la que pertenece un comprobante, de la señal más
+ * específica a la más débil — el descubrimiento del canal del pagador como
+ * función pura (las consultas las hace el llamador):
+ *
+ *   1. CONCEPTO DE PAGO impreso: los links cuyo ancla coincide; con varios
+ *      desambiguan el código del caption, el importe leído y el teléfono del
+ *      pagador ya ligado (`desambiguarComprobantePorConcepto`). Una NOTA
+ *      pendiente ligada al teléfono les quita a los links que ese número no
+ *      recibió (`linksCompetentesConNotas`).
+ *   2. código escrito en el caption (desambiguador explícito de cualquier
+ *      orden, folio de una nota incluido).
+ *   3. NOTA DIGITAL del teléfono: la ÚNICA nota activa ligada al número; con
+ *      varias y sin código se pide el folio — jamás se atribuye el
+ *      comprobante a otra comanda.
+ *
+ * Las órdenes del QR fijo no participan: su concepto es libre, el pagador se
+ * identifica por su teléfono y las atiende `atenderComprobanteLibre`.
+ */
+export function descubrirOrdenDelComprobante(input: {
+  /** Órdenes activas del tenant (pending + verifying), como las lista el canal. */
+  pending: readonly PaymentOrder[]
+  /** Códigos con forma de código escritos por el pagador (caption/mensaje). */
+  tokens: readonly string[]
+  /** Concepto de pago IMPRESO en el comprobante (null si no se leyó). */
+  conceptoImpreso: string | null
+  /** Importe impreso (texto crudo; null si no se leyó). */
+  importeTexto: string | null
+  /** Teléfono que envía el comprobante. */
+  phone: string
+  /** Links activos cuyo ancla coincide con el concepto impreso (match tolerante del canal). */
+  porPalabra: PaymentOrder[]
+}): DescubrimientoDeComprobante {
+  const notasPendientes = notasPendientesDelTelefono(input.pending, input.phone)
+  let order: PaymentOrder | null = null
+  let ambiguo = false
+  let coincidentes = 0
+  let cedidos = 0
+  let via: DescubrimientoDeComprobante["via"] = null
+  let por: DescubrimientoDeComprobante["por"] = null
+
+  if (input.conceptoImpreso) {
+    const competentes = linksCompetentesConNotas(
+      input.porPalabra,
+      notasPendientes,
+      input.phone
+    )
+    cedidos = input.porPalabra.length - competentes.length
+    coincidentes = competentes.length
+    const porConcepto = desambiguarComprobantePorConcepto({
+      coincidentes: competentes,
+      importeTexto: input.importeTexto,
+      tokens: [...input.tokens],
+      phone: input.phone,
+    })
+    ambiguo = porConcepto.ambiguo
+    order = porConcepto.order
+    if (order) {
+      via = "concepto"
+      por = porConcepto.via
+    }
+  }
+
+  if (!order) {
+    order = input.pending.find((item) => input.tokens.includes(item.code)) ?? null
+    if (order) via = "codigo"
+  }
+
+  let pedirFolio = false
+  if (!order) {
+    const notas = input.pending.filter(
+      (item) => item.origin === "nota" && item.payerPhone === input.phone
+    )
+    if (notas.length === 1) {
+      order = notas[0]
+      via = "nota"
+    } else if (notas.length > 1) {
+      pedirFolio = true
+    }
+  }
+
+  return { order, ambiguo, coincidentes, via, por, pedirFolio, cedidos }
+}

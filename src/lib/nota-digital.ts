@@ -156,10 +156,16 @@ export function validarComanda(raw: unknown): ValidacionComanda {
       cantidad <= 0 ||
       cantidad > NOTA_CANTIDAD_MAX
     ) {
+      // A esta altura la forma ya pasó CANTIDAD_RE (1–4 enteros, hasta 3
+      // decimales): en la práctica solo llega el cero; el tope queda como
+      // defensa en profundidad, con su propio motivo.
       return {
         ok: false,
         code: "cantidad_invalida",
-        error: `La cantidad debe estar entre 0 y ${NOTA_CANTIDAD_MAX}.`,
+        error:
+          cantidad > NOTA_CANTIDAD_MAX
+            ? `La cantidad no puede pasar de ${NOTA_CANTIDAD_MAX}.`
+            : "La cantidad debe ser mayor a cero.",
       }
     }
     sumaCantidades += cantidad

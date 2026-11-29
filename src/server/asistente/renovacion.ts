@@ -43,7 +43,10 @@ import {
   findPaymentOrderForReceiptConcept,
   maybeHandlePaymentOrderReceipt,
 } from "@/server/links-pago/whatsapp"
-import { listActivePaymentOrdersOfCreator } from "@/server/links-pago/repository"
+import {
+  findActivePaymentOrdersByPayerPhone,
+  listActivePaymentOrdersOfCreator,
+} from "@/server/links-pago/repository"
 
 import { appendConversationMessage, type AssistantChannel } from "./conversations"
 import type { AssistantAttachmentMeta } from "./attachments"
@@ -544,17 +547,25 @@ export async function maybeHandleRenewalReceipt(input: {
 }
 
 /**
- * Delegación al canal de ÓRDENES DE PAGO (cobros abiertos): el concepto del
- * comprobante (impreso o escrito) NO pertenece a ninguna renovación propia
- * pero SÍ a una orden de pago — los dos formatos de pago por transferencia
- * comparten este interceptor y el concepto decide a cuál pertenece el
- * comprobante. Con el CONCEPTO DE PAGO ya LIBRE, si el impreso no calza con
- * ningún concepto (`creatorFallback`) el comprobante se atribuye al cobro
- * activo del propio usuario que explica el importe leído — su ÚNICO cobro
- * activo, o el ÚNICO con ese importe exacto (reenvío del comprobante de su
- * pagador; caso real: el pagador escribe «Jose Luis» como concepto y el
- * creador del link reenvía la foto a su chat). Con 0 o varias coincidencias
- * no se atribuye nada (fail-closed): la guía sugiere reenviar con el código.
+ * Delegación al canal de ÓRDENES DE PAGO (cobros abiertos): el comprobante
+ * NO pertenece a ninguna renovación propia pero SÍ a una orden de pago —
+ * los dos formatos de pago por transferencia comparten este interceptor y
+ * él decide a cuál pertenece. Tres atribuciones, de la más específica a la
+ * más débil:
+ *
+ *   - `concepto`: el concepto del comprobante (impreso o escrito) identifica
+ *     una orden (`findPaymentOrderForReceiptConcept`), o el folio escrito es
+ *     el de una nota (`folio`).
+ *   - `telefono`: el teléfono del remitente es el de una NOTA DIGITAL
+ *     pendiente (la abrió con su folio desde ese número). Con el CONCEPTO
+ *     DE PAGO LIBRE la palabra ya no identifica nada: sin esta rama el
+ *     comprobante de un pagador de nota solo cruzaba si su palabra coincidía
+ *     por casualidad con la de otra orden.
+ *   - `creador`: cobro activo del propio usuario que explica el IMPORTE
+ *     leído — su ÚNICO cobro activo, o el ÚNICO con ese importe exacto
+ *     (reenvío del comprobante de su pagador; `creatorFallback`).
+ *
+ * Con ninguna (0 o varias coincidencias) no se atribuye nada (fail-closed).
  * Persiste el turno del usuario con su adjunto, corre el canal del pagador
  * con la extracción ya hecha (sin segundo gasto de visión) y persiste la
  * respuesta en la historia. Null = el comprobante no corresponde a ninguna
@@ -575,10 +586,17 @@ async function delegarAOrdenDePago(
   creatorFallback: boolean
 ): Promise<string | null> {
   if (!input.phone) return null
-  const order = concepto
-    ? await findPaymentOrderForReceiptConcept(concepto).catch(() => null)
-    : null
-  let atribuida: "concepto" | "creador" | null = order ? "concepto" : null
+  // La atribución por TELÉFONO (nota pendiente) y la regla de la nota sobre
+  // la palabra impresa solo aplican a la variante SIN mensaje: en la
+  // explícita el usuario acaba de escribir un código y una nota ligada no
+  // lo contradice.
+  const hallazgo = await findPaymentOrderForReceiptConcept(
+    concepto,
+    creatorFallback ? input.phone : null
+  ).catch(() => null)
+  const order = hallazgo?.order ?? null
+  let atribuida: "concepto" | "folio" | "telefono" | "creador" | null =
+    hallazgo?.via ?? null
   let hint: Awaited<
     ReturnType<typeof findActivePaymentOrderOfCreatorForReceipt>
   > = null
@@ -796,8 +814,8 @@ async function handleComprobanteConCodigo(
 /**
  * Flujo SIN mensaje (el principal): el concepto se DESCUBRE desde el
  * comprobante. Devuelve null cuando el adjunto no es un envío de renovación
- * (sin conceptos activos, archivo que no es comprobante o sin cupo de
- * escaneo): la ruta sigue con el flujo normal del chat.
+ * (sin conceptos activos ni cobros abiertos, archivo que no es comprobante o
+ * escaneo sin cupo): la ruta sigue con el flujo normal del chat.
  */
 async function handleComprobanteSinMensaje(input: {
   user: AuthUser
@@ -809,7 +827,12 @@ async function handleComprobanteSinMensaje(input: {
   const activeConcepts = await findActiveConceptsForBuyer({
     buyerUserId: input.user.id,
   }).catch(() => [])
-  if (activeConcepts.length === 0) return null
+  // Sin renovaciones que pagar, el adjunto solo es turno de pago si el
+  // remitente tiene un cobro abierto (pagador de una nota o creador que
+  // reenvía el comprobante de su cliente).
+  if (activeConcepts.length === 0) {
+    return handleComprobanteSinConceptos(input)
+  }
 
   if (input.attachments.length > 1) {
     const reply = [
@@ -1011,6 +1034,74 @@ async function handleComprobanteSinMensaje(input: {
     channel: input.channel,
   })
   return reply
+}
+
+/**
+ * Adjunto SIN mensaje de un usuario SIN conceptos de renovación activos: no
+ * hay renovación que pagar, pero el remitente puede ser PAGADOR de un cobro
+ * abierto (nota digital o link: abrió su folio desde ese número y quedó
+ * ligado) o CREADOR de un cobro abierto que reenvía el comprobante de su
+ * cliente. Antes este turno NO se interceptaba y el comprobante caía al
+ * modelo de chat: la nota seguía pendiente, llegaba el recordatorio de
+ * «¿ya pagaste?» y jamás se entregaba el ticket — la delegación a órdenes
+ * de pago solo corría de rebote, mientras el usuario conservara algún
+ * concepto de renovación activo (caso 4HHC/PXV3).
+ *
+ * El cobro abierto se comprueba en BD ANTES de gastar visión: sin nada que
+ * pagar ni cobrar el turno sigue su curso normal sin costo extra. El pago
+ * libre del QR fijo no cuenta como pagador (lo atiende su propio canal por
+ * teléfono). Sin lectura o con un archivo que no es comprobante tampoco se
+ * intercepta.
+ */
+async function handleComprobanteSinConceptos(input: {
+  user: AuthUser
+  message: string
+  attachments: readonly AssistantAttachmentMeta[]
+  channel: AssistantChannel
+  phone: string | null
+}): Promise<string | null> {
+  if (input.attachments.length !== 1 || !input.phone) return null
+  const [delTelefono, propias] = await Promise.all([
+    findActivePaymentOrdersByPayerPhone(input.phone).catch(() => []),
+    listActivePaymentOrdersOfCreator(input.user.id).catch(() => []),
+  ])
+  const esPagador = delTelefono.some((order) => order.origin !== "qr")
+  if (!esPagador && propias.length === 0) return null
+
+  // El escaneo consume API de visión: sin cupo el turno sigue su curso
+  // normal del chat (el cobro se resuelve por el chat del pagador o a mano).
+  if (!checkRateLimitReceiptScan(input.user.id)) return null
+
+  const ticket = input.attachments[0]
+  const file = await getUserFile(input.user.id, ticket.fileId).catch(() => null)
+  if (!file) return null
+  const bytes = await readFile(userFilePath(file)).catch(() => null)
+  if (bytes === null) return null
+
+  let extraccion: ExtraccionLLM | null = null
+  try {
+    extraccion = await extraerComprobanteDeArchivo({
+      bytes,
+      mimeType: ticket.mimeType,
+    })
+  } catch (error) {
+    logEvent("asistente.renovar_scan_error", {
+      actor: `user:${input.user.username}`,
+      file_id: ticket.fileId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+  // Sin lectura, o un archivo que no es un comprobante: nada que delegar.
+  if (extraccion === null || !extraccion.esComprobante) return null
+
+  return delegarAOrdenDePago(
+    input,
+    extraccion.datos?.concepto ?? null,
+    ticket,
+    bytes,
+    extraccion,
+    true
+  )
 }
 
 /** Guía del paso 3 cuando llega el código sin comprobante. */

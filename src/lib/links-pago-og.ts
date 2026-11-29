@@ -87,17 +87,37 @@ const PREVIEW_CRAWLER_TOKENS = [
 ]
 
 /**
+ * Tokens del rastreador que TAMBIÉN viajan en el user-agent del navegador
+ * INTERNO de la app: quien toca el link dentro de un chat de WhatsApp abre
+ * con "Mozilla/5.0 (…) … WhatsApp/2.x A" — es una persona, no la lectura de
+ * la tarjeta. El rastreador es un cliente HTTP sin el prefijo del motor
+ * (p. ej. "WhatsApp/2.23.20.0 A"), así que con "Mozilla/" esos tokens no
+ * concluyen nada y solo deciden los tokens inequívocos (Googlebot y Bing,
+ * que sí arrancan con "Mozilla/", siguen en la lista).
+ */
+const IN_APP_AMBIGUOUS_TOKENS = ["whatsapp"]
+
+const PREVIEW_CRAWLER_TOKENS_ESTRICTOS = PREVIEW_CRAWLER_TOKENS.filter(
+  (token) => !IN_APP_AMBIGUOUS_TOKENS.includes(token)
+)
+
+/**
  * True si la petición la hace un rastreador de vista previa (WhatsApp
  * entre ellos). Esos clientes reciben la página con la metadata de Open
  * Graph; la persona que abre el link NO (ella sigue con el redirect al
- * chat de WhatsApp, sin pasar por una página intermedia).
+ * chat de WhatsApp, sin pasar por una página intermedia). Un user-agent
+ * de navegador real (arranca con "Mozilla/") es siempre la persona, aunque
+ * traiga el sufijo de la app.
  */
 export function isPreviewCrawler(
   userAgent: string | null | undefined
 ): boolean {
   if (!userAgent) return false
   const ua = userAgent.toLowerCase()
-  return PREVIEW_CRAWLER_TOKENS.some((token) => ua.includes(token))
+  const tokens = ua.startsWith("mozilla/")
+    ? PREVIEW_CRAWLER_TOKENS_ESTRICTOS
+    : PREVIEW_CRAWLER_TOKENS
+  return tokens.some((token) => ua.includes(token))
 }
 
 /** Escapa los valores dinámicos que se inyectan en el HTML. */

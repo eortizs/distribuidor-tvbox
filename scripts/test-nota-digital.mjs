@@ -145,6 +145,20 @@ check("cantidad inválida: cero, negativa, exceso y más de 3 decimales", () => 
   }
 })
 
+check("el rechazo del cero explica que debe ser MAYOR a cero (no 'entre 0 y')", () => {
+  // El mensaje anterior decía «entre 0 y 9999.999» rechazando justo el 0.
+  for (const cantidad of [0, "0", "0.000"]) {
+    const resultado = validarComanda({
+      items: [{ articuloId: ID_A, cantidad }],
+    })
+    assert.equal(resultado.ok, false, `cantidad ${cantidad}`)
+    if (!resultado.ok) {
+      assert.equal(resultado.code, "cantidad_invalida")
+      assert.equal(resultado.error, "La cantidad debe ser mayor a cero.")
+    }
+  }
+})
+
 check("cantidad máxima con 3 decimales es válida", () => {
   const resultado = validarComanda({
     items: [{ articuloId: ID_A, cantidad: NOTA_CANTIDAD_MAX }],

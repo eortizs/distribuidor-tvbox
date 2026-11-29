@@ -11,10 +11,12 @@ import { saveUserFile } from "@/server/storage/user-files"
 
 import {
   amountsEqualCents,
-  desambiguarComprobantePorConcepto,
+  descubrirOrdenDelComprobante,
   findPaymentOrderCodeTokens,
   leerImporteDeComprobante,
+  linksCompetentesConNotas,
   MAX_PAYMENT_ORDER_CODE_TOKENS,
+  notasPendientesDelTelefono,
   parsePaymentOrderRequestAmount,
   paymentOrderConceptAnchor,
   paymentOrderConceptoVisible,
@@ -1011,79 +1013,72 @@ export async function maybeHandlePaymentOrderReceipt(input: {
     }
   }
 
-  // Descubrimiento, de la fuente más específica a la más débil:
+  // Descubrimiento, de la fuente más específica a la más débil (función
+  // pura en src/lib/links-pago.ts):
   //   1. CONCEPTO DE PAGO impreso en el comprobante (la fuente de verdad;
   //      con varias órdenes de la misma palabra desambiguan el código del
-  //      caption, el importe leído y el teléfono del pagador ya ligado),
-  //   2. código escrito en el caption (desambiguador del link),
-  //   3. teléfono de un pagador ya conocido (impreso ilegible o lector
-  //      caído).
-  // Las órdenes del QR fijo y las notas digitales NO participan: su concepto
-  // es libre y su comprobante se identifica por teléfono (QR) o por el
-  // teléfono ligado al folio (nota). Solo los LINKS matchean por palabra.
+  //      caption, el importe leído y el teléfono del pagador ya ligado).
+  //      Solo los LINKS matchean por palabra, y una NOTA pendiente ligada al
+  //      teléfono les quita los links que ese número nunca recibió.
+  //   2. código escrito en el caption (desambiguador explícito),
+  //   3. la NOTA DIGITAL del teléfono —ligada al abrir el link con su folio;
+  //      su concepto es libre, así que no participa en la palabra. Va ANTES
+  //      del pago libre del QR para que un pagador con ambos formatos no vea
+  //      su nota capturada por el QR.
+  //   4. teléfono de un pagador de link ya conocido (impreso ilegible o
+  //      lector caído), más abajo.
+  // Las órdenes del QR fijo no participan: su concepto es libre y su
+  // comprobante se identifica por teléfono (lo atiende el pago libre).
   const conceptoImpreso = extraccion?.datos?.concepto ?? null
-  let candidate: PaymentOrder | null = null
+  const descubierto = descubrirOrdenDelComprobante({
+    pending,
+    tokens,
+    conceptoImpreso,
+    importeTexto: extraccion?.datos?.importe ?? null,
+    phone: input.phone,
+    porPalabra: conceptoImpreso
+      ? pending.filter(
+          (order) =>
+            order.origin === "link" &&
+            conceptoImpresoCoincide(
+              paymentOrderConceptAnchor(order),
+              conceptoImpreso
+            )
+        )
+      : [],
+  })
+  let candidate: PaymentOrder | null = descubierto.order
   // El concepto coincide con varias órdenes y nada dejó clara la orden.
-  let ambiguo = false
-  let coincidentes = 0
-  if (conceptoImpreso) {
-    const porPalabra = pending.filter(
-      (order) =>
-        order.origin === "link" &&
-        conceptoImpresoCoincide(paymentOrderConceptAnchor(order), conceptoImpreso)
-    )
-    coincidentes = porPalabra.length
-    const porConcepto = desambiguarComprobantePorConcepto({
-      coincidentes: porPalabra,
-      importeTexto: extraccion?.datos?.importe ?? null,
-      tokens,
-      phone: input.phone,
+  const ambiguo = descubierto.ambiguo
+  if (descubierto.cedidos > 0) {
+    logEvent("orden_pago.whatsapp_nota_sobre_concepto", {
+      phone: maskPhone(input.phone),
+      links_cedidos: descubierto.cedidos,
+      order_id: candidate?.id,
+      code: candidate?.code,
+      via: descubierto.via,
     })
-    ambiguo = porConcepto.ambiguo
-    if (coincidentes > 1 && !ambiguo) {
-      logEvent("orden_pago.whatsapp_receipt_desambiguada", {
-        phone: maskPhone(input.phone),
-        order_id: porConcepto.order?.id,
-        code: porConcepto.order?.code,
-        por: porConcepto.via,
-      })
-    }
-    candidate = porConcepto.order
   }
-  if (!candidate) {
-    candidate =
-      pending.find((order) => tokens.includes(order.code)) ?? null
+  if (descubierto.coincidentes > 1 && !ambiguo) {
+    logEvent("orden_pago.whatsapp_receipt_desambiguada", {
+      phone: maskPhone(input.phone),
+      order_id: candidate?.id,
+      code: candidate?.code,
+      por: descubierto.por,
+    })
   }
-
-  // NOTA DIGITAL: el pagador se identifica por su TELÉFONO —ligado al abrir
-  // el link con su folio— y el concepto es libre, así que no participa en el
-  // matching por palabra. Eligen el código explícito del caption y, sin él,
-  // la ÚNICA nota activa de ese teléfono. Con varias y sin código se pide el
-  // folio (fail-closed): jamás se atribuye el comprobante a otra comanda.
-  // Va ANTES del pago libre del QR para que un pagador con ambos formatos no
-  // vea su nota capturada por el QR.
-  const notasDelTelefono = pending.filter(
-    (order) => order.origin === "nota" && order.payerPhone === input.phone
-  )
-  if (!candidate && notasDelTelefono.length > 0) {
-    const porFolio = tokens.length
-      ? notasDelTelefono.find((order) => tokens.includes(order.code)) ?? null
-      : null
-    if (porFolio) {
-      candidate = porFolio
-    } else if (notasDelTelefono.length === 1) {
-      candidate = notasDelTelefono[0]
-    } else {
-      return {
-        text: [
-          "Tienes varias notas digitales activas con este número.",
-          "",
-          "Envía el comprobante junto con el CÓDIGO de tu nota (las 4 letras del enlace spei.link) para identificar cuál pagaste.",
-        ].join("\n"),
-        orderId: null,
-        inboundText: input.text,
-        mediaMime: input.media.mimeType,
-      }
+  // El teléfono tiene varias notas activas y nada eligió: se pide el folio
+  // (fail-closed) — jamás se atribuye el comprobante a otra comanda.
+  if (descubierto.pedirFolio) {
+    return {
+      text: [
+        "Tienes varias notas digitales activas con este número.",
+        "",
+        "Envía el comprobante junto con el CÓDIGO de tu nota (las 4 letras del enlace spei.link) para identificar cuál pagaste.",
+      ].join("\n"),
+      orderId: null,
+      inboundText: input.text,
+      mediaMime: input.media.mimeType,
     }
   }
 
@@ -1123,7 +1118,7 @@ export async function maybeHandlePaymentOrderReceipt(input: {
       }
       logEvent("orden_pago.whatsapp_receipt_ambigua", {
         phone: maskPhone(input.phone),
-        coincidentes,
+        coincidentes: descubierto.coincidentes,
       })
       return {
         text: textoComprobanteAmbiguo(),
@@ -1336,43 +1331,67 @@ export async function maybeHandlePaymentOrderReceipt(input: {
 }
 
 /**
- * ¿El concepto pertenece a una ORDEN DE PAGO (activa o ya resuelta)? Es la
+ * ¿El comprobante pertenece a una ORDEN DE PAGO (activa o ya resuelta)? Es la
  * puerta de DELEGACIÓN del interceptor de comprobantes de renovación: los
- * dos formatos de pago por transferencia (renovaciones tv3 y cobros
- * abiertos) comparten el canal y el concepto impreso decide a cuál pertenece
- * el comprobante. Orden del más específico al más débil: activa por
- * CONCEPTO DE PAGO impreso (misma tolerancia del descubrimiento), activa por
- * token de código exacto, resuelta por código (replay honesto) y resuelta
- * por concepto de pago. Null = no es una orden de pago: el turno sigue el
- * curso de renovación.
+ * dos formatos de pago por transferencia (renovaciones tv3 y cobros abiertos)
+ * comparten el canal y él decide a cuál pertenece el comprobante. Orden del
+ * más específico al más débil: activa por CONCEPTO DE PAGO impreso (misma
+ * tolerancia del descubrimiento, y con la misma regla de la nota: una nota
+ * pendiente ligada al `phone` le quita los links que ese número no recibió),
+ * activa por token de código exacto (incluido el folio de una nota), NOTA
+ * pendiente ligada al teléfono (su concepto es libre: sin esta rama el
+ * comprobante de un pagador de nota jamás cruzaría la puerta a menos que su
+ * palabra coincidiera por casualidad con la de otra orden), resuelta por
+ * código (replay honesto) y resuelta por concepto de pago. Null = no es una
+ * orden de pago: el turno sigue el curso de renovación. `concepto` null = el
+ * comprobante no trajo concepto legible (solo compiten las señales de
+ * código y teléfono).
  */
 export async function findPaymentOrderForReceiptConcept(
-  concepto: string
-): Promise<PaymentOrder | null> {
-  const normalized = concepto.trim()
-  if (normalized.length === 0) return null
+  concepto: string | null,
+  phone: string | null = null
+): Promise<{
+  order: PaymentOrder
+  via: "concepto" | "folio" | "telefono"
+} | null> {
+  const normalized = concepto?.trim() ?? ""
   const pending = await listPendingPaymentOrders().catch(() => [])
-  // Las notas digitales NO se descubren por concepto (es libre): su
-  // comprobante se identifica por el teléfono ligado al folio en el canal.
-  const porImpreso = pending.find(
-    (order) =>
-      order.origin === "link" &&
-      conceptoImpresoCoincide(paymentOrderConceptAnchor(order), normalized)
-  )
-  if (porImpreso) return porImpreso
+  const notasPendientes = phone
+    ? notasPendientesDelTelefono(pending, phone)
+    : []
+  if (normalized.length > 0) {
+    const porImpreso =
+      linksCompetentesConNotas(
+        pending.filter(
+          (order) =>
+            order.origin === "link" &&
+            conceptoImpresoCoincide(paymentOrderConceptAnchor(order), normalized)
+        ),
+        notasPendientes,
+        phone ?? ""
+      )[0] ?? null
+    if (porImpreso) return { order: porImpreso, via: "concepto" }
+    const tokens = findPaymentOrderCodeTokens(normalized)
+    const porToken = tokens.length
+      ? pending.find((order) => tokens.includes(order.code)) ?? null
+      : null
+    if (porToken) {
+      return { order: porToken, via: porToken.origin === "nota" ? "folio" : "concepto" }
+    }
+  }
+  if (notasPendientes.length > 0) {
+    return { order: notasPendientes[0], via: "telefono" }
+  }
+  if (normalized.length === 0) return null
   const tokens = findPaymentOrderCodeTokens(normalized)
-  const porToken = tokens.length
-    ? pending.find((order) => tokens.includes(order.code)) ?? null
-    : null
-  if (porToken) return porToken
-  return (
+  const resuelta =
     (tokens.length
       ? await findResolvedPaymentOrderByAnyCode(tokens).catch(() => null)
       : null) ??
     (await findResolvedPaymentOrderByAnyConcepto(wordTokensDe(normalized)).catch(
       () => null
     ))
-  )
+  return resuelta ? { order: resuelta, via: "concepto" } : null
 }
 
 /**
