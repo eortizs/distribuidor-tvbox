@@ -1173,7 +1173,7 @@ export function AbonarSaldoView({
                             <FieldContent className="min-w-0">
                               <FieldTitle>Transferencia</FieldTitle>
                               <FieldDescription className="text-xs">
-                                Concepto de pago + comprobante · verificación
+                                Datos bancarios + comprobante · verificación
                                 automática
                               </FieldDescription>
                             </FieldContent>
@@ -1219,9 +1219,10 @@ export function AbonarSaldoView({
 
             {/*
              * Panel de la transferencia: flujo de DOS pasos. Paso 1: datos
-             * bancarios y el concepto de pago (código de 4 caracteres) que
-             * el comprador escribe en su transferencia. Paso 2: el ticket a
-             * subir, validado por el servidor contra ese concepto.
+             * bancarios y el concepto de pago SUGERIDO (código de 4
+             * caracteres; ya no es obligatorio). Paso 2: el ticket a subir,
+             * validado por el servidor (fecha del mes, importe y
+             * beneficiario).
              */}
             {transferBank && payMethod === "transferencia" && amountOk ? (
               transferStep === "concepto" ? (
@@ -1265,11 +1266,11 @@ export function AbonarSaldoView({
                   </div>
                   <Separator />
                   {/*
-                   * Concepto de pago (paso 1): código único del comprador +
-                   * mes. El comprador lo escribe en su transferencia y el
-                   * comprobante debe traerlo impreso para pasar la
-                   * verificación automática.
-                   */}
+                    * Concepto de pago (paso 1): código único del comprador +
+                    * mes. SUGERIDO, no obligatorio (concepto libre): el
+                    * pago se confirma por el importe y el depósito; el
+                    * código acelera la identificación.
+                    */}
                   <div className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium">
@@ -1317,9 +1318,10 @@ export function AbonarSaldoView({
                       </div>
                     )}
                     <p className="text-muted-foreground text-xs">
-                      Escribe este código como concepto de tu transferencia:
-                      con él identificamos tu pago y validamos tu
-                      comprobante.
+                      Te sugerimos escribir este código como concepto de tu
+                      transferencia (identifica tu pago más rápido), pero ya
+                      no es obligatorio: el pago se confirma por el importe y
+                      el depósito en la cuenta.
                     </p>
                   </div>
                 </div>

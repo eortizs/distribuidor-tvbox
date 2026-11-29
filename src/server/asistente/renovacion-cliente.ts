@@ -31,7 +31,11 @@ import {
 } from "@/server/transferencias/scan"
 import { saveUserFile } from "@/server/storage/user-files"
 import { canonicalWhatsAppDigits } from "@/server/whatsapp/config"
-import { maybeHandlePaymentOrderReceipt } from "@/server/links-pago/whatsapp"
+import {
+  findPaymentOrderForReceiptConcept,
+  maybeHandlePaymentOrderReceipt,
+} from "@/server/links-pago/whatsapp"
+import { elegirConceptoSinCodigo } from "@/server/transferencias/verificar"
 
 import { clienteEstadoLinea, conceptoImpresoCoincide, normalizeConceptCode } from "./renovacion"
 
@@ -51,11 +55,14 @@ import { clienteEstadoLinea, conceptoImpresoCoincide, normalizeConceptCode } fro
  *   SIN débito de saldo.
  *
  *   Paso 3 — comprobante como archivo SIN mensaje: el escaneo extrae lo
- *   impreso y el código de concepto descubre la orden, filtrado a las
- *   licencias DEL TELÉFONO (nunca otro cliente del mismo distribuidor); la
- *   orden se crea con `origin='wa_cliente'` (buyer = distribuidor) o
- *   `'wa_cliente_admin'` y el beneficiario se valida contra el bankHolder
- *   del distribuidor (`holderName` parametrizable del escaneo).
+ *   impreso y el pago se atribuye por señales (CONCEPTO LIBRE, 2026-11-29):
+ *   código impreso coincidente con un concepto DEL TELÉFONO → ese; sin
+ *   código, el concepto ÚNICO del teléfono o el ÚNICO cuyo importe explica
+ *   el comprobante (la señal fuerte de un cobro de SPEILink delega al canal
+ *   del pagador por encima de la débil de renovación); la orden se crea con
+ *   `origin='wa_cliente'` (buyer = distribuidor) o `'wa_cliente_admin'` y el
+ *   beneficiario se valida contra el bankHolder del distribuidor
+ *   (`holderName` parametrizable del escaneo).
  *
  *   Resultado — la renovación avisa al CLIENTE por WhatsApp directo
  *   (`wa_outbox` kind 'client_renewal') y al distribuidor por la campana
@@ -112,16 +119,16 @@ export const CLIENT_RENEWAL_GUIDE_TEXT = [
   "Para renovar tu licencia envía:",
   "/renovar",
   "",
-  "Te doy el concepto de pago, el importe y los datos bancarios para tu transferencia. Si tienes varias licencias, te indico cómo elegir cuál renovar.",
+  "Te doy el importe y los datos bancarios para tu transferencia (con un concepto de pago sugerido, ya no obligatorio). Si tienes varias licencias, te indico cómo elegir cuál renovar.",
   "",
   "Después de pagar, envía por aquí SOLO la foto o el PDF del comprobante (sin texto) y la renovación se aplica sola.",
 ].join("\n")
 
 /** Guía del paso 3 cuando el cliente escribe un código sin comprobante. */
 export const CLIENT_CONCEPT_GUIDE_TEXT = [
-  "Ese código es un concepto de pago. Para completar tu renovación:",
+  "Ese código es tu concepto de pago. Para completar tu renovación:",
   "",
-  "1. Paga la transferencia escribiendo SOLO ese código como concepto (si no tienes el importe ni los datos bancarios a la mano, envía /renovar).",
+  "1. Paga la transferencia con el importe y los datos bancarios que te di (si puedes, escribe ese código como concepto; ya no es obligatorio). Si no tienes el importe ni los datos bancarios a la mano, envía /renovar.",
   "2. Envía por aquí SOLO la foto o el PDF del comprobante (sin texto): lo reviso y tu renovación se aplica sola.",
 ].join("\n")
 
@@ -488,9 +495,9 @@ export async function handleClientRenovarCommand(input: {
     `Banco: ${context.bank.bank}`,
     `Cuenta: ${context.bank.account}`,
     `Titular: ${context.bank.holder}`,
-    `*CONCEPTO DE PAGO: ${concept.code}*`,
+    `Concepto de pago (sugerido): *${concept.code}*`,
     "",
-    `Escribe SOLO el código ${concept.code} como concepto en tu transferencia (el código es válido durante este mes).`,
+    `Si tu banco lo permite, escribe el código *${concept.code}* como concepto en tu transferencia. *No es obligatorio*: tu pago se confirma por el importe y el depósito en la cuenta.`,
     "",
     "Cuando tengas el comprobante, envía por este chat SOLO la foto o el PDF (sin texto): lo reviso y tu renovación se aplica sola.",
   ].join("\n")
@@ -536,7 +543,7 @@ function clientTextForReviewOutcome(
     return [
       `Recibí tu comprobante para *${userName}* (${money(amount)}).`,
       "",
-      "El pago pasó la verificación (fecha, concepto, importe y beneficiario). Tu renovación se está aplicando: te aviso por este chat cuando quede lista (suele tardar unos minutos).",
+      "El pago pasó la verificación (fecha del mes, importe y beneficiario). Tu renovación se está aplicando: te aviso por este chat cuando quede lista (suele tardar unos minutos).",
     ].join("\n")
   }
   if (review.review === "verifying_deposit") {
@@ -639,6 +646,10 @@ export async function maybeHandleClientRenewalReceipt(input: {
       ) ?? null
   }
 
+  // Concepto atribuido SIN código (concepto libre): lo llena la rama sin
+  // coincidencia cuando la renovación es única o el importe desambigua.
+  let fallback: ActiveConceptByCode | null = null
+
   if (extraccion !== null && candidate === null) {
     // El comprobante es real pero el concepto impreso no corresponde a
     // ninguna licencia del teléfono. ¿Ya fue consumido? → estado REAL de
@@ -664,10 +675,20 @@ export async function maybeHandleClientRenewalReceipt(input: {
       }
     }
     // El concepto impreso no es de renovación del teléfono: ¿es una ORDEN
-    // DE PAGO (cobro abierto)? Delega al canal del pagador — el MISMO
-    // archivo ya fue leído, sin segundo gasto de visión. Null = no lo es y
-    // el turno sigue con la guía de siempre.
-    if (conceptoImpreso) {
+    // DE PAGO (cobro abierto)? Señal FUERTE (palabra/folio del cobro o
+    // teléfono ligado a una nota): delega al canal del pagador por ENCIMA
+    // de la atribución débil de renovación — el MISMO archivo ya fue leído,
+    // sin segundo gasto de visión.
+    const cobroPorSenal =
+      conceptoImpreso || input.phone
+        ? (
+            await findPaymentOrderForReceiptConcept(
+              conceptoImpreso,
+              input.phone
+            ).catch(() => null)
+          )?.order ?? null
+        : null
+    if (cobroPorSenal) {
       const paymentReply = await maybeHandlePaymentOrderReceipt({
         phone: input.phone,
         text: input.message,
@@ -686,16 +707,53 @@ export async function maybeHandleClientRenewalReceipt(input: {
         return { text: paymentReply.text, buyerUserId: null, cliente: null }
       }
     }
+    /*
+     * CONCEPTO DE PAGO LIBRE (2026-11-29): sin señal de cobro, la
+     * renovación se atribuye SIN código cuando hay un solo concepto activo
+     * del teléfono, o el ÚNICO cuyo importe de licencia explica el
+     * comprobante (los precios vienen de Detalles vía client_metadata).
+     * Ambiguo → guía pidiendo el código (jamás se adivina).
+     */
+    const renovacion = elegirConceptoSinCodigo({
+      conceptos: activeConcepts,
+      precioDe: (concept) =>
+        clients.find(
+          (client) =>
+            client.userName.toLowerCase() === concept.userName.toLowerCase()
+        )?.priceMxn ?? null,
+      importeTexto: extraccion?.datos?.importe ?? null,
+    })
+    if (renovacion.concept) {
+      logEvent("cliente.renovar_receipt_sin_codigo", {
+        phone: maskPhone(input.phone),
+        user_name: renovacion.concept.userName,
+        concept: renovacion.concept.code,
+        via: activeConcepts.length === 1 ? "concepto_unico" : "importe",
+      })
+      fallback = renovacion.concept
+    } else if (renovacion.ambigua) {
+      const lines = [
+        "Tienes *varios conceptos de pago activos* este mes y el comprobante no trae (o trae otro) concepto de pago: no lo asigno sin el código para no confundir pagos. No se registró nada.",
+        "",
+        "Tus conceptos de pago activos este mes:",
+        listaConceptos(activeConcepts),
+        "",
+        "Reenvía el comprobante junto con el código del concepto (foto + código como texto), o envía /renovar para generar tu concepto de pago.",
+      ]
+      return { text: lines.join("\n"), buyerUserId: null, cliente: null }
+    }
     const lines = [
       conceptoImpreso
         ? `El comprobante trae el concepto de pago "${conceptoImpreso}", que no corresponde a ninguna de tus licencias. No se registró nada.`
-        : "El comprobante no trae un concepto de pago legible: no pude identificar a qué renovación pertenece. No se registró nada.",
+        : "El comprobante no trae un concepto de pago legible y no pude identificar a qué renovación pertenece. No se registró nada.",
     ]
     if (activeConcepts.length > 0) {
       lines.push(
         "",
         "Tus conceptos de pago activos este mes:",
-        listaConceptos(activeConcepts)
+        listaConceptos(activeConcepts),
+        "",
+        "El concepto de pago ya no es obligatorio: con UN solo concepto activo puedes reenviar el comprobante solo y lo atribuyo. Con varios, reenvíalo junto con el código del concepto (foto + código como texto)."
       )
     } else {
       lines.push("", "Envía /renovar para generar tu concepto de pago.")
@@ -727,10 +785,12 @@ export async function maybeHandleClientRenewalReceipt(input: {
     return { text: lines.join("\n"), buyerUserId: null, cliente: null }
   }
 
-  // Concepto a ligar: descubierto del comprobante, o el ÚNICO activo del
-  // teléfono cuando el lector falló (la orden queda en revisión manual).
+  // Concepto a ligar: descubierto del comprobante, el atribuido SIN código
+  // (concepto único/importe único), o el ÚNICO activo del teléfono cuando el
+  // lector falló (la orden queda en revisión manual).
   const concept =
     candidate ??
+    fallback ??
     (extraccion === null && activeConcepts.length === 1
       ? activeConcepts[0]
       : null)

@@ -36,7 +36,10 @@ import {
   type ExtraccionLLM,
   type ReviewOutcome,
 } from "@/server/transferencias/scan"
-import { normalizarTexto } from "@/server/transferencias/verificar"
+import {
+  elegirConceptoSinCodigo,
+  normalizarTexto,
+} from "@/server/transferencias/verificar"
 import { getUserFile, userFilePath } from "@/server/storage/user-files"
 import {
   findActivePaymentOrderOfCreatorForReceipt,
@@ -58,23 +61,28 @@ import type { AssistantAttachmentMeta } from "./attachments"
  * replay, escaneo LLM del comprobante, guardia anti-doble-renovación):
  *
  *   Paso 1 — /tv3<usuario> (ej. /tv3baltazar): busca al cliente en el
- *   alcance propio y entrega el concepto de pago (código de 4 caracteres,
- *   idempotente por comprador + usuario + mes) junto con los datos
- *   bancarios y el importe (plazo fijo: 1 mes).
+ *   alcance propio y entrega el concepto de pago SUGERIDO (código de 4
+ *   caracteres, idempotente por comprador + usuario + mes) junto con los
+ *   datos bancarios y el importe (plazo fijo: 1 mes). CONCEPTO LIBRE
+ *   (2026-11-29): el código ya NO es obligatorio — el pago se confirma por
+ *   el importe y el depósito en la cuenta.
  *
  *   Paso 3 — el comprador paga y envía por el mismo chat el comprobante como
  *   ARCHIVO ADJUNTO SIN MENSAJE. La validación sale del comprobante: el
- *   escaneo LLM extrae lo impreso y el CÓDIGO DE CONCEPTO IMPRESO identifica
- *   a qué concepto (y con él, a qué cliente/orden) pertenece el pago — igual
- *   que el criterio del sheet, donde el concepto impreso valida la orden.
- *   Con el concepto descubierto se crea la orden, se evalúan las condiciones
- *   (fecha del mes, concepto, importe, beneficiario) y se responde el
- *   veredicto: aprobado → renovación en background; rechazado → revisión del
- *   admin; escaneo caído → revisión manual.
+ *   escaneo LLM extrae lo impreso y se resuelve a qué concepto pertenece el
+ *   pago por señales, de la más fuerte a la más débil: código impreso
+ *   coincidente → (sin código) concepto activo ÚNICO o el ÚNICO cuyo importe
+ *   explica el comprobante. Con el concepto resuelto se crea la orden, se
+ *   evalúan las condiciones (fecha del mes, importe, beneficiario; el
+ *   concepto ya NO es condición) y se responde el veredicto: aprobado →
+ *   renovación en background; rechazado → revisión del admin; escaneo
+ *   caído → revisión manual. La señales débiles de renovación y de cobro de
+ *   SPEILink compiten solo si hay un ganador único: con ambas posibles se
+ *   pide el código (jamás se adivina; caso 4HHC/PXV3).
  *
  *   Variante explícita que sigue aceptándose: adjunto CON el código como
  *   mensaje (útil para desambiguar con varios conceptos activos) — el
- *   código escrito liga la orden y el escaneo valida el impreso contra ella.
+ *   código escrito liga la orden y el escaneo valida el resto de condiciones.
  *
  * Los turnos se persisten SIEMPRE en la conversación unificada (canal web),
  * como el resto de los intercambios del Asistente.
@@ -250,16 +258,14 @@ export async function handleRenovarCommand(input: {
     "",
     `Cliente encontrado: **${userName}** (${clienteEstadoLinea(client)}).`,
     "",
-    `**Realiza el pago de ${userName} con el siguiente concepto de pago: ${concept.code}**`,
-    "",
     `- Importe: **${money(price)}**`,
     `- Banco: ${bank.bank}`,
     `- Cuenta: ${bank.account}`,
     `- Titular: ${bank.holder}`,
     "",
-    `Escribe **SOLO el código ${concept.code}** como concepto en tu transferencia: queda ligado a este cliente y vive durante el mes actual (es el MISMO código del paso 1 de la transferencia en **Clientes → renovar**).`,
+    `Concepto de pago sugerido: **${concept.code}** — si tu banco lo permite, escríbelo en tu transferencia (queda ligado a este cliente durante el mes actual, como en **Clientes → renovar**). **No es obligatorio**: el pago se confirma por el importe y el depósito en la cuenta.`,
     "",
-    `Cuando tengas el comprobante, **adjúntalo aquí SIN escribir mensaje (solo el archivo)**: lo escaneo y verifico que el concepto de pago impreso traiga el código ${concept.code} (además de fecha del mes, importe y beneficiario); si todo pasa, la renovación se aplica sola.`,
+    `Cuando tengas el comprobante, **adjúntalo aquí SIN escribir mensaje (solo el archivo)**: lo escaneo y verifico fecha del mes, importe y beneficiario; el concepto impreso me ayuda a identificar tu pago. Si todo pasa, la renovación se aplica sola.`,
   ].join("\n")
   return { text }
 }
@@ -333,14 +339,14 @@ function textForReviewOutcome(input: {
 }): string {
   if (input.review.review === "auto_approved") {
     return [
-      "**Pago validado** — el comprobante cumple las condiciones: fecha del mes, concepto de pago, importe y beneficiario.",
+      "**Pago validado** — el comprobante cumple las condiciones: fecha del mes, importe y beneficiario.",
       "",
       `Orden \`${shortOrderId(input.orderId)}\` registrada por **${money(input.amount)}**: la renovación de **${input.userName}** (1 mes) se está aplicando en segundo plano. Te llega la notificación (campana y WhatsApp) cuando termine; suele tardar unos minutos. Si quieres el estado más tarde, pregúntame por la orden \`${shortOrderId(input.orderId)}\`.`,
     ].join("\n")
   }
   if (input.review.review === "verifying_deposit") {
     return [
-      "**Comprobante validado** — el pago cumple las condiciones: fecha del mes, concepto de pago, importe y beneficiario.",
+      "**Comprobante validado** — el pago cumple las condiciones: fecha del mes, importe y beneficiario.",
       "",
       `Falta confirmar la **acreditación del depósito** en la cuenta receptora (suele llegar en minutos). En cuanto acredite, la orden \`${shortOrderId(input.orderId)}\` por **${money(input.amount)}** se aprueba sola y la renovación de **${input.userName}** se aplica; te llega la notificación (campana y WhatsApp) con el resultado.`,
     ].join("\n")
@@ -354,7 +360,7 @@ function textForReviewOutcome(input: {
         ? reasons.map((reason) => `- ${reason}`)
         : ["- La verificación no pudo confirmar el pago."]),
       "",
-      `La orden \`${shortOrderId(input.orderId)}\` quedó **pendiente de revisión del administrador**: tu pago NO se aplicó en automático. Revisa los puntos de arriba (el concepto debe ser el código vigente y el importe completo) y contacta al administrador para revisar el caso.`,
+      `La orden \`${shortOrderId(input.orderId)}\` quedó **pendiente de revisión del administrador**: tu pago NO se aplicó en automático. Revisa los puntos de arriba (el importe debe ser completo y el beneficiario el correcto) y contacta al administrador para revisar el caso.`,
     ].join("\n")
   }
   return [
@@ -891,7 +897,7 @@ async function handleComprobanteSinMensaje(input: {
   if (extraccion !== null && candidate === null) {
     // El comprobante es real pero el concepto impreso no corresponde a
     // ningún concepto activo propio. ¿Ya fue consumido este mes? → estado
-    // REAL de esa orden (replay); si no, guía con los conceptos activos.
+    // REAL de esa orden (replay).
     const consumed = await findConsumedConceptsForBuyer({
       buyerUserId: input.user.id,
     }).catch(() => [])
@@ -921,41 +927,144 @@ async function handleComprobanteSinMensaje(input: {
         return reply
       }
     }
-    // El concepto impreso no es de renovación: ¿es una ORDEN DE PAGO? Con
-    // teléfono disponible se delega al canal del pagador (el MISMO archivo
-    // ya fue leído: sin segundo gasto de visión); sin él, la guía de
-    // siempre. El concepto de pago de los cobros es LIBRE: con o sin
-    // concepto legible, si el comprobante no calza con ninguna renovación
-    // propia se atribuye al ÚNICO cobro abierto del usuario (reenvío del
-    // comprobante de su pagador).
-    const delegada = await delegarAOrdenDePago(
-      input,
-      conceptoImpreso,
-      ticket,
-      bytes,
-      extraccion,
-      true
-    )
-    if (delegada !== null) return delegada
+
+    /*
+     * CONCEPTO DE PAGO LIBRE (2026-11-29): el comprobante ya NO exige traer
+     * el código, así que la atribución sin código se resuelve por señales,
+     * de la más fuerte a la más débil — JAMÁS se adivina entre dos señales
+     * débiles (el caso 4HHC/PXV3: el reenvío del comprobante de un cliente
+     * de SPEILink jamás debe atribuirse a la renovación propia):
+     *
+     *   1. SEÑAL FUERTE de cobro (concepto impreso = palabra/folio de una
+     *      orden de pago, o teléfono ligado a una nota) → delegar al canal
+     *      del pagador: igual que siempre, con prioridad.
+     *   2. SEÑAL DÉBIL de renovación: concepto activo ÚNICO del comprador,
+     *      o el ÚNICO cuyo importe de licencia explica el importe leído.
+     *   3. SEÑAL DÉBIL de cobro: el ÚNICO cobro abierto del usuario (o el
+     *      único con ese importe) — reenvío del comprobante de su pagador.
+     *   4. Ambigüedad (renovación posible Y cobro posible; o varios
+     *      conceptos sin importe desambiguador) → guía pidiendo el código.
+     */
+    const importeTexto = extraccion.datos?.importe ?? null
+    const [cobroPorSenal, cobroPorCreador, precios] = await Promise.all([
+      input.phone
+        ? findPaymentOrderForReceiptConcept(conceptoImpreso, input.phone)
+            .catch(() => null)
+        : Promise.resolve(null),
+      input.phone
+        ? findActivePaymentOrderOfCreatorForReceipt({
+            creatorUserId: input.user.id,
+            importeTexto,
+          }).catch(() => null)
+        : Promise.resolve(null),
+      Promise.all(
+        activeConcepts.map(async (concept) => ({
+          concept,
+          precio: await clientLicensePriceMxnOrNull(concept.userName),
+        }))
+      ).catch(() => [] as { concept: ActiveConceptByCode; precio: number | null }[]),
+    ])
+    const renovacion = elegirConceptoSinCodigo({
+      conceptos: activeConcepts,
+      precioDe: (concept) =>
+        precios.find((entry) => entry.concept.code === concept.code)?.precio ??
+        null,
+      importeTexto,
+    })
+
+    // 1. Señal fuerte de cobro: delegar (el canal re-descubre adentro).
+    if (cobroPorSenal) {
+      const delegada = await delegarAOrdenDePago(
+        input,
+        conceptoImpreso,
+        ticket,
+        bytes,
+        extraccion,
+        false
+      )
+      if (delegada !== null) return delegada
+    }
+    // 2. Renovación única sin señal fuerte de cobro: atribuir sin código.
+    if (renovacion.concept && !cobroPorSenal && !cobroPorCreador) {
+      logEvent("asistente.renovar_receipt_sin_codigo", {
+        actor: `user:${input.user.username}`,
+        user_name: renovacion.concept.userName,
+        concept: renovacion.concept.code,
+        via: activeConcepts.length === 1 ? "concepto_unico" : "importe",
+      })
+      return registrarComprobanteConConcepto({
+        user: input.user,
+        message: input.message,
+        channel: input.channel,
+        concept: renovacion.concept,
+        ticket,
+        bytes,
+        preextracted: extraccion,
+      })
+    }
+    // Conflicto débil-débil: renovación única Y cobro abierto del propio
+    // usuario — no se adivina (el reenvío del comprobante de un pagador de
+    // SPEILink y el pago de la renovación propia caen aquí igual).
+    if (renovacion.concept && cobroPorCreador) {
+      const reply = [
+        "Este comprobante podría ser el pago de tu renovación o el pago de uno de tus cobros de SPEILink: **no lo asigno sin el código para no confundir pagos**. No se creó ninguna orden y no se cobró nada.",
+        "",
+        "Tus conceptos de pago activos este mes:",
+        listaConceptos(activeConcepts),
+        "",
+        "Reenvía el comprobante **junto con el código** correspondiente: el de tu concepto de pago (mensaje con el código + adjunto) para la renovación, o el CÓDIGO del cobro (las 4 letras del enlace) para un cobro de SPEILink.",
+      ].join("\n")
+      await persistTurns({
+        userId: input.user.id,
+        message: input.message,
+        reply,
+        attachments: input.attachments,
+        channel: input.channel,
+      })
+      return reply
+    }
+    // 3. Renovación imposible/ambigua + cobro atribuible por creador
+    // (reenvío del comprobante de su pagador): delegar como siempre.
+    if (renovacion.concept === null && cobroPorCreador) {
+      const delegada = await delegarAOrdenDePago(
+        input,
+        conceptoImpreso,
+        ticket,
+        bytes,
+        extraccion,
+        true
+      )
+      if (delegada !== null) return delegada
+    }
     const cobrosAbiertos = await listActivePaymentOrdersOfCreator(
       input.user.id
     ).catch(() => [])
-    const reply = [
-      conceptoImpreso
-        ? `El comprobante trae el concepto de pago «${conceptoImpreso}», que **no corresponde a ningún concepto activo tuyo**. No se creó ninguna orden y no se cobró nada.`
-        : "El comprobante no trae un concepto de pago legible: no pude identificar a qué renovación pertenece. No se creó ninguna orden.",
-      "",
-      "Tus conceptos de pago activos este mes:",
-      listaConceptos(activeConcepts),
-      "",
-      "Si el concepto impreso es otro, generó uno nuevo con `/tv3<usuario>` (ej. `/tv3baltazar`). Si el pago fue real con un concepto ya usado, contacta al administrador.",
-      ...(cobrosAbiertos.length > 0
-        ? [
-            "",
-            "Si este comprobante es el pago de tu cliente de SPEILink (un link o tu QR de cobro), ya no depende del concepto escrito: reenvíame el comprobante junto con el CÓDIGO del cobro (las 4 letras del enlace) y lo valido aquí mismo, o márcalo pagado en **Módulos → SPEILink** cuando veas el depósito en tu cuenta.",
-          ]
-        : []),
-    ].join("\n")
+    const ambigua = renovacion.concept === null && renovacion.ambigua
+    const reply = ambigua
+      ? [
+          "Tienes **varios conceptos de pago activos** este mes y el comprobante no trae (o trae otro) concepto de pago: **no lo asigno sin el código para no confundir pagos**. No se creó ninguna orden y no se cobró nada.",
+          "",
+          "Tus conceptos de pago activos este mes:",
+          listaConceptos(activeConcepts),
+          "",
+          "Reenvía el comprobante **junto con el código** del concepto (mensaje con el código + adjunto), o genera uno nuevo con `/tv3<usuario>` (ej. `/tv3baltazar`).",
+        ].join("\n")
+      : [
+          conceptoImpreso
+            ? `El comprobante trae el concepto de pago «${conceptoImpreso}», que **no corresponde a ningún concepto activo tuyo**. No se creó ninguna orden y no se cobró nada.`
+            : "El comprobante no trae un concepto de pago legible y no pude identificar a qué renovación pertenece. No se creó ninguna orden.",
+          "",
+          "Tus conceptos de pago activos este mes:",
+          listaConceptos(activeConcepts),
+          "",
+          "El concepto de pago ya no es obligatorio: si tienes UN solo concepto activo puedes reenviar el comprobante solo y lo atribuyo. Con varios, reenvíalo **junto con el código** del concepto (mensaje con el código + adjunto), o genera uno nuevo con `/tv3<usuario>` (ej. `/tv3baltazar`). Si el pago fue real con un concepto ya usado, contacta al administrador.",
+          ...(cobrosAbiertos.length > 0
+            ? [
+                "",
+                "Si este comprobante es el pago de tu cliente de SPEILink (un link o tu QR de cobro), reenvíame el comprobante junto con el CÓDIGO del cobro (las 4 letras del enlace) y lo valido aquí mismo, o márcalo pagado en **Módulos → SPEILink** cuando veas el depósito en tu cuenta.",
+              ]
+            : []),
+        ].join("\n")
     await persistTurns({
       userId: input.user.id,
       message: input.message,
@@ -988,14 +1097,42 @@ async function handleComprobanteSinMensaje(input: {
   }
 
   // Concepto a ligar: descubierto del comprobante, o el ÚNICO activo cuando
-  // el lector falló (la orden queda en revisión manual, nunca se pierde).
+  // el lector falló (la orden queda en revisión manual, nunca se pierde), o
+  // el atribuido SIN código (concepto libre: único activo o importe único).
   const concept =
     candidate ??
     (extraccion === null && activeConcepts.length === 1
       ? activeConcepts[0]
       : null)
   if (!concept) return null
+  return registrarComprobanteConConcepto({
+    user: input.user,
+    message: input.message,
+    channel: input.channel,
+    concept,
+    ticket,
+    bytes,
+    preextracted: extraccion,
+  })
+}
 
+/**
+ * Cola común de los caminos de atribución (código impreso, concepto
+ * único/importe único sin código, lector caído con concepto único): persiste
+ * el turno del usuario con su comprobante ANTES de crear la orden (el
+ * archivo y el intento quedan en la historia pase lo que pase), corre la
+ * revisión y persiste la respuesta. Los bytes y la extracción ya están en
+ * mano del llamador (una sola lectura y una sola llamada de visión).
+ */
+async function registrarComprobanteConConcepto(input: {
+  user: AuthUser
+  message: string
+  channel: AssistantChannel
+  concept: ActiveConceptByCode
+  ticket: AssistantAttachmentMeta
+  bytes: Uint8Array
+  preextracted: ExtraccionLLM | null
+}): Promise<string> {
   // El turno del usuario (con su comprobante) se persiste ANTES de crear la
   // orden: el archivo y el intento quedan en la historia pase lo que pase.
   await appendConversationMessage({
@@ -1003,28 +1140,28 @@ async function handleComprobanteSinMensaje(input: {
     role: "user",
     content: input.message,
     channel: input.channel,
-    attachments: [ticket],
+    attachments: [input.ticket],
   })
 
   let reply: string
   try {
     reply = await registrarYRevisar({
       user: input.user,
-      concept,
-      ticket,
-      bytes,
-      preextracted: extraccion ?? undefined,
+      concept: input.concept,
+      ticket: input.ticket,
+      bytes: input.bytes,
+      preextracted: input.preextracted ?? undefined,
     })
   } catch (error) {
     logEvent("asistente.renovar_receipt_error", {
       actor: `user:${input.user.username}`,
-      user_name: concept.userName,
-      concept: concept.code,
+      user_name: input.concept.userName,
+      concept: input.concept.code,
       error: error instanceof Error ? error.message : String(error),
     })
     reply = `No pude registrar el comprobante en este momento (${
       error instanceof Error ? error.message : "error inesperado"
-    }). El concepto **${concept.code}** (${concept.userName}) sigue activo: vuelve a intentarlo en unos minutos; si el problema persiste, avisa al administrador.`
+    }). El concepto **${input.concept.code}** (${input.concept.userName}) sigue activo: vuelve a intentarlo en unos minutos; si el problema persiste, avisa al administrador.`
   }
 
   await appendConversationMessage({
@@ -1113,6 +1250,6 @@ function textConceptoSinComprobante(input: {
   return [
     `El concepto de pago **${input.code}** está activo para **${input.userName}**${input.amount !== null ? ` (importe: **${money(input.amount)}**)` : ""}.`,
     "",
-    "Cuando tengas el comprobante de la transferencia, **adjúntalo aquí SIN escribir mensaje (solo el archivo)**: lo escaneo, verifico que el concepto impreso traiga el código (además de fecha del mes, importe y beneficiario) y aplico la renovación.",
+    "Cuando tengas el comprobante de la transferencia, **adjúntalo aquí SIN escribir mensaje (solo el archivo)**: lo escaneo y verifico fecha del mes, importe y beneficiario (el concepto impreso me ayuda a identificar tu pago) y aplico la renovación.",
   ].join("\n")
 }

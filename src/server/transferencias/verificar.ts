@@ -5,23 +5,26 @@
  * cumple las condiciones de autorización:
  *
  *   1. Fecha dentro del mes actual (la hora es informativa).
- *   2. Concepto con el CÓDIGO DE PAGO de 4 caracteres entregado al comprador
- *      (paso 1 del flujo; mayúsculas, acentos, espacios y signos no
- *      importan). El comprador escribe SOLO el código como concepto: el
- *      código ya está ligado internamente al usuario renovado en la orden
- *      (`getActiveTransferConcept` en la puerta), así que el concepto
- *      impreso identifica el movimiento sin necesidad del usuario.
+ *   2. CONCEPTO DE PAGO LIBRE (2026-11-29, metodología de Pedidos/links):
+ *      el código impreso YA NO es condición de autorización — el llamador
+ *      pasa `conceptCode: ""` y la condición no se evalúa. El código sigue
+ *      entregándose (folio del ticket, señal de descubrimiento del
+ *      Asistente, columna «Concepto» del reporte SPEI), pero un comprobante
+ *      sin código o con otro concepto no se rechaza por eso: el pago se
+ *      confirma por el DEPÓSITO acreditado (importe exacto + ventana,
+ *      `verifying`). El modo con código se conserva para el replay del
+ *      criterio histórico.
  *   3. Importe ≥ al importe congelado de la orden (pago exacto o a favor;
  *      un faltante no autoriza).
  *
- * Estrictos SOLO en fecha, código e importe. El beneficiario es
- * TOLERANTE: los comprobantes traen nombres ambiguos, así que basta con
- * que cada palabra del titular configurado aparezca completa («ENRIQUE
- * ORTIZ», «Enrique Ortiz Santos», «ORTIZ, ENRIQUE») o como inicial suelta
- * («E. Ortiz», «Enrique O»); si el comprobante no arroja beneficiario
- * legible tampoco bloquea (el origen/destino implícito ya lo resolvió el
- * modelo al extraer). Un nombre ajeno completo sí rechaza: otra persona,
- * otra cuenta.
+ * Estrictos SOLO en fecha e importe (el código dejó de serlo). El
+ * beneficiario es TOLERANTE: los comprobantes traen nombres ambiguos, así
+ * que basta con que cada palabra del titular configurado aparezca completa
+ * («ENRIQUE ORTIZ», «Enrique Ortiz Santos», «ORTIZ, ENRIQUE») o como
+ * inicial suelta («E. Ortiz», «Enrique O»); si el comprobante no arroja
+ * beneficiario legible tampoco bloquea (el origen/destino implícito ya lo
+ * resolvió el modelo al extraer). Un nombre ajeno completo sí rechaza:
+ * otra persona, otra cuenta.
  */
 
 export interface DatosComprobante {
@@ -84,26 +87,78 @@ function parseFechaIso(
 }
 
 function parseImporte(value: string | null): number | null {
-  if (!value) return null
-  const normalized = value.replace(/[,\s$]/g, "")
+  const normalized = value?.replace(/[,\s$]/g, "") ?? null
+  if (normalized === null) return null
   const parsed = Number(normalized)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null
 }
 
+/** Resultado de la atribución sin código impreso. */
+export interface ConceptoSinCodigo<T> {
+  /** Concepto atribuido (null = nada atribuido). */
+  concept: T | null
+  /**
+   * true = había varios conceptos y ninguna señal única (importe ilegible,
+   * sin precio o varios con el mismo importe): fail-closed, se pide el
+   * código en vez de adivinar.
+   */
+  ambigua: boolean
+}
+
+/**
+ * Atribución de un comprobante SIN código impreso (CONCEPTO DE PAGO LIBRE):
+ * con UN solo concepto activo ese es el pago; con varios, el IMPORTE leído
+ * desambigua contra el precio de la licencia de cada usuario (el mismo
+ * criterio de `desambiguarComprobantePorConcepto` de links-pago: importe
+ * exacto a centavos). Devuelve `{ concept: null, ambigua: true }` cuando no
+ * hay forma segura de ligar — el llamador pide el código y no crea nada.
+ * `precioDe` devuelve el precio por licencia del usuario del concepto (null
+ * = desconocido: no puede coincidir). `tolerancia` en CENTAVOS (default 1).
+ */
+export function elegirConceptoSinCodigo<T>(input: {
+  conceptos: readonly T[]
+  precioDe: (concept: T) => number | null
+  importeTexto: string | null
+  tolerancia?: number
+}): ConceptoSinCodigo<T> {
+  if (input.conceptos.length === 0) return { concept: null, ambigua: false }
+  if (input.conceptos.length === 1) {
+    return { concept: input.conceptos[0], ambigua: false }
+  }
+  const importe = parseImporte(input.importeTexto)
+  if (importe === null) return { concept: null, ambigua: true }
+  const tolerancia = input.tolerancia ?? 1
+  const importeCentavos = Math.round(importe * 100)
+  const coinciden = input.conceptos.filter((concept) => {
+    const precio = input.precioDe(concept)
+    if (precio === null) return false
+    // Comparación en CENTAVOS enteros: el `<= 0.01` en flotante pierde por
+    // la representación binaria (|99.99 − 100| = 0.010000000000005116) y
+    // rechazaría un pago real a centavos de la diferencia.
+    return (
+      Math.abs(Math.round(precio * 100) - importeCentavos) <= tolerancia
+    )
+  })
+  if (coinciden.length === 1) return { concept: coinciden[0], ambigua: false }
+  return { concept: null, ambigua: true }
+}
+
 /**
  * Evalúa las condiciones contra los datos de la orden. `conceptCode` es el
- * código de pago entregado al comprador (vacío solo en órdenes de la era
- * previa al concepto: entonces no se evalúa esa condición). `now` se
+ * código de pago entregado al comprador; VACÍO omite la condición por
+ * completo (CONCEPTO DE PAGO LIBRE, 2026-11-29: el flujo de renovaciones
+ * pasa "" y el pago se valida por fecha/importe/beneficiario). `now` se
  * inyecta para poder probar; en producción es el momento del escaneo.
  *
  * `modo` elige el set de condiciones:
- *   - "completo" (default): fecha del mes + concepto + importe ≥ +
- *     beneficiario tolerante — el flujo de RENOVACIONES de FlujoTV.
- *   - "pago_libre": SOLO concepto + importe EXACTO (a centavos) — órdenes
- *     de pago (cobros abiertos): el comprobante de un pagador externo no
- *     siempre imprime fecha o beneficiario, y la confirmación real del
- *     dinero no la da el papel sino el DEPÓSITO acreditado en la cuenta
- *     (importe exacto + ventana, ver orden-pago/deposit-check.ts).
+ *   - "completo" (default): fecha del mes + importe ≥ + beneficiario
+ *     tolerante (+ concepto SOLO si `conceptCode` no es vacío) — el flujo de
+ *     RENOVACIONES de FlujoTV.
+ *   - "pago_libre": SOLO importe EXACTO (a centavos) — órdenes de pago
+ *     (cobros abiertos): el comprobante de un pagador externo no siempre
+ *     imprime fecha o beneficiario, y la confirmación real del dinero no la
+ *     da el papel sino el DEPÓSITO acreditado en la cuenta (importe exacto +
+ *     ventana, ver orden-pago/deposit-check.ts).
  */
 export function evaluarCondiciones(input: {
   datos: DatosComprobante

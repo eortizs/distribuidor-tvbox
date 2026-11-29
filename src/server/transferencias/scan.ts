@@ -38,9 +38,10 @@ import {
  * contra los datos reales de la orden:
  *
  *   1. Fecha dentro del mes actual (hora informativa, sin validación dura).
- *   2. Concepto con el CÓDIGO DE PAGO de 4 caracteres entregado al
- *      comprador en el paso 1 (p. ej. «PVNE»): el comprador escribe SOLO el
- *      código y la orden ya lo liga al usuario renovado.
+ *   2. CONCEPTO DE PAGO LIBRE (2026-11-29): el código de pago de 4
+ *      caracteres sigue entregándose al comprador (p. ej. «PVNE») y viaja
+ *      en la orden, pero el concepto impreso YA NO es condición — el pago
+ *      se confirma por el importe y el DEPÓSITO acreditado en la cuenta.
  *   3. Importe ≥ al importe congelado de la orden (p. ej. $100 por mes).
  *   4. Beneficiario = titular receptor de `.env` (TRANSFER_HOLDER).
  *
@@ -357,7 +358,12 @@ export async function reviewTransferReceipt(input: {
   mimeType: string
   userName: string
   amountMxn: number
-  /** Código de pago entregado al comprador (paso 1); vacío solo en órdenes previas al concepto. */
+  /**
+   * Código de pago ligado a la orden (paso 1). INFORMATIVO desde el
+   * concepto libre (2026-11-29): la validación ya NO evalúa el concepto
+   * impreso (solo fecha del mes, importe y beneficiario); el código sigue
+   * viajando en la orden como folio del ticket y señal de descubrimiento.
+   */
   conceptCode: string
   /**
    * Extracción ya corrida por el llamador (flujo del Asistente, que descubre
@@ -461,9 +467,17 @@ export async function reviewTransferReceipt(input: {
     return { review: "auto_rejected", status: "pending", scan }
   }
 
+  // CONCEPTO DE PAGO LIBRE (2026-11-29, metodología de Pedidos/links): el
+  // concepto impreso YA NO es condición de autorización — el pago se valida
+  // por fecha del mes, importe y beneficiario, y se confirma por el DEPÓSITO
+  // acreditado (verifying). `conceptCode: ""` desactiva la condición (la
+  // misma técnica de `reviewPaymentReceipt` de links-pago). El código sigue
+  // entregándose al comprador y viaja en la orden (folio del ticket de
+  // compra, señal de descubrimiento del Asistente, columna «Concepto» del
+  // reporte SPEI); `input.conceptCode` se conserva solo como dato del input.
   const checks = evaluarCondiciones({
     datos: extraccion.datos,
-    conceptCode: input.conceptCode,
+    conceptCode: "",
     amountMxn: input.amountMxn,
     holderName,
   })

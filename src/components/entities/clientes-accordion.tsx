@@ -4000,13 +4000,13 @@ export function ClientesAccordion({
                             aria-hidden="true"
                             className="size-4 shrink-0 opacity-60"
                           />
-                          <FieldContent className="min-w-0">
-                            <FieldTitle>Transferencia</FieldTitle>
-                            <FieldDescription className="text-xs">
-                              Concepto de pago + comprobante · verificación
-                              automática
-                            </FieldDescription>
-                          </FieldContent>
+                            <FieldContent className="min-w-0">
+                              <FieldTitle>Transferencia</FieldTitle>
+                              <FieldDescription className="text-xs">
+                                Datos bancarios + comprobante · verificación
+                                automática
+                              </FieldDescription>
+                            </FieldContent>
                         </span>
                         <RadioGroupItem value="transferencia" />
                       </FieldLabel>
@@ -4054,11 +4054,12 @@ export function ClientesAccordion({
 
             {/*
              * Panel de la transferencia (pantalla limpia): flujo de DOS
-             * pasos. Paso 1: datos bancarios y el concepto de pago (código
-             * de 4 caracteres) que el comprador escribe en su transferencia.
-             * Paso 2: el ticket a subir, validado por el servidor contra ese
-             * concepto. Pantalla propia de la transferencia: la lista de
-             * métodos ya no está a la vista.
+             * pasos. Paso 1: datos bancarios y el concepto de pago SUGERIDO
+             * (código de 4 caracteres; el comprador lo puede escribir en su
+             * transferencia, ya no es obligatorio). Paso 2: el ticket a
+             * subir, validado por el servidor (fecha del mes, importe y
+             * beneficiario). Pantalla propia de la transferencia: la lista
+             * de métodos ya no está a la vista.
              */}
             {transferBank && payMethod === "transferencia" ? (
               transferStep === "concepto" ? (
@@ -4096,11 +4097,11 @@ export function ClientesAccordion({
                   </div>
                   <Separator />
                   {/*
-                   * Concepto de pago (paso 1): código único del comprador +
-                   * usuario durante el mes actual. El comprador lo escribe
-                   * en su transferencia y el comprobante debe traerlo
-                   * impreso para pasar la verificación automática.
-                   */}
+                    * Concepto de pago (paso 1): código único del comprador +
+                    * usuario durante el mes actual. SUGERIDO, no obligatorio
+                    * (concepto libre): el pago se confirma por el importe y
+                    * el depósito; el código acelera la identificación.
+                    */}
                   <div className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 font-medium text-xs">
@@ -4153,9 +4154,10 @@ export function ClientesAccordion({
                       </div>
                     )}
                     <p className="text-muted-foreground text-xs">
-                      Escribe este código como concepto de tu transferencia:
-                      con él identificamos tu pago y validamos tu
-                      comprobante.
+                      Te sugerimos escribir este código como concepto de tu
+                      transferencia (identifica tu pago más rápido), pero ya
+                      no es obligatorio: el pago se confirma por el importe y
+                      el depósito en la cuenta.
                     </p>
                   </div>
                 </div>
@@ -4847,7 +4849,7 @@ export function ClientesAccordion({
                     id: 1,
                     title: "Comprobante",
                     description:
-                      "Verificación automática: fecha del mes, concepto de pago (código), importe y beneficiario.",
+                      "Verificación automática: fecha del mes, importe y beneficiario (el concepto de pago es opcional).",
                   },
                   {
                     id: 2,
