@@ -81,6 +81,10 @@ export interface EnqueueWhatsAppInput {
   kind: string | null
   title: string
   body: string
+  /** Imagen adjunta (ticket de compra): la fila se entrega como imagen de
+   * WhatsApp con `title\nbody` de caption. En ruta de disco para que los
+   * reintentos del dispatcher sobrevivan a un reinicio del proceso. */
+  attachment?: { path: string; name: string; mime: string } | null
 }
 
 /**
@@ -97,6 +101,14 @@ export const WHATSAPP_KIND_CLIENT_RENEWAL = "client_renewal"
  * que los clientes; el dispatcher omite el link al panel para este kind.
  */
 export const WHATSAPP_KIND_PAYMENT_ORDER = "payment_order"
+
+/**
+ * Kind del TICKET DE COMPRA de una renovación pagada por TRANSFERENCIA
+ * (carrito de /clientes, /tv3, clientes por WhatsApp): imagen JPEG con el
+ * comprobante de compra vía src/server/tickets/renovacion.ts. Sin link al
+ * panel: el caption es solo el nombre del documento.
+ */
+export const WHATSAPP_KIND_RENEWAL_TICKET = "renewal_ticket"
 
 /** Inserta la fila de salida compartida por todos los escritores de la cola. */
 async function insertOutboxRow(input: {
@@ -183,6 +195,7 @@ export async function enqueueWhatsAppForUser(
     kind: input.kind,
     title: input.title,
     body: input.body,
+    attachment: input.attachment ?? null,
   })
 }
 

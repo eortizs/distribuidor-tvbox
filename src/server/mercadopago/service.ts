@@ -22,6 +22,7 @@ import {
   getClientWhatsappPhone,
 } from "@/server/clientes/metadata"
 import { enqueueWhatsAppForPhone, WHATSAPP_KIND_CLIENT_RENEWAL } from "@/server/whatsapp/service"
+import { entregarTicketRenovacionTransferencia } from "@/server/tickets/renovacion"
 import {
   newTransactionId,
   recordOrderEventDetached,
@@ -2319,6 +2320,9 @@ async function approveClientTransferOrder(
   )
 
   const claimed = (await getMpOrder(order.id)) ?? { ...order, status: "paid" }
+  // Ticket de compra por WhatsApp al pagador (cliente de FlujoTV): detached,
+  // nunca frena la renovación ni lanza.
+  entregarTicketRenovacionTransferencia(claimed)
   const outcome = await attemptOrderRenewal(claimed, null, undefined, {
     trigger: "transfer",
   })
@@ -2433,6 +2437,9 @@ export async function approveTransferOrder(
   )
 
   const claimed = (await getMpOrder(order.id)) ?? order
+  // Ticket de compra por WhatsApp al pagador (comprador registrado o cliente
+  // de una orden wa_cliente): detached, nunca frena la renovación ni lanza.
+  entregarTicketRenovacionTransferencia(claimed)
   const outcome = await attemptOrderRenewal(claimed, null, undefined, {
     trigger: "transfer",
   })

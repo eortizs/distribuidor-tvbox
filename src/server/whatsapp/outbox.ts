@@ -11,6 +11,7 @@ import { podarTicketsViejos } from "@/server/tickets/ticket-imagen"
 import {
   WHATSAPP_KIND_CLIENT_RENEWAL,
   WHATSAPP_KIND_PAYMENT_ORDER,
+  WHATSAPP_KIND_RENEWAL_TICKET,
   logWhatsAppMessageDetached,
 } from "./service"
 import { sendWhatsAppImage, sendWhatsAppText, sessionForTenant } from "./gateway"
@@ -69,10 +70,12 @@ let timer: ReturnType<typeof setInterval> | null = null
 let ticking = false
 let lastPruneAt = 0
 
-/** Kinds DIRECTOS a destinatarios sin cuenta: sin link al panel. */
+/** Kinds DIRECTOS a destinatarios sin cuenta: sin link al panel. El ticket
+ * de renovación también lo omite (su caption es solo el nombre del documento). */
 const NO_PANEL_LINK_KINDS = new Set([
   WHATSAPP_KIND_CLIENT_RENEWAL,
   WHATSAPP_KIND_PAYMENT_ORDER,
+  WHATSAPP_KIND_RENEWAL_TICKET,
 ])
 
 /**
