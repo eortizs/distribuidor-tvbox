@@ -1,10 +1,10 @@
 /**
  * Datos PUROS del TICKET DE COMPRA de una renovación pagada por TRANSFERENCIA
- * (carrito de /clientes, /tv3, comprobante por WhatsApp y aprobación manual
- * del admin comparten el mismo motor de órdenes `mp_orders`). Vivir en `lib`
- * sin imports de servidor permite probarlos en Node directo
- * (scripts/test-ticket-renovacion.mjs); la entrega (imagen + cola WhatsApp)
- * vive en src/server/tickets/renovacion.ts.
+ * o CUPÓN (carrito de /clientes, /tv3, comprobante por WhatsApp, aprobación
+ * manual del admin y canje de cupones comparten el mismo motor de órdenes
+ * `mp_orders`). Vivir en `lib` sin imports de servidor permite probarlos en
+ * Node directo (scripts/test-ticket-renovacion.mjs); la entrega (imagen +
+ * cola WhatsApp) vive en src/server/tickets/renovacion.ts.
  */
 
 /** Datos visibles del ticket, listos para el renderer y el texto de respaldo. */
@@ -12,6 +12,7 @@ export interface TicketRenovacionResumen {
   folio: string
   cliente: string
   concepto: string
+  metodoPago: string
   total: string
   moneda: string
 }
@@ -19,13 +20,16 @@ export interface TicketRenovacionResumen {
 /** Campos de la orden que alimentan el ticket (subconjunto de MpOrderRow). */
 export interface TicketRenovacionOrdenDatos {
   id: string
+  /** Método de la orden (campo `method` de la fila): transferencia | cupon
+   * (el ticket no sale para mercadopago). */
+  method: string
   user_name: string
   months: number
   /** Meses gratis del paquete (0 en renovaciones individuales). */
   bonus_months: number
   amount: number
   currency: string
-  /** Concepto de pago ligado (el código que el comprador escribió). */
+  /** Concepto de pago ligado (el código que el comprador escribió; null en cupones). */
   concept_code: string | null
 }
 
@@ -45,10 +49,18 @@ export function etiquetaRenovacion(months: number, bonusMonths: number): string 
   return base
 }
 
+/** Etiqueta del MÉTODO de pago en el ticket (campo «Método de pago»). */
+export function etiquetaMetodoPago(method: string): string {
+  if (method === "transferencia") return "Transferencia"
+  if (method === "cupon") return "Cupón"
+  return "Mercado Pago"
+}
+
 /**
  * Folio visible del ticket: el CÓDIGO DE CONCEPTO de pago — el comprador lo
  * recibió y lo escribió al transferir, es su identificador natural. Sin
- * concepto ligado (órdenes de la era previa), el id corto de la orden.
+ * concepto ligado (órdenes de la era previa y CANJES CON CUPÓN, que no
+ * acuñan concepto), el id corto de la orden.
  */
 export function folioRenovacion(
   orderId: string,
@@ -60,13 +72,14 @@ export function folioRenovacion(
 }
 
 /** Resumen del ticket a partir de la orden pagada. */
-export function resumenRenovacionTransferencia(
+export function resumenRenovacion(
   orden: TicketRenovacionOrdenDatos
 ): TicketRenovacionResumen {
   return {
     folio: folioRenovacion(orden.id, orden.concept_code),
     cliente: orden.user_name,
     concepto: etiquetaRenovacion(orden.months, orden.bonus_months),
+    metodoPago: etiquetaMetodoPago(orden.method),
     total: Math.max(0, orden.amount).toFixed(2),
     moneda: orden.currency || "MXN",
   }
@@ -85,7 +98,7 @@ export function textoTicketRenovacion(
     `Folio: ${resumen.folio}`,
     `Cliente: ${resumen.cliente}`,
     `Concepto: ${resumen.concepto}`,
-    "Método de pago: Transferencia",
+    `Método de pago: ${resumen.metodoPago}`,
     "Estado: Pagado",
     `Total: $${resumen.total} ${resumen.moneda}`,
     "¡Gracias por tu preferencia!",

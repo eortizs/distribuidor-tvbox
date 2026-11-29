@@ -8,7 +8,7 @@ import {
 } from "@/server/whatsapp/service"
 
 import {
-  resumenRenovacionTransferencia,
+  resumenRenovacion,
   textoTicketRenovacion,
   type TicketRenovacionOrdenDatos,
   type TicketRenovacionResumen,
@@ -18,14 +18,18 @@ import { generarTicketImagen, type TicketImagenGenerado } from "./ticket-imagen"
 import type { TicketCompraDatos } from "./ticket-html"
 
 /*
- * Entrega del TICKET DE COMPRA de una renovación pagada por TRANSFERENCIA:
- * el mismo mecanismo del módulo Pedidos (imagen JPEG vía `wa_outbox` con
- * adjunto; el chat muestra el ticket con su branding de inmediato) aplicado
- * a las órdenes `mp_orders` method='transferencia' cuando se reclaman a
- * `paid`. Un solo disparador cubre TODAS las vías de pago por transferencia
- * (carrito de /clientes, /tv3, comprobante por WhatsApp de clientes y la
- * aprobación manual del admin) porque todas pasan por
- * `approveTransferOrder`/`approveClientTransferOrder`.
+ * Entrega del TICKET DE COMPRA de una renovación pagada por TRANSFERENCIA o
+ * CUPÓN: el mismo mecanismo del módulo Pedidos (imagen JPEG vía `wa_outbox`
+ * con adjunto; el chat muestra el ticket con su branding de inmediato)
+ * aplicado a las órdenes `mp_orders` method='transferencia' cuando se
+ * reclaman a `paid` (approveTransferOrder/approveClientTransferOrder) y
+ * method='cupon' cuando el canje debita el saldo del comprador
+ * (createCouponOrder, solo en el INSERT nuevo). Un solo disparador por
+ * método cubre TODAS las vías de cada pago: transferencia (carrito de
+ * /clientes, /tv3, comprobante por WhatsApp de clientes y la aprobación
+ * manual del admin) y cupón (sheet, paquetes, herramienta canjear_renovacion
+ * del Asistente y el interceptor de WhatsApp — todos llaman
+ * createCouponOrder).
  *
  * El ticket es el COMPROBANTE DE COMPRA (estado «Pagado»): se entrega al
  * confirmarse el pago, no al aplicarse la renovación — el resultado de la
@@ -39,6 +43,11 @@ import type { TicketCompraDatos } from "./ticket-html"
  * scheduler cross-tenant o tras los awaits de la ruta HTTP y el INSERT en
  * `wa_outbox` y las lecturas de `users`/`client_metadata` necesitan el GUC
  * de tenant (§4.5, hallazgo ALS 2026-11-24).
+ *
+ * DESTINATARIO: quien paga. En transferencia puede ser el CLIENTE de FlujoTV
+ * (órdenes `wa_cliente*`, teléfono de `client_metadata`); en cupón el pagador
+ * es SIEMPRE el comprador registrado (su saldo se debita), así que la rama
+ * cliente no aplica pero se conserva por simetría.
  */
 
 /** Orígenes de órdenes creadas por CLIENTES de FlujoTV vía WhatsApp (/renovar):
@@ -138,7 +147,7 @@ function datosTicket(
     folio: resumen.folio,
     cliente: resumen.cliente,
     concepto: resumen.concepto,
-    metodoPago: "Transferencia",
+    metodoPago: resumen.metodoPago,
     estado: "Pagado",
     total: resumen.total,
     moneda: resumen.moneda,
@@ -156,7 +165,7 @@ async function entregarEnTenant(
 ): Promise<void> {
   const destino = await resolverDestino(orden, buyerUserId)
   if (!destino) return
-  const resumen = resumenRenovacionTransferencia(orden)
+  const resumen = resumenRenovacion(orden)
   try {
     const imagen = await generarTicketImagen(
       datosTicket(resumen, new Date()),
@@ -194,21 +203,24 @@ async function entregarEnTenant(
 }
 
 /**
- * Entrega el ticket de compra de una transferencia ya PAGADA. Fire-and-forget
+ * Entrega el ticket de compra de una renovación YA PAGADA (transferencia
+ * reclamada a `paid` o canje de cupón con débito aplicado). Fire-and-forget
  * y a prueba de todo: determina el tenant del comprador, resuelve al pagador
  * (comprador registrado o cliente de WhatsApp) y envía la imagen con
- * fallback a texto. Solo transferencias; sin comprador o sin WhatsApp
- * registrado no hace nada. El llamador la invoca detached tras el claim a
- * `paid` — jamás frena ni lanza.
+ * fallback a texto. Solo transferencias y cupones; sin comprador o sin
+ * WhatsApp registrado no hace nada. El llamador la invoca detached tras el
+ * pago confirmado — jamás frena ni lanza.
  */
-export function entregarTicketRenovacionTransferencia(
+export function entregarTicketRenovacion(
   orden: TicketRenovacionOrdenDatos & {
     method: string
     origin: string | null
     buyer_user_id: string | null
   }
 ): void {
-  if (orden.method !== "transferencia") return
+  // Métodos con entrega de ticket: transferencia y cupón. El checkout de
+  // Mercado Pago conserva su flujo propio (sin ticket).
+  if (orden.method !== "transferencia" && orden.method !== "cupon") return
   const buyerUserId = orden.buyer_user_id
   if (!buyerUserId) return
   void (async () => {

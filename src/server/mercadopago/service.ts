@@ -22,7 +22,7 @@ import {
   getClientWhatsappPhone,
 } from "@/server/clientes/metadata"
 import { enqueueWhatsAppForPhone, WHATSAPP_KIND_CLIENT_RENEWAL } from "@/server/whatsapp/service"
-import { entregarTicketRenovacionTransferencia } from "@/server/tickets/renovacion"
+import { entregarTicketRenovacion } from "@/server/tickets/renovacion"
 import {
   newTransactionId,
   recordOrderEventDetached,
@@ -2322,7 +2322,7 @@ async function approveClientTransferOrder(
   const claimed = (await getMpOrder(order.id)) ?? { ...order, status: "paid" }
   // Ticket de compra por WhatsApp al pagador (cliente de FlujoTV): detached,
   // nunca frena la renovación ni lanza.
-  entregarTicketRenovacionTransferencia(claimed)
+  entregarTicketRenovacion(claimed)
   const outcome = await attemptOrderRenewal(claimed, null, undefined, {
     trigger: "transfer",
   })
@@ -2439,7 +2439,7 @@ export async function approveTransferOrder(
   const claimed = (await getMpOrder(order.id)) ?? order
   // Ticket de compra por WhatsApp al pagador (comprador registrado o cliente
   // de una orden wa_cliente): detached, nunca frena la renovación ni lanza.
-  entregarTicketRenovacionTransferencia(claimed)
+  entregarTicketRenovacion(claimed)
   const outcome = await attemptOrderRenewal(claimed, null, undefined, {
     trigger: "transfer",
   })
@@ -2962,6 +2962,15 @@ export async function createCouponOrder(params: {
       "order_not_found",
       "La orden de cupón no pudo crearse."
     )
+  }
+
+  // Ticket de compra por WhatsApp al comprador (el débito de su saldo en
+  // cupones ES el pago): solo en el INSERT NUEVO — un replay del mismo
+  // request_id (re-clic, vía de recuperación del sheet) jamás re-entrega el
+  // ticket. Detached: la generación de la imagen tarda 1-3 s y la respuesta
+  // del canje y la renovación desacoplada no la esperan; nunca lanza.
+  if (insertedId) {
+    entregarTicketRenovacion(order)
   }
 
   // Renovación DESACOPLADA de la respuesta para TODOS los canjes (individuales
