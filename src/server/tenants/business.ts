@@ -313,12 +313,16 @@ export async function saveTenantWhatsappNumber(
   }
 
   try {
+    // Re-declarar el MISMO número (p. ej. el propietario repite el paso 3)
+    // conserva las marcas de vinculación: antes las ponía en NULL y el
+    // negocio con sesión viva aparecía «sin vincular» (Primeros pasos y el
+    // login lo devolvían al asistente) hasta el siguiente reconnect.
     const result = await runWithPlatformTenant(tenantId, () =>
       pool.query<{ id: string }>(
         `UPDATE tenants
-            SET whatsapp_number = $2,
-                whatsapp_linked_at = NULL,
-                whatsapp_last_seen_at = NULL,
+            SET whatsapp_linked_at = CASE WHEN whatsapp_number = $2 THEN whatsapp_linked_at END,
+                whatsapp_last_seen_at = CASE WHEN whatsapp_number = $2 THEN whatsapp_last_seen_at END,
+                whatsapp_number = $2,
                 updated_at = now()
           WHERE id = $1::uuid AND kind = 'business'
           RETURNING id`,

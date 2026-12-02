@@ -45,7 +45,12 @@ import {
 import { LEGACY_TENANT_ID } from "@/server/tenant/identity"
 import { findTenantById, listActiveTenants, runWithTenant } from "@/server/tenant/context"
 import { whatsappAgentNumber } from "./config"
-import { routeBusinessUserTurn } from "./tenant-routing"
+import {
+  ownAccountMismatch,
+  routeBusinessUserTurn,
+  shouldStartPairingSocket,
+} from "./tenant-routing"
+import { createPairingLink, sealPairingLinks, type PairingLink } from "./pairing-link"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -61,6 +66,8 @@ import { routeBusinessUserTurn } from "./tenant-routing"
 
 const RECONNECT_BASE_MS = 3_000
 const RECONNECT_MAX_MS = 60_000
+/** Espera del primer QR tras arrancar el socket (QR y código de emparejamiento). */
+const QR_WAIT_MS = 20_000
 
 type SessionRegistry = Map<string, WhatsAppSession>
 
@@ -155,14 +162,20 @@ async function ensureWhatsAppSocket(session: WhatsAppSession): Promise<void> {
       },
     })
 
+    // Las credenciales en disco mandan: `registered` distingue una sesión de
+    // vinculación en curso (sin teléfono que la haya confirmado) de una viva.
+    session.registered = auth.creds.registered
     session.socket = socket
     session.status = "connecting"
     if (!session.startedAt) session.startedAt = new Date().toISOString()
 
-    socket.ev.on("creds.update", saveCreds)
+    socket.ev.on("creds.update", (creds) => {
+      session.registered = creds.registered === true
+      return saveCreds()
+    })
 
     socket.ev.on("connection.update", (update) => {
-      void handleConnectionUpdate(session, update).catch((error: unknown) =>
+      void handleConnectionUpdate(session, socket, update).catch((error: unknown) =>
         log("connection_update", error)
       )
     })
@@ -199,24 +212,54 @@ async function ensureWhatsAppSocket(session: WhatsAppSession): Promise<void> {
 
 async function handleConnectionUpdate(
   session: WhatsAppSession,
+  socket: NonNullable<WhatsAppSession["socket"]>,
   update: {
     connection?: string
     qr?: string
     lastDisconnect?: { error?: unknown }
   }
 ): Promise<void> {
+  // Solo manda el socket del que la sesión es dueña: `socket.end()` emite
+  // síncronamente un `close`, y un socket ya soltado (descarte, cambio de
+  // número) no debe agendar una reconexión huérfana sobre su carpeta.
+  if (session.socket !== socket) return
+
   if (update.qr) {
     session.qr = update.qr
     logInfo("whatsapp.qr_issued", { tenant: session.tenantId })
   }
 
   if (update.connection === "open") {
+    // Guardia de identidad: en un negocio la cuenta recién vinculada debe
+    // ser el número declarado (el QR no verifica quién escanea).
+    const ownJid = session.socket?.user?.id ?? null
+    const linkedDigits = ownJid
+      ? await phoneFromJid(session, ownJid).catch(() => null)
+      : null
+    // La sesión pudo soltarse del socket mientras se resolvía la cuenta.
+    if (session.socket !== socket) return
+    if (
+      ownAccountMismatch({
+        kind: session.kind,
+        declared: session.agentNumber,
+        linked: linkedDigits,
+      })
+    ) {
+      logInfo("whatsapp.account_mismatch", {
+        tenant: session.tenantId,
+        declared: maskNumber(session.agentNumber ?? ""),
+        linked: maskNumber(linkedDigits ?? ""),
+      })
+      await discardSession(session, "account_mismatch", null)
+      return
+    }
     session.qr = null
     session.status = "open"
     session.pairedAt = session.pairedAt ?? new Date().toISOString()
     session.reconnectDelayMs = RECONNECT_BASE_MS
     logInfo("whatsapp.connected", { tenant: session.tenantId })
     await markTenantWhatsappLinked(session.tenantId)
+    sealPairingLinks(session.tenantId, "linked")
     return
   }
 
@@ -229,12 +272,22 @@ async function handleConnectionUpdate(
     session.lastDisconnectReason = boom?.output?.payload?.message ?? null
 
     if (statusCode === DisconnectReason.loggedOut) {
+      session.qr = null
+      if (session.kind === "business" && !session.registered) {
+        // La sesión NUNCA llegó a vincularse: no hay vínculo que revocar. Caso
+        // real (esmeralda, 2026-12-02): un código de emparejamiento que el
+        // teléfono no confirmó deja `pairingCode`/`me` en creds.json y el
+        // siguiente reconnect recibe 401. Se descarta la carpeta y se vuelve
+        // a «sin vincular» para que el QR arranque limpio (sin «revocada»).
+        await discardSession(session, "pairing_abandoned", statusCode)
+        return
+      }
       // Desvinculado desde el teléfono: no reconecta en bucle; el propietario
       // re-vincula desde el módulo (borrando la sesión vieja).
       session.status = "revoked"
-      session.qr = null
       logInfo("whatsapp.revoked", { tenant: session.tenantId, status_code: statusCode })
       await markTenantWhatsappSeen(session.tenantId)
+      sealPairingLinks(session.tenantId, "revoked")
       return
     }
 
@@ -243,6 +296,51 @@ async function handleConnectionUpdate(
     scheduleReconnect(session)
     return
   }
+}
+
+/**
+ * Descarta la sesión de un NEGOCIO (solo negocios: la carpeta del legado
+ * jamás se borra por aquí): cierra el socket, borra la carpeta de
+ * credenciales y la deja en «sin vincular». La usan el vínculo de una cuenta
+ * ajena al número declarado y el abandono de una vinculación en curso.
+ */
+async function discardSession(
+  session: WhatsAppSession,
+  reason: "account_mismatch" | "pairing_abandoned",
+  statusCode: number | null
+): Promise<void> {
+  if (session.kind !== "business") return
+  if (session.reconnectTimer) {
+    clearTimeout(session.reconnectTimer)
+    session.reconnectTimer = null
+  }
+  const socket = session.socket
+  // Se suelta el socket ANTES de cerrarlo: el `close` que emite `end()`
+  // llega de un socket que la sesión ya no es dueña y el handler lo ignora.
+  session.socket = null
+  try {
+    await socket?.end(undefined)
+  } catch {
+    // El socket ya estaba caído.
+  }
+  session.qr = null
+  session.pairedAt = null
+  session.registered = false
+  session.lastDisconnectCode = statusCode
+  session.lastDisconnectAt = new Date().toISOString()
+  session.reconnectDelayMs = RECONNECT_BASE_MS
+  if (session.authFolder.includes("..")) {
+    session.status = "close"
+  } else {
+    await rm(session.authFolder, { recursive: true, force: true })
+    session.status = "disabled"
+  }
+  sealPairingLinks(session.tenantId, "revoked")
+  logInfo("whatsapp.session_discarded", {
+    tenant: session.tenantId,
+    reason,
+    status_code: statusCode,
+  })
 }
 
 /** Reconexión con backoff (deploy, corte de red, reinicio del servidor). */
@@ -269,12 +367,15 @@ export async function stopTenantSession(tenantId: string): Promise<void> {
     clearTimeout(session.reconnectTimer)
     session.reconnectTimer = null
   }
+  const socket = session.socket
+  // Se suelta el socket ANTES de cerrarlo: el `close` que emite `end()` no
+  // debe agendar una reconexión huérfana (la sesión sale del registro abajo).
+  session.socket = null
   try {
-    await session.socket?.end(undefined)
+    await socket?.end(undefined)
   } catch {
     // El socket ya estaba caído.
   }
-  session.socket = null
   session.status = "disabled"
   sessions().delete(tenantId)
 }
@@ -1123,11 +1224,47 @@ export async function getWhatsAppStatus(tenantId: string): Promise<WhatsAppStatu
   }
 }
 
-/** QR vigente como data URL para pintar en el módulo; null si no hay. */
+/**
+ * QR vigente como data URL para pintar en el módulo; null si no lo hay.
+ *
+ * El QR ARRANCA la sesión cuando hace falta (caso esmeralda, 2026-12-02):
+ * hasta ese fix era una pura lectura, y un negocio con número declarado que
+ * nunca se vinculó no tiene socket (el arranque no lo abre sin credenciales;
+ * solo el código de emparejamiento lo creaba) — «Mostrar QR» respondía 404
+ * «No hay QR activo» justo en el primer vínculo. Ahora registra el negocio,
+ * abre el socket y espera el primer QR (`waitForFirstQr`). Con una sesión
+ * `open` o `revoked` no arranca nada (`shouldStartPairingSocket`).
+ */
 export async function getWhatsAppQrDataUrl(tenantId: string): Promise<string | null> {
-  const qr = sessionForTenant(tenantId)?.qr
+  const live =
+    sessionForTenant(tenantId) ?? (await autoRegisterTenantSession(tenantId))
+  if (
+    !live ||
+    !shouldStartPairingSocket({ status: live.status, hasNumber: live.agentNumber !== null })
+  ) {
+    return null
+  }
+  if (!live.qr) {
+    await ensureWhatsAppSocket(live)
+    await waitForFirstQr(live)
+  }
+  const qr = live.qr
   if (!qr) return null
   return QRCode.toDataURL(qr, { margin: 1, width: 320 })
+}
+
+/**
+ * Espera hasta `QR_WAIT_MS` el primer QR de una sesión recién arrancada
+ * (llega asíncrono por `connection.update`). Null si durante la espera la
+ * sesión se abrió (se vinculó por otra vía) o se revocó.
+ */
+async function waitForFirstQr(session: WhatsAppSession): Promise<string | null> {
+  const deadline = Date.now() + QR_WAIT_MS
+  while (!session.qr && Date.now() < deadline) {
+    if (session.status === "open" || session.status === "revoked") return null
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  return session.qr
 }
 
 /**
@@ -1148,16 +1285,38 @@ export async function requestWhatsAppPairing(tenantId: string): Promise<string> 
     throw new Error("whatsapp_already_paired")
   }
   await ensureWhatsAppSocket(live)
+  await waitForFirstQr(live)
 
   const isOpen = () => (live.status as WhatsAppStatus) === "open"
-  const deadline = Date.now() + 20_000
-  while (Date.now() < deadline && !live.qr && !isOpen()) {
-    await new Promise((resolve) => setTimeout(resolve, 500))
-  }
   const socket = live.socket
   if (!socket) throw new Error("whatsapp_socket_not_ready")
   if (isOpen()) throw new Error("whatsapp_already_paired")
-  return socket.requestPairingCode(number)
+  const code = await socket.requestPairingCode(number)
+  logInfo("whatsapp.pairing_code_issued", {
+    tenant: tenantId,
+    number: maskNumber(number),
+  })
+  return code
+}
+
+/**
+ * Enlace PÚBLICO del QR (2026-12-02): para quien solo tiene a mano el
+ * teléfono con el WhatsApp del negocio (no puede escanear su propia pantalla
+ * y WhatsApp Business no ofrece el código). Arranca la sesión si hace falta
+ * — el mismo camino que «Mostrar QR» — y emite un enlace de 10 minutos;
+ * null si no hay número, la sesión está vinculada/revocada o no llegó QR.
+ */
+export async function createWhatsAppPairingLink(tenantId: string): Promise<PairingLink | null> {
+  const live =
+    sessionForTenant(tenantId) ?? (await autoRegisterTenantSession(tenantId))
+  if (
+    !live ||
+    !shouldStartPairingSocket({ status: live.status, hasNumber: live.agentNumber !== null })
+  ) {
+    return null
+  }
+  if (!(await getWhatsAppQrDataUrl(tenantId))) return null
+  return createPairingLink(tenantId)
 }
 
 /**

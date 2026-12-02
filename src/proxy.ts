@@ -11,6 +11,7 @@ import {
   parseCobradorQrPath,
 } from "@/lib/links-pago"
 import { handleAffiliateShortRequest } from "@/server/afiliados/proxy"
+import { PAIRING_LINK_PATH_PREFIX, parsePairingLinkPath } from "@/lib/whatsapp-pairing-link"
 import {
   modulesForKind,
   routeModuleForPath,
@@ -22,6 +23,15 @@ import { resolveTenantHost, type TenantHost } from "@/server/tenant/hosts"
 
 const SESSION_COOKIE = "reseller_session"
 const PUBLIC_PATHS = new Set(["/login", "/register", "/onboarding/continuar"])
+/**
+ * Páginas sin gate de sesión: las públicas fijas y el enlace del QR de
+ * vinculación de WhatsApp (`/vincular-whatsapp/<token>`; la página re-valida
+ * el token y el host del tenant). Con sesión NO redirigen al inicio: el
+ * dueño puede abrir su propio enlace en el mismo navegador.
+ */
+function isPublicPage(pathname: string): boolean {
+  return PUBLIC_PATHS.has(pathname) || parsePairingLinkPath(pathname) !== null
+}
 /**
  * Rutas públicas del APEX (spei.link, §4.1): registro, legal y acceso se
  * reescriben a /short/<ruta> ANTES de validar el código de link y sin gate
@@ -203,6 +213,13 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(url)
   }
 
+  // Enlace PÚBLICO del QR de vinculación de WhatsApp: la forma EXACTA del
+  // token se valida aquí, antes de que Next decodifique el param (un
+  // segmento malformado como `/%` lanzaría URIError → 500 en la página).
+  if (pathname.startsWith(PAIRING_LINK_PATH_PREFIX) && !parsePairingLinkPath(pathname)) {
+    return neutral404()
+  }
+
   if (isRateLimited(request)) {
     return new NextResponse("Too Many Requests", { status: 429 })
   }
@@ -219,14 +236,14 @@ export async function proxy(request: NextRequest) {
     if (!tenant || tenant.status !== "active") {
       return neutral404()
     }
-    if (!PUBLIC_PATHS.has(pathname) && !pageAllowedForHost(resolvedHost, pathname)) {
+    if (!isPublicPage(pathname) && !pageAllowedForHost(resolvedHost, pathname)) {
       const url = request.nextUrl.clone()
       url.pathname = "/clientes"
       return NextResponse.redirect(url)
     }
   }
 
-  if (!session && !PUBLIC_PATHS.has(pathname)) {
+  if (!session && !isPublicPage(pathname)) {
     const url = request.nextUrl.clone()
     url.pathname = "/login"
     return NextResponse.redirect(url)

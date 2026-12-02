@@ -52,6 +52,12 @@ export interface WhatsAppSession {
   authFolder: string
   /** Número declarado del negocio (negocios); null = el del env (legado). */
   agentNumber: string | null
+  /**
+   * Las credenciales en disco ya están registradas (el teléfono confirmó el
+   * vínculo). False = sesión de vinculación en curso: un 401 en ese estado
+   * no revoca nada (no hubo vínculo) y la carpeta se descarta.
+   */
+  registered: boolean
   socket: WASocket | null
   status: WhatsAppStatus
   qr: string | null
@@ -84,6 +90,7 @@ export function createWhatsAppSession(input: {
     kind: input.kind,
     authFolder: authFolderForTenant(input.tenantId, input.kind),
     agentNumber: input.agentNumber ?? null,
+    registered: false,
     socket: null,
     status: "disabled",
     qr: null,

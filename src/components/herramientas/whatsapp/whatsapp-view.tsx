@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   CheckIcon,
   CopyIcon,
+  ExternalLinkIcon,
+  MonitorSmartphoneIcon,
   QrCodeIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -22,7 +24,12 @@ import {
 import { DataGridColumnHeader } from "@/components/reui/data-grid/data-grid-column-header"
 import { DataGridScrollArea } from "@/components/reui/data-grid/data-grid-scroll-area"
 import { DataGridTable } from "@/components/reui/data-grid/data-grid-table"
-import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/reui/alert"
 import {
   Frame,
   FrameDescription,
@@ -119,8 +126,13 @@ export function WhatsAppView({
   const [contacts, setContacts] = useState(initialContacts)
   const [qr, setQr] = useState<string | null>(null)
   const [pairingCode, setPairingCode] = useState<string | null>(null)
-  const [pairingBusy, setPairingBusy] = useState<"qr" | "code" | null>(null)
+  const [pairingBusy, setPairingBusy] = useState<"qr" | "code" | "link" | null>(null)
   const [copied, setCopied] = useState(false)
+  /** Enlace público del QR (ruta relativa: el origen es el host del tenant). */
+  const [pairingLink, setPairingLink] = useState<{ path: string; expiresInSeconds: number } | null>(
+    null
+  )
+  const [linkCopied, setLinkCopied] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   /** Último estado conocido para anunciar la conexión solo al cambiar. */
   const statusRef = useRef<WhatsAppStatusInfo["status"]>(initialStatus.status)
@@ -141,6 +153,7 @@ export function WhatsAppView({
             toast.success("WhatsApp conectado")
             setQr(null)
             setPairingCode(null)
+            setPairingLink(null)
           }
           statusRef.current = payload.data.status
           setStatus(payload.data)
@@ -204,6 +217,11 @@ export function WhatsAppView({
       }
       if (response.ok && payload.data?.dataUrl) {
         setQr(payload.data.dataUrl)
+        // El servidor acaba de arrancar el socket si no existía (primer
+        // vínculo de un negocio): el estado pasa a «connecting» y sin
+        // refrescarlo aquí el sondeo rápido del QR (cada 5 s) no arrancaría
+        // hasta el siguiente ciclo de 15 s — con un QR ya vencido en pantalla.
+        void fetchData()
       } else {
         toast.error(payload.error?.message ?? "No hay QR disponible.")
       }
@@ -233,6 +251,51 @@ export function WhatsAppView({
       toast.error("No se pudo generar el código.")
     } finally {
       setPairingBusy(null)
+    }
+  }
+
+  /**
+   * Enlace PÚBLICO del QR (10 minutos, un vivo por tenant): para quien solo
+   * tiene a mano el teléfono con el WhatsApp del negocio — no puede escanear
+   * su propia pantalla y WhatsApp Business no ofrece el código. Se abre en
+   * cualquier otro dispositivo, sin sesión; solo sirve el QR en este host.
+   */
+  const openPairingLink = async () => {
+    setPairingBusy("link")
+    try {
+      const response = await fetch("/api/whatsapp/qr-link", { method: "POST" })
+      const payload = (await response.json()) as {
+        ok?: boolean
+        data?: { path?: string; expiresInSeconds?: number }
+        error?: { message?: string }
+      }
+      if (response.ok && payload.data?.path) {
+        setPairingLink({
+          path: payload.data.path,
+          expiresInSeconds: payload.data.expiresInSeconds ?? 600,
+        })
+        setLinkCopied(false)
+      } else {
+        toast.error(payload.error?.message ?? "No se pudo generar el enlace del QR.")
+      }
+    } catch {
+      toast.error("No se pudo generar el enlace del QR.")
+    } finally {
+      setPairingBusy(null)
+    }
+  }
+
+  const copyPairingLink = async () => {
+    if (!pairingLink) return
+    try {
+      // URL absoluta para pegar en otro dispositivo: el origen es el del
+      // propio host del tenant (jamás uno armado en el servidor).
+      await navigator.clipboard.writeText(
+        new URL(pairingLink.path, window.location.origin).href
+      )
+      setLinkCopied(true)
+    } catch {
+      toast.error("No se pudo copiar el enlace.")
     }
   }
 
@@ -467,8 +530,16 @@ export function WhatsAppView({
     []
   )
 
-  const statusMeta = STATUS_META[status.status]
-  const canPair = status.configured && status.status !== "open"
+  // Un negocio con número declarado pero sin socket vive en `disabled`:
+  // «Deshabilitado» leía como apagado — lo pendiente es vincular.
+  const statusMeta =
+    isBusiness && status.configured && status.status === "disabled"
+      ? { label: "Sin vincular", variant: "warning-light" as const }
+      : STATUS_META[status.status]
+  // Con la sesión revocada solo procede «Reestablecer sesión» (borra la
+  // carpeta inválida): QR y código no arrancan una sesión revocada.
+  const canPair =
+    status.configured && status.status !== "open" && status.status !== "revoked"
 
   const contactColumns = useMemo<
     ColumnDef<DataGridFeatures, WhatsAppContactRow>[]
@@ -631,11 +702,27 @@ export function WhatsAppView({
             </span>
           </div>
         </div>
+        {isBusiness && !status.configured ? (
+          <Alert variant="warning">
+            <AlertTitle>Sin número declarado</AlertTitle>
+            <AlertDescription>
+              Declara primero el número de WhatsApp de tu negocio (paso 3 de
+              la configuración); después vuelve aquí para vincularlo por QR o
+              código de emparejamiento.
+            </AlertDescription>
+            <AlertAction>
+              <Button render={<a href="/onboarding?paso=3" />} variant="outline" size="sm">
+                Declarar número
+              </Button>
+            </AlertAction>
+          </Alert>
+        ) : null}
         {status.status === "revoked" ? (
           <Alert variant="destructive">
             <AlertTitle>Sesión revocada</AlertTitle>
             <AlertDescription>
-              El dispositivo fue desvinculado desde el teléfono del agente.
+              El dispositivo fue desvinculado desde el teléfono
+              {isBusiness ? " del número de tu negocio" : " del agente"}.
               Reestablece la sesión y vincula de nuevo con QR o código.
             </AlertDescription>
             <Button
@@ -655,9 +742,9 @@ export function WhatsAppView({
           <div>
             <h2 className="text-lg font-semibold">Vinculación</h2>
             <p className="text-muted-foreground text-sm">
-              Vincula el número del agente como dispositivo enlazado. Solo se
-              hace una vez: la sesión queda guardada y reconecta sola tras cada
-              deploy.
+              {isBusiness
+                ? "Vincula el número de tu negocio como dispositivo enlazado (como WhatsApp Web). Solo se hace una vez: la sesión queda guardada y reconecta sola."
+                : "Vincula el número del agente como dispositivo enlazado. Solo se hace una vez: la sesión queda guardada y reconecta sola tras cada deploy."}
             </p>
           </div>
           {status.status === "open" ? (
@@ -667,23 +754,81 @@ export function WhatsAppView({
               «Sesión revocada».
             </p>
           ) : (
-            <div className="flex flex-wrap items-start gap-3">
-              <Button
-                onClick={() => void showQr()}
-                disabled={!canPair || pairingBusy !== null}
-              >
-                <QrCodeIcon className="size-4" aria-hidden="true" />
-                {pairingBusy === "qr" ? "Cargando QR…" : "Mostrar QR"}
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => void requestCode()}
-                disabled={!canPair || pairingBusy !== null}
-              >
-                {pairingBusy === "code" ? "Generando…" : "Generar código de emparejamiento"}
-              </Button>
-            </div>
+            <>
+              <div className="flex flex-wrap items-start gap-3">
+                <Button
+                  onClick={() => void showQr()}
+                  disabled={!canPair || pairingBusy !== null}
+                >
+                  <QrCodeIcon className="size-4" aria-hidden="true" />
+                  {pairingBusy === "qr" ? "Cargando QR…" : "Mostrar QR"}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => void openPairingLink()}
+                  disabled={!canPair || pairingBusy !== null}
+                >
+                  <MonitorSmartphoneIcon className="size-4" aria-hidden="true" />
+                  {pairingBusy === "link" ? "Generando enlace…" : "Abrir QR en otro dispositivo"}
+                </Button>
+                <Button
+                  variant={isBusiness ? "ghost" : "outline"}
+                  onClick={() => void requestCode()}
+                  disabled={!canPair || pairingBusy !== null}
+                >
+                  {pairingBusy === "code" ? "Generando…" : "Generar código de emparejamiento"}
+                </Button>
+              </div>
+              <p className="text-muted-foreground text-xs">
+                {isBusiness
+                  ? "¿Estás en el mismo teléfono del número? Abre el QR en otro dispositivo. Si tu WhatsApp Business no ofrece «Vincular con número de teléfono», el código no funcionará: usa el QR."
+                  : "¿Estás en el mismo teléfono del agente? Abre el QR en otro dispositivo."}
+              </p>
+            </>
           )}
+          {pairingLink ? (
+            <div className="flex flex-col gap-2 rounded-lg border bg-card px-3 py-2.5">
+              <p className="text-sm font-medium">
+                Enlace del QR · vence en {Math.ceil(pairingLink.expiresInSeconds / 60)} minutos
+              </p>
+              <p className="text-muted-foreground text-xs leading-relaxed">
+                Ábrelo en otra computadora, tablet o teléfono y escanea el
+                código desde el WhatsApp de {isBusiness ? "tu negocio" : "tu agente"}
+                . El enlace solo funciona en este dominio y queda inservible
+                al vincular.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  render={
+                    <a
+                      href={pairingLink.path}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    />
+                  }
+                  size="lg"
+                  className="px-4"
+                >
+                  <ExternalLinkIcon className="size-4" aria-hidden="true" />
+                  Abrir enlace
+                </Button>
+                <Button
+                  variant="outline"
+                  size="lg"
+                  onClick={() => void copyPairingLink()}
+                  className="px-4"
+                >
+                  {linkCopied ? (
+                    <CheckIcon className="size-4" aria-hidden="true" />
+                  ) : (
+                    <CopyIcon className="size-4" aria-hidden="true" />
+                  )}
+                  {linkCopied ? "Copiado" : "Copiar enlace"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
           {qr ? (
             <div className="flex flex-col gap-3">
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -693,9 +838,10 @@ export function WhatsAppView({
                 className="size-64 rounded-lg border"
               />
               <p className="text-muted-foreground text-sm">
-                WhatsApp del número del agente → Ajustes → Dispositivos
-                vinculados → Vincular un dispositivo. El QR se renueva solo;
-                esta ventana se conecta al detectar el enlace.
+                {isBusiness ? "WhatsApp del número de tu negocio" : "WhatsApp del número del agente"}{" "}
+                → Ajustes → Dispositivos vinculados → Vincular un dispositivo.
+                El QR se renueva solo; esta ventana se conecta al detectar el
+                enlace.
               </p>
             </div>
           ) : null}
@@ -723,9 +869,10 @@ export function WhatsAppView({
                 </Button>
               </div>
               <p className="text-muted-foreground text-sm">
-                En el teléfono del agente: WhatsApp → Ajustes → Dispositivos
-                vinculados → Vincular un dispositivo → «Vincular con número de
-                teléfono», y teclea este código.
+                {isBusiness ? "En el teléfono del número de tu negocio" : "En el teléfono del agente"}
+                : WhatsApp → Ajustes → Dispositivos vinculados → Vincular un
+                dispositivo → «Vincular con número de teléfono», y teclea este
+                código.
               </p>
             </div>
           ) : null}

@@ -19,6 +19,7 @@ import {
   routeBusinessUserTurn,
   shouldDispatchTenant,
   shouldMirrorToUser,
+  shouldStartPairingSocket,
 } from "../src/server/whatsapp/tenant-routing.ts"
 
 const LEGACY_TENANT_ID = "8e83b5cc-9f43-28b2-a8f3-2882fef090a8"
@@ -124,6 +125,20 @@ check("dispatcher: solo reclama con la sesión abierta", () => {
   assert.equal(shouldDispatchTenant("connecting"), false)
   assert.equal(shouldDispatchTenant("revoked"), false)
   assert.equal(shouldDispatchTenant(null), false)
+})
+
+// «Mostrar QR» arranca el socket de la sesión (caso esmeralda: un negocio con
+// número declarado y nunca vinculado vive en `disabled` sin socket, y la
+// pura lectura del QR respondía 404). Nunca con sesión abierta ni revocada.
+check("Mostrar QR arranca el socket salvo sesión abierta o revocada", () => {
+  assert.equal(shouldStartPairingSocket({ status: "disabled", hasNumber: true }), true)
+  assert.equal(shouldStartPairingSocket({ status: "connecting", hasNumber: true }), true)
+  assert.equal(shouldStartPairingSocket({ status: "close", hasNumber: true }), true)
+  assert.equal(shouldStartPairingSocket({ status: null, hasNumber: true }), true)
+  assert.equal(shouldStartPairingSocket({ status: "open", hasNumber: true }), false)
+  assert.equal(shouldStartPairingSocket({ status: "revoked", hasNumber: true }), false)
+  assert.equal(shouldStartPairingSocket({ status: "disabled", hasNumber: false }), false)
+  assert.equal(shouldStartPairingSocket({ status: "connecting", hasNumber: false }), false)
 })
 
 if (process.exitCode) {

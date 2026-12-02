@@ -6,6 +6,7 @@ import {
   ArrowRightIcon,
   CircleCheckIcon,
   LandmarkIcon,
+  QrCodeIcon,
   WalletIcon,
 } from "lucide-react"
 
@@ -63,6 +64,8 @@ const INPUT_CLASS = "h-10 w-full rounded-lg px-3 text-base md:text-sm"
 const FIELD_ERROR_CLASS = "text-destructive text-xs font-medium"
 
 const INITIAL_ACTION_STATE: BusinessSetupState = { error: null, success: null }
+
+const WHATSAPP_MODULE_PATH = "/modulos/whatsapp"
 
 export function OnboardingWizard(props: OnboardingWizardProps) {
   const router = useRouter()
@@ -124,7 +127,9 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       {step === 3 && (
         <WhatsappPanel props={props} onDone={() => advance(4)} />
       )}
-      {step === 4 && <DonePanel props={props} />}
+      {step === 4 && (
+        <DonePanel props={props} onDeclareWhatsapp={() => setStep(3)} />
+      )}
     </div>
   )
 }
@@ -478,7 +483,21 @@ function WhatsappPanel({ props, onDone }: PanelProps) {
     saveBusinessWhatsappNumberAction,
     INITIAL_ACTION_STATE
   )
+  // El input se editó respecto al número guardado: hay algo que guardar.
+  const [dirty, setDirty] = useState(false)
+  // Un guardado exitoso deja el input limpio (ajuste en render, sin efectos;
+  // por identidad del resultado: re-guardar el mismo número da el mismo texto).
+  const [seenResult, setSeenResult] = useState<BusinessSetupState | null>(null)
+  if (state !== seenResult) {
+    setSeenResult(state)
+    if (state.success !== null) setDirty(false)
+  }
   const declared = props.whatsappNumber !== null
+  // Número guardado y SIN vincular: lo que falta del paso es VINCULAR (QR o
+  // código en Módulos → WhatsApp) — sin eso los links se crean, pero el
+  // WhatsApp del negocio no responde al pagador (caso esmeralda, 2026-12-02).
+  const needsLink = (declared || state.success !== null) && !props.whatsappLinked
+  const needsSave = (!declared && state.success === null) || dirty
   return (
     <Frame variant="inverse">
       <FramePanel>
@@ -488,7 +507,9 @@ function WhatsappPanel({ props, onDone }: PanelProps) {
           </FrameTitle>
           <FrameDescription>
             {declared
-              ? `Número declarado: +${props.whatsappNumber}. Vincúlalo por QR o código de emparejamiento en Módulos → WhatsApp.`
+              ? props.whatsappLinked
+                ? `Número vinculado: +${props.whatsappNumber}. El WhatsApp de tu negocio ya responde a tus pagadores.`
+                : `Número declarado: +${props.whatsappNumber}. Falta vincularlo por QR o código de emparejamiento: hasta entonces tus links de pago se crean, pero el WhatsApp del negocio no responde al pagador.`
               : "Declara el número de WhatsApp Business con el que tu negocio avisa a sus clientes; después vincúlalo por QR en Módulos → WhatsApp (el número queda como dispositivo enlazado, como WhatsApp Web)."}
           </FrameDescription>
         </FrameHeader>
@@ -507,6 +528,7 @@ function WhatsappPanel({ props, onDone }: PanelProps) {
               className={INPUT_CLASS}
               aria-invalid={state.error ? true : undefined}
               autoComplete="off"
+              onChange={() => setDirty(true)}
             />
             {state.error && <p className={FIELD_ERROR_CLASS}>{state.error}</p>}
             {state.needsReplaceConfirm && (
@@ -530,14 +552,7 @@ function WhatsappPanel({ props, onDone }: PanelProps) {
               después, desvincula primero desde Módulos → WhatsApp.
             </p>
           </div>
-          {state.success ? (
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Button type="button" onClick={onDone} size="lg" className="px-4">
-                Continuar
-                <ArrowRightIcon className="size-4" aria-hidden="true" />
-              </Button>
-            </div>
-          ) : (
+          {needsSave ? (
             <div className="flex items-center justify-between gap-2 pt-1">
               <Button
                 type="button"
@@ -553,6 +568,30 @@ function WhatsappPanel({ props, onDone }: PanelProps) {
                 <ArrowRightIcon className="size-4" aria-hidden="true" />
               </Button>
             </div>
+          ) : needsLink ? (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={onDone}
+                size="lg"
+                className="text-muted-foreground px-3"
+              >
+                Continuar
+              </Button>
+              <Button render={<a href={WHATSAPP_MODULE_PATH} />} size="lg" className="px-4">
+                <QrCodeIcon className="size-4" aria-hidden="true" />
+                Vincular WhatsApp
+                <ArrowRightIcon className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button type="button" onClick={onDone} size="lg" className="px-4">
+                Continuar
+                <ArrowRightIcon className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
           )}
         </form>
       </FramePanel>
@@ -560,9 +599,17 @@ function WhatsappPanel({ props, onDone }: PanelProps) {
   )
 }
 
-function DonePanel({ props }: { props: OnboardingWizardProps }) {
+function DonePanel({
+  props,
+  onDeclareWhatsapp,
+}: {
+  props: OnboardingWizardProps
+  onDeclareWhatsapp: () => void
+}) {
   const complete =
     props.steps.mpToken && props.steps.banking && props.steps.whatsapp
+  const whatsappPendiente = !props.steps.whatsapp
+  const numeroDeclarado = props.whatsappNumber !== null
   return (
     <Frame variant="inverse">
       <FramePanel>
@@ -574,14 +621,41 @@ function DonePanel({ props }: { props: OnboardingWizardProps }) {
           <FrameDescription>
             {complete
               ? "Tu negocio está listo para cobrar. Crea tu primer link de pago y compártelo por WhatsApp: la confirmación del depósito llega sola."
-              : "Guardamos lo que configuraste. Lo pendiente aparece como «Primeros pasos» en tu panel y puedes completarlo aquí cuando quieras."}
+              : whatsappPendiente && numeroDeclarado
+                ? "Guardamos lo que configuraste. Falta vincular el WhatsApp del negocio: sin ese paso los links de pago se crean, pero el WhatsApp no responde al pagador. Vincúlalo ahora (QR o código de emparejamiento) y después crea tu primer link."
+                : whatsappPendiente
+                  ? "Guardamos lo que configuraste. Falta declarar el WhatsApp del negocio: los links de pago se entregan al pagador por ese número. Decláralo ahora y continúa."
+                  : "Guardamos lo que configuraste. Lo pendiente aparece como «Primeros pasos» en tu panel y puedes completarlo aquí cuando quieras."}
           </FrameDescription>
         </FrameHeader>
-        <div className="flex items-center justify-end gap-2 pt-1 pb-1">
-          <Button render={<a href="/modulos/links-de-pago" />} size="lg" className="px-4">
-            Crear mi primer link de pago
-            <ArrowRightIcon className="size-4" aria-hidden="true" />
-          </Button>
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1 pb-1">
+          {whatsappPendiente && numeroDeclarado ? (
+            <>
+              <Button
+                render={<a href="/modulos/links-de-pago" />}
+                variant="ghost"
+                size="lg"
+                className="text-muted-foreground px-4"
+              >
+                Crear mi primer link de pago
+              </Button>
+              <Button render={<a href={WHATSAPP_MODULE_PATH} />} size="lg" className="px-4">
+                <QrCodeIcon className="size-4" aria-hidden="true" />
+                Vincular WhatsApp
+                <ArrowRightIcon className="size-4" aria-hidden="true" />
+              </Button>
+            </>
+          ) : whatsappPendiente ? (
+            <Button type="button" onClick={onDeclareWhatsapp} size="lg" className="px-4">
+              Declarar WhatsApp
+              <ArrowRightIcon className="size-4" aria-hidden="true" />
+            </Button>
+          ) : (
+            <Button render={<a href="/modulos/links-de-pago" />} size="lg" className="px-4">
+              Crear mi primer link de pago
+              <ArrowRightIcon className="size-4" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       </FramePanel>
     </Frame>
