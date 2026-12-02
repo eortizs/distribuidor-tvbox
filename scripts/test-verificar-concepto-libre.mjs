@@ -20,6 +20,7 @@ import assert from "node:assert/strict"
 import {
   elegirConceptoSinCodigo,
   evaluarCondiciones,
+  sinSignoDeCargo,
 } from "../src/server/transferencias/verificar.ts"
 
 let passed = 0
@@ -201,6 +202,107 @@ check("tolerancia a centavos del importe leído", () => {
     importeTexto: "99.99",
   })
   assert.equal(resultado.concept, conceptos[0])
+})
+
+// ── Importe impreso con el SIGNO del cargo (caso 2BUP: BBVA «$ -5.00») ─────
+
+check("sinSignoDeCargo quita el menos del cargo saliente y nada más", () => {
+  assert.equal(sinSignoDeCargo("-5.00"), "5.00")
+  assert.equal(sinSignoDeCargo("-$5.00"), "5.00")
+  assert.equal(sinSignoDeCargo("$ -5.00"), "5.00")
+  assert.equal(sinSignoDeCargo("−5.00"), "5.00", "menos Unicode U+2212")
+  assert.equal(sinSignoDeCargo("–5.00"), "5.00", "guion U+2013")
+  assert.equal(sinSignoDeCargo("－5.00"), "5.00", "menos de ancho completo")
+  assert.equal(sinSignoDeCargo("5.00-"), "5.00")
+  assert.equal(sinSignoDeCargo("5.00"), "5.00")
+  assert.equal(sinSignoDeCargo("$5.00"), "$5.00")
+  assert.equal(sinSignoDeCargo("Prueba"), "Prueba")
+  assert.equal(sinSignoDeCargo(""), "")
+  assert.equal(sinSignoDeCargo("-"), "-")
+  assert.equal(sinSignoDeCargo(null), null)
+})
+
+const DATOS_2BUP = {
+  fecha: "2026-12-02",
+  hora: "08:20",
+  concepto: "Prueba",
+  importe: "-5.00",
+  moneda: null,
+  beneficiario: "Enrique",
+  emisor: "ENRIQUE ORTIZ SEGURA",
+}
+
+check("caso 2BUP: el cargo con signo pasa la validación de importe exacto", () => {
+  const checks = evaluarCondiciones({
+    datos: DATOS_2BUP,
+    conceptCode: "",
+    amountMxn: 5,
+    modo: "pago_libre",
+  })
+  const importe = checks.find((check) => check.key === "importe")
+  assert.equal(importe.passed, true, JSON.stringify(importe))
+  assert.ok(checks.every((check) => check.passed))
+})
+
+check("2BUP con menos Unicode y con el símbolo del banco también pasa", () => {
+  for (const leido of ["−5.00", "-$5.00", "$ -5.00", "5.00-"]) {
+    const checks = evaluarCondiciones({
+      datos: { ...DATOS_2BUP, importe: leido },
+      conceptCode: "",
+      amountMxn: 5,
+      modo: "pago_libre",
+    })
+    const importe = checks.find((check) => check.key === "importe")
+    assert.equal(importe.passed, true, `${leido}: ${JSON.stringify(importe)}`)
+  }
+})
+
+check("el signo no relaja la exactitud: fuera de la tolerancia del banco sigue rechazando", () => {
+  // ±0.01 es la tolerancia documentada (redondeo del banco: 99.99 vs 100).
+  assert.equal(
+    evaluarCondiciones({
+      datos: { ...DATOS_2BUP, importe: "-4.99" },
+      conceptCode: "",
+      amountMxn: 5,
+      modo: "pago_libre",
+    }).find((check) => check.key === "importe").passed,
+    true
+  )
+  for (const leido of ["-4.98", "-5.02", "-500,00", "-5.0A", "50.00"]) {
+    const checks = evaluarCondiciones({
+      datos: { ...DATOS_2BUP, importe: leido },
+      conceptCode: "",
+      amountMxn: 5,
+      modo: "pago_libre",
+    })
+    assert.equal(
+      checks.find((check) => check.key === "importe").passed,
+      false,
+      leido
+    )
+  }
+})
+
+check("en renovaciones (importe ≥) el cargo con signo cuenta por su magnitud", () => {
+  const checks = evaluarCondiciones({
+    datos: datosValidos({ importe: "-100.00" }),
+    conceptCode: "",
+    amountMxn: 100,
+    holderName: "Enrique Ortiz",
+    now: AHORA,
+  })
+  assert.ok(checks.every((check) => check.passed), JSON.stringify(checks))
+})
+
+check("elegirConceptoSinCodigo desambigua con el importe impreso con signo", () => {
+  const conceptos = [{ code: "AAAA" }, { code: "BBBB" }]
+  const resultado = elegirConceptoSinCodigo({
+    conceptos,
+    precioDe: (concept) => (concept.code === "AAAA" ? 100 : 5),
+    importeTexto: "-5.00",
+  })
+  assert.equal(resultado.concept, conceptos[1])
+  assert.equal(resultado.ambigua, false)
 })
 
 console.log(`verificar-concepto-libre: ${passed} pruebas OK`)

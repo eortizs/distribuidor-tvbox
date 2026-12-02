@@ -117,6 +117,9 @@ import {
   useTable,
 } from "@tanstack/react-table"
 
+/** Todas las secciones de la barra inferior (default cuando el host no acota). */
+const ALL_SECTION_KEYS = navSections.map((section) => section.key)
+
 export interface UserListItem {
   id: string
   username: string
@@ -155,6 +158,7 @@ export function UsersManager({
   currentUserId,
   couponDailyLimitDefault,
   couponMonthlyLimitDefault,
+  sectionKeys,
 }: {
   users: UserListItem[]
   currentUserId: string
@@ -162,6 +166,8 @@ export function UsersManager({
   couponDailyLimitDefault: number
   /** Tope mensual global del servidor (`COUPON_QA_MONTHLY_LIMIT`, default 10). */
   couponMonthlyLimitDefault: number
+  /** Secciones de la barra inferior que este tenant puede abrir (Permisos). */
+  sectionKeys: string[]
 }) {
   const [search, setSearch] = useState("")
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all")
@@ -276,12 +282,18 @@ export function UsersManager({
             isSelf={row.original.id === currentUserId}
             couponDailyLimitDefault={couponDailyLimitDefault}
             couponMonthlyLimitDefault={couponMonthlyLimitDefault}
+            sectionKeys={sectionKeys}
           />
         ),
         size: 80,
       },
     ],
-    [currentUserId, couponDailyLimitDefault, couponMonthlyLimitDefault]
+    [
+      currentUserId,
+      couponDailyLimitDefault,
+      couponMonthlyLimitDefault,
+      sectionKeys,
+    ]
   )
 
   const table = useTable({
@@ -434,6 +446,7 @@ export function UserActionsMenu({
   isSelf,
   couponDailyLimitDefault,
   couponMonthlyLimitDefault,
+  sectionKeys = ALL_SECTION_KEYS,
   modulesManagement = false,
   triggerIcon,
   triggerClassName,
@@ -443,6 +456,8 @@ export function UserActionsMenu({
   isSelf: boolean
   couponDailyLimitDefault: number
   couponMonthlyLimitDefault: number
+  /** Secciones que el tenant puede abrir (el diálogo Permisos solo ofrece estas). */
+  sectionKeys?: string[]
   /** Muestra la opción Módulos (sheet de visibilidad por módulo). */
   modulesManagement?: boolean
   /** Contenido del trigger; por defecto los tres puntos de `/users`. */
@@ -515,6 +530,7 @@ export function UserActionsMenu({
         user={user}
         couponDailyLimitDefault={couponDailyLimitDefault}
         couponMonthlyLimitDefault={couponMonthlyLimitDefault}
+        sectionKeys={sectionKeys}
         open={dialog === "permisos"}
         onOpenChange={(open) => setDialog(open ? "permisos" : null)}
       />
@@ -947,12 +963,14 @@ function PermissionsDialog({
   user,
   couponDailyLimitDefault,
   couponMonthlyLimitDefault,
+  sectionKeys,
   open,
   onOpenChange,
 }: {
   user: UserListItem
   couponDailyLimitDefault: number
   couponMonthlyLimitDefault: number
+  sectionKeys: string[]
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -963,6 +981,7 @@ function PermissionsDialog({
           user={user}
           couponDailyLimitDefault={couponDailyLimitDefault}
           couponMonthlyLimitDefault={couponMonthlyLimitDefault}
+          sectionKeys={sectionKeys}
           onDone={() => onOpenChange(false)}
         />
       ) : null}
@@ -985,11 +1004,13 @@ function PermissionsForm({
   user,
   couponDailyLimitDefault,
   couponMonthlyLimitDefault,
+  sectionKeys,
   onDone,
 }: {
   user: UserListItem
   couponDailyLimitDefault: number
   couponMonthlyLimitDefault: number
+  sectionKeys: string[]
   onDone: () => void
 }) {
   const router = useRouter()
@@ -1001,6 +1022,11 @@ function PermissionsForm({
     navSections
       .filter((section) => !user.deniedSections.includes(section.key))
       .map((section) => section.key)
+  )
+  // Solo se ofrecen las secciones que el tenant puede abrir; las demás
+  // viajan ocultas con su estado previo para no marcarlas como denegadas.
+  const sections = navSections.filter((section) =>
+    sectionKeys.includes(section.key)
   )
 
   useEffect(() => {
@@ -1036,7 +1062,7 @@ function PermissionsForm({
           role="group"
           aria-label="Secciones de la aplicación"
         >
-          {navSections.map((section) => {
+          {sections.map((section) => {
             const id = `perm-${user.id}-${section.key}`
             return (
               <div key={section.key} className="flex items-center gap-3 py-1.5">

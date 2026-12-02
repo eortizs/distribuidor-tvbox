@@ -322,7 +322,7 @@ check("lo que no es un importe claro y positivo no se lee (no se adivina)", () =
   for (const text of [
     "",
     "0",
-    "-500",
+    "-0",
     "abc",
     // Coma decimal o decimal con tres cifras: podría ser 500, 50 000 o 12.345.
     "500,00.00",
@@ -335,6 +335,23 @@ check("lo que no es un importe claro y positivo no se lee (no se adivina)", () =
   ]) {
     assert.equal(leerImporteDeComprobante(text), null, String(text))
   }
+})
+
+check("el cargo saliente impreso con signo cuenta por su magnitud (BBVA «$ -5.00»)", () => {
+  // Caso 2BUP: la app del banco muestra la transferencia ENVIADA como
+  // negativa; el importe del pago es su magnitud.
+  assert.equal(leerImporteDeComprobante("-5.00"), 5)
+  assert.equal(leerImporteDeComprobante("-$5.00"), 5)
+  assert.equal(leerImporteDeComprobante("$ -5.00"), 5)
+  assert.equal(leerImporteDeComprobante("−5.00"), 5)
+  assert.equal(leerImporteDeComprobante("5.00-"), 5)
+  assert.equal(leerImporteDeComprobante("-1,500.50"), 1500.5)
+  assert.equal(leerImporteDeComprobante("-0.50"), 0.5)
+  // El signo no vuelve legible lo ambiguo.
+  assert.equal(leerImporteDeComprobante("-500,00"), null)
+  assert.equal(leerImporteDeComprobante("-12.345"), null)
+  assert.equal(leerImporteDeComprobante("-350 MXN"), null)
+  assert.equal(leerImporteDeComprobante("--5.00"), 5)
 })
 
 check("el importe leído compara a centavos con el de la orden", () => {

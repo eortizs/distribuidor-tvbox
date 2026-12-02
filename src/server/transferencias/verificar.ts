@@ -86,8 +86,25 @@ function parseFechaIso(
   return { year, month }
 }
 
+/**
+ * Importe de un comprobante sin el SIGNO del cargo. La app del banco del
+ * pagador imprime la transferencia ENVIADA con signo negativo («$ -5.00» en
+ * BBVA, «-100.00» en otras) y el modelo la transcribe tal cual; el importe
+ * del pago es su MAGNITUD. Comparar el signo rechazaba pagos correctos
+ * (caso 2BUP: esperado 5.00, leído -5.00). Acepta el menos ASCII, el menos
+ * Unicode (U+2212), los guiones largos y las variantes de ancho.
+ */
+export function sinSignoDeCargo(value: string | null): string | null {
+  if (value === null) return null
+  const sinSigno = value
+    .replace(/^[\s$]*[-−–—－﹣]+[\s$]*/, "")
+    .replace(/[-−–—－﹣\s]+$/, "")
+    .trim()
+  return sinSigno.length > 0 ? sinSigno : value.trim()
+}
+
 function parseImporte(value: string | null): number | null {
-  const normalized = value?.replace(/[,\s$]/g, "") ?? null
+  const normalized = sinSignoDeCargo(value)?.replace(/[,\s$]/g, "") ?? null
   if (normalized === null) return null
   const parsed = Number(normalized)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null

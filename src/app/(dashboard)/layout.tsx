@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 
 import { DashboardShell } from "@/components/dashboard/dashboard-shell"
+import { navSections } from "@/components/dashboard/nav-config"
 import { AppSplash } from "@/components/app-splash"
 import { RealtimeProvider } from "@/components/realtime/realtime-provider"
 import { PlatformShell } from "@/components/plataforma/platform-shell"
@@ -9,6 +10,7 @@ import { requireUser } from "@/server/auth/guards"
 import { getVisibleSectionKeys } from "@/server/auth/permissions"
 import { getSaldosActual } from "@/server/saldo/service"
 import { brandingAssetUrl } from "@/lib/branding"
+import { sectionKeysForModules } from "@/lib/tenant-modules"
 import { resolveTenantHost } from "@/server/tenant/hosts"
 import { requestHost } from "@/server/tenant/request-host"
 import { effectiveDbContext, findTenantById } from "@/server/tenant/context"
@@ -85,6 +87,11 @@ export default async function DashboardLayout({
     getVisibleSectionKeys(user),
     getSaldosActual(user.id),
   ])
+  // Solo secciones que el tenant puede abrir: en un negocio Inicio, Finanzas
+  // y Ayuda son `general` y el proxy las rebota a /clientes (botones muertos).
+  const openable = new Set(
+    sectionKeysForModules(navSections, tenant?.modules ?? null)
+  )
 
   return (
     <RealtimeProvider>
@@ -96,7 +103,7 @@ export default async function DashboardLayout({
         user={user}
         saldoCupones={saldos.cupones}
         saldoTokens={saldos.tokens}
-        visibleSections={visibleSections}
+        visibleSections={visibleSections.filter((key) => openable.has(key))}
         tenantName={tenant?.name ?? null}
         brandLogoSrc={brandLogoSrc}
         businessTenant={tenant?.kind === "business"}

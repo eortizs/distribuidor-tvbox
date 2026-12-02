@@ -49,10 +49,20 @@ export const CORE_ROUTE_PREFIXES = [
   "/api/onboarding",
 ]
 
+/**
+ * Rutas EXACTAS de núcleo. El hub de Módulos es la entrada a todos los
+ * módulos y filtra su catálogo por los del tenant, así que pertenece al
+ * núcleo. No puede ir en `CORE_ROUTE_PREFIXES`: el match por prefijo
+ * volvería `core` todo `/modulos/*` y un negocio vería desbloqueados Alertas,
+ * Imágenes o Paquetes.
+ */
+export const CORE_EXACT_ROUTES = ["/modulos"]
+
 export const FLUJO_ROUTE_PREFIXES = [
   "/modulos/paquetes-flujotv",
   "/modulos/actualizacion-flujotv",
   "/modulos/distribuidores",
+  "/modulos/abonar-saldo",
   "/modulos/saldo",
   "/modulos/licencias",
   "/modulos/flujotv-app",
@@ -106,6 +116,7 @@ export function tenantAllows(
 
 /** Clasifica una ruta de la app por su prefijo (referencia para el implementador). */
 export function routeModuleForPath(pathname: string): TenantModule {
+  if (CORE_EXACT_ROUTES.includes(pathname)) return "core"
   const matches = (prefixes: string[]) =>
     prefixes.some(
       (p) => pathname === p || pathname.startsWith(`${p}/`) || pathname.startsWith(p)
@@ -114,4 +125,20 @@ export function routeModuleForPath(pathname: string): TenantModule {
   if (matches(FLUJO_ROUTE_PREFIXES)) return "flujo"
   if (matches(GENERAL_ROUTE_PREFIXES)) return "general"
   return "general"
+}
+
+/**
+ * Claves de las secciones de la barra inferior que un tenant puede abrir:
+ * cada botón navega a la página de su sección, así que solo se muestran las
+ * cuyo destino pertenece a los módulos del tenant. En un negocio Inicio,
+ * Finanzas y Ayuda son `general` y rebotarían a /clientes (botones muertos);
+ * el legado, con los tres módulos, conserva las cinco.
+ */
+export function sectionKeysForModules(
+  sections: readonly { key: string; href: string }[],
+  modules: string[] | null | undefined
+): string[] {
+  return sections
+    .filter((section) => tenantAllows(modules, routeModuleForPath(section.href)))
+    .map((section) => section.key)
 }

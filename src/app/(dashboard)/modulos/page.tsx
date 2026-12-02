@@ -15,7 +15,9 @@ export const metadata = {
 }
 
 export default async function HerramientasPage() {
-  const user = await requireUser("general")
+  // Núcleo: el hub es la entrada a los módulos y filtra su catálogo por los
+  // del tenant (abajo) — un negocio, que solo tiene `core`, entra aquí.
+  const user = await requireUser("core")
 
   // RAMA DEL HOST DE PLATAFORMA (reestructura de bloques 2026-11-24):
   // plataforma ve el hub propio (Tenants y Afiliados); el afiliado aún no

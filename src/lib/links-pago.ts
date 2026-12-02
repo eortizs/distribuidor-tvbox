@@ -640,12 +640,17 @@ export function conceptoLibreDeComprobante(
  * entiende con certeza. Lo usan la desambiguación por importe y el pago
  * libre del QR fijo, donde el importe de la orden es el que declara el
  * comprobante: por eso NO adivina. Acepta lo que imprimen los bancos
- * («500.00», «$350», «1,500.50» con miles por coma); rechaza las formas
- * ambiguas («500,00» o «12.345», que podrían ser 500 o 50 000).
+ * («500.00», «$350», «1,500.50» con miles por coma) y el cargo saliente con
+ * signo negativo («$ -5.00» de BBVA: el importe del pago es su magnitud —
+ * misma regla que `sinSignoDeCargo` de transferencias/verificar); rechaza
+ * las formas ambiguas («500,00» o «12.345», que podrían ser 500 o 50 000).
  */
 export function leerImporteDeComprobante(value: string | null): number | null {
   if (!value) return null
-  const cuerpo = value.replace(/[$\s]/g, "")
+  const cuerpo = value
+    .replace(/^[\s$]*[-−–—－﹣]+[\s$]*/, "")
+    .replace(/[-−–—－﹣\s]+$/, "")
+    .replace(/[$\s]/g, "")
   const conMiles = /^\d{1,3}(,\d{3})+(?:\.\d{1,2})?$/.test(cuerpo)
   const plano = /^\d+(?:\.\d{1,2})?$/.test(cuerpo)
   if (!conMiles && !plano) return null
@@ -857,4 +862,32 @@ export function descubrirOrdenDelComprobante(input: {
   }
 
   return { order, ambiguo, coincidentes, via, por, pedirFolio, cedidos }
+}
+
+export type DecisionComprobanteDeOtroTelefono = "religar" | "replay" | "manual"
+
+/**
+ * Qué hace el canal cuando el comprobante llega de un teléfono DISTINTO al
+ * ligado a la orden. El ligado por la solicitud del link no siempre es quien
+ * paga: el cobrador abre su propio link para probarlo, el link se reenvía a
+ * quien paga o el pagador cambia de teléfono. Si el remitente identificó la
+ * orden con un secreto del link (su código en el caption o su palabra
+ * impresa en el comprobante — las dos señales que solo recibe quien obtuvo
+ * las instrucciones), el remitente es el pagador:
+ *
+ *   - orden `pending` → `religar`: el teléfono del remitente reemplaza al
+ *     ligado y la revisión sigue su curso (importe exacto → depósito);
+ *   - orden `verifying` → `replay`: su comprobante validado ya fijó al
+ *     pagador; se responde el estado sin tocar el binding.
+ *
+ * Sin señal propia del remitente → `manual` (la revisión del creador de
+ * siempre). La prueba del dinero no cambia: el depósito acreditado en la
+ * cuenta del cobrador.
+ */
+export function decidirComprobanteDeOtroTelefono(input: {
+  via: DescubrimientoDeComprobante["via"]
+  status: PaymentOrder["status"]
+}): DecisionComprobanteDeOtroTelefono {
+  if (input.via !== "codigo" && input.via !== "concepto") return "manual"
+  return input.status === "verifying" ? "replay" : "religar"
 }

@@ -17,6 +17,7 @@
 import assert from "node:assert/strict"
 
 import {
+  decidirComprobanteDeOtroTelefono,
   desambiguarComprobantePorConcepto,
   descubrirOrdenDelComprobante,
   findPaymentOrderCodeTokens,
@@ -498,6 +499,68 @@ check("las órdenes del QR fijo no participan en la palabra ni en el folio", () 
   // Sin palabra ni código, un teléfono que solo tiene QR no elige nada (lo
   // atiende el pago libre del canal).
   assert.equal(descubrir([qr]).order, null)
+})
+
+/* ---------- comprobante de otro teléfono que el ligado (caso G76C) -------- */
+
+check("quien identifica la orden por código o palabra se vuelve el pagador (pendiente)", () => {
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: "codigo", status: "pending" }), "religar")
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: "concepto", status: "pending" }), "religar")
+})
+
+check("una orden ya en verificación conserva al pagador de su comprobante validado", () => {
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: "codigo", status: "verifying" }), "replay")
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: "concepto", status: "verifying" }), "replay")
+})
+
+check("sin señal propia del remitente se conserva la revisión manual", () => {
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: "nota", status: "pending" }), "manual")
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: null, status: "pending" }), "manual")
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: null, status: "verifying" }), "manual")
+})
+
+check("caso G76C: el cobrador abre su link y el pagador envía el comprobante con la palabra", () => {
+  const cobrador = "525540049353"
+  const pagador = "525577977359"
+  const link = cobro("G76C", "link", { note: "Test", payerPhone: cobrador, amountMxn: 10 })
+  const r = descubrir([link], {
+    conceptoImpreso: "Test",
+    importeTexto: "10.00",
+    phone: pagador,
+  })
+  assert.equal(r.order, link)
+  assert.equal(r.via, "concepto")
+  assert.notEqual(link.payerPhone, pagador)
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: r.via, status: link.status }), "religar")
+})
+
+check("caso G76C con el código en el caption: identifica igual y religa", () => {
+  const cobrador = "525540049353"
+  const pagador = "525577977359"
+  const link = cobro("G76C", "link", { note: "Test", payerPhone: cobrador, amountMxn: 10 })
+  const r = descubrir([link], {
+    conceptoImpreso: "Jose Luis",
+    tokens: ["G76C"],
+    phone: pagador,
+  })
+  assert.equal(r.order, link)
+  assert.equal(r.via, "codigo")
+  assert.equal(decidirComprobanteDeOtroTelefono({ via: r.via, status: link.status }), "religar")
+})
+
+check("sin palabra ni código, un teléfono distinto al ligado no descubre la orden", () => {
+  const cobrador = "525540049353"
+  const pagador = "525577977359"
+  const link = cobro("G76C", "link", { note: "Test", payerPhone: cobrador, amountMxn: 10 })
+  const r = descubrir([link], {
+    conceptoImpreso: "Jose Luis",
+    importeTexto: "10.00",
+    phone: pagador,
+  })
+  // El canal no atribuye a ciegas: sin la palabra del link ni su código, el
+  // comprobante de otro teléfono no se liga a ninguna orden.
+  assert.equal(r.order, null)
+  assert.equal(r.ambiguo, false)
 })
 
 console.log(`\n${passed} pruebas OK`)

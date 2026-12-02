@@ -605,10 +605,14 @@ export async function findPendingPaymentOrderByAnyCode(
  * Primera orden RESUELTA (paid/rejected/cancelled; 'verifying' NO lo es)
  * que matchee cualquiera de los códigos (replay honesto, la más
  * recientemente resuelta). Null = ningún código corresponde a una orden
- * resuelta.
+ * resuelta. `tenantId` acota la búsqueda al tenant del turno (el canal de
+ * WhatsApp y el Asistente lo pasan): los códigos solo son únicos entre las
+ * órdenes ACTIVAS y se reciclan al resolverse, así que sin el filtro un
+ * código resuelto de OTRO tenant respondería por una orden de este.
  */
 export async function findResolvedPaymentOrderByAnyCode(
-  codes: string[]
+  codes: string[],
+  tenantId?: string | null
 ): Promise<PaymentOrder | null> {
   const normalized = [
     ...new Set(
@@ -620,8 +624,9 @@ export async function findResolvedPaymentOrderByAnyCode(
   const result = await systemPool.query<Record<string, unknown>>(
     `${SELECT_COLUMNS}
       WHERE o.code = ANY($1) AND o.status IN ('paid','rejected','cancelled')
+        AND ($2::uuid IS NULL OR o.tenant_id = $2::uuid)
       ORDER BY o.resolved_at DESC NULLS LAST LIMIT 1`,
-    [normalized]
+    [normalized, tenantId ?? null]
   )
   return result.rows[0] ? mapRow(result.rows[0]) : null
 }
@@ -763,6 +768,33 @@ export async function touchPaymentOrderPayer(
   )
   if ((backfill.rowCount ?? 0) > 0) notifyPaymentOrderChange(orderId)
   return false
+}
+
+/**
+ * RELIGA la orden al teléfono que envió un comprobante que la identifica
+ * (regla `decidirComprobanteDeOtroTelefono`): quien envía el comprobante es
+ * quien pagó y a quien llegan la confirmación del depósito y la nota digital.
+ * Solo una orden 'pending' — una ya en verificación conserva al pagador de
+ * su comprobante validado. Devuelve la orden VIGENTE (religada, o no si otro
+ * turno la movió); null si la orden ya no existe.
+ */
+export async function rebindPaymentOrderPayer(
+  orderId: string,
+  phone: string,
+  payerName: string | null = null
+): Promise<PaymentOrder | null> {
+  const name = normalizePaymentOrderPayerName(payerName)
+  const result = await pool.query(
+    `UPDATE payment_orders
+        SET payer_phone = $2, payer_name = $3::text, payer_bound_at = now(),
+            updated_at = now()
+      WHERE id = $1::uuid AND status = 'pending'
+        AND payer_phone IS NOT NULL AND payer_phone <> $2
+      RETURNING id`,
+    [orderId, phone, name]
+  )
+  if ((result.rowCount ?? 0) > 0) notifyPaymentOrderChange(orderId)
+  return getPaymentOrder(orderId)
 }
 
 export async function fillPayerNamesForPhone(

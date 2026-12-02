@@ -25,7 +25,9 @@ export interface SaveModulePrefsResult {
 export async function saveModulePrefsAction(
   input: unknown
 ): Promise<SaveModulePrefsResult> {
-  const user = await requireUser("general")
+  // Misma guarda que la página del hub (`core`): un negocio guarda sus
+  // favoritos del catálogo filtrado.
+  const user = await requireUser("core")
   const prefs = await saveModulePrefs(user.id, input)
   return { ok: true, prefs, error: null }
 }

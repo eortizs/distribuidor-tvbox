@@ -16,6 +16,7 @@ import {
 import {
   modulesForKind,
   routeModuleForPath,
+  sectionKeysForModules,
   tenantAllows,
 } from "../src/lib/tenant-modules.ts"
 
@@ -155,6 +156,48 @@ check("clasificación de rutas por prefijo", () => {
   assert.equal(routeModuleForPath("/api/notas"), "general")
   assert.equal(routeModuleForPath("/modulos/alertas"), "general")
   assert.equal(routeModuleForPath("/api/tickets"), "general")
+})
+
+check("el hub de Módulos es núcleo, pero sus módulos generales siguen bloqueados", () => {
+  assert.equal(routeModuleForPath("/modulos"), "core")
+  // El hub EXACTO no arrastra a sus hijos: en un negocio estos rebotan.
+  assert.equal(routeModuleForPath("/modulos/alertas"), "general")
+  assert.equal(routeModuleForPath("/modulos/imagenes"), "general")
+  assert.equal(routeModuleForPath("/modulos/paquetes-flujotv"), "flujo")
+  assert.equal(routeModuleForPath("/modulos/links-de-pago"), "core")
+  // Un path que solo empieza como el hub no cuenta como el hub.
+  assert.equal(routeModuleForPath("/modulosidad"), "general")
+})
+
+check("Abonar saldo clasifica como flujo, igual que su catálogo y su página", () => {
+  assert.equal(routeModuleForPath("/modulos/abonar-saldo"), "flujo")
+  assert.equal(routeModuleForPath("/modulos/saldo"), "flujo")
+})
+
+/** Las cinco secciones de la barra inferior, como las declara nav-config. */
+const SECCIONES = [
+  { key: "inicio", href: "/" },
+  { key: "modulos", href: "/modulos" },
+  { key: "clientes", href: "/clientes" },
+  { key: "finanzas", href: "/finanzas/estado-de-cuenta" },
+  { key: "soporte", href: "/soporte/asistente" },
+]
+
+check("un negocio solo ve los botones que puede abrir: Módulos y Clientes", () => {
+  assert.deepEqual(sectionKeysForModules(SECCIONES, ["core"]), [
+    "modulos",
+    "clientes",
+  ])
+})
+
+check("el legado y las cuentas sin tenant conservan las cinco secciones", () => {
+  const cinco = SECCIONES.map((section) => section.key)
+  assert.deepEqual(
+    sectionKeysForModules(SECCIONES, ["core", "general", "flujo"]),
+    cinco
+  )
+  assert.deepEqual(sectionKeysForModules(SECCIONES, null), cinco)
+  assert.deepEqual(sectionKeysForModules(SECCIONES, undefined), cinco)
 })
 
 console.log(`\n${passed} pruebas de hosts de tenant pasaron.`)

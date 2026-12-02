@@ -1,8 +1,11 @@
 import { CreateUserButton, UsersManager } from "@/components/auth/users-list"
+import { navSections } from "@/components/dashboard/nav-config"
 import { requireRole } from "@/server/auth/guards"
 import { listDeniedSectionsByUser } from "@/server/auth/permissions"
 import { listUsers } from "@/server/auth/users"
 import { couponQaDailyLimit, couponQaMonthlyLimit } from "@/server/mercadopago/config"
+import { effectiveTenantModules } from "@/server/tenant/modules"
+import { sectionKeysForModules } from "@/lib/tenant-modules"
 
 export const metadata = {
   title: "Usuarios",
@@ -14,9 +17,10 @@ function formatDate(date: Date): string {
 
 export default async function UsersPage() {
   const session = await requireRole("propietario", "core")
-  const [users, deniedByUser] = await Promise.all([
+  const [users, deniedByUser, tenantModules] = await Promise.all([
     listUsers(),
     listDeniedSectionsByUser(),
+    effectiveTenantModules(),
   ])
 
   return (
@@ -51,6 +55,7 @@ export default async function UsersPage() {
         currentUserId={session.id}
         couponDailyLimitDefault={couponQaDailyLimit()}
         couponMonthlyLimitDefault={couponQaMonthlyLimit()}
+        sectionKeys={sectionKeysForModules(navSections, tenantModules)}
       />
     </div>
   )

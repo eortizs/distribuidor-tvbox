@@ -8,9 +8,11 @@ import {
   type ScanResult,
 } from "@/server/transferencias/scan"
 import { saveUserFile } from "@/server/storage/user-files"
+import { effectiveDbContext } from "@/server/tenant/context"
 
 import {
   amountsEqualCents,
+  decidirComprobanteDeOtroTelefono,
   descubrirOrdenDelComprobante,
   findPaymentOrderCodeTokens,
   leerImporteDeComprobante,
@@ -35,6 +37,7 @@ import {
   listOpenPaymentQrRequestsForPayer,
   listPendingPaymentOrders,
   listPendingPaymentOrdersByAmount,
+  rebindPaymentOrderPayer,
   savePaymentOrderScan,
   touchPaymentOrderPayer,
   type PaymentOrder,
@@ -103,9 +106,14 @@ import {
  *
  * Guardas anti-fraude del binding: un mensaje grande no sondea la tabla
  * token a token (tope de tokens + UNA consulta ANY), y una orden cuyo código
- * fue REASIGNADO tras resolverse otra (el índice único solo cubre
- * pendientes) o que ya tiene pagador con otro número NUNCA se auto-aprueba
- * con evidencia ajena: revisión manual del creador.
+ * fue REASIGNADO tras resolverse otra del MISMO tenant (el índice único solo
+ * cubre pendientes) NUNCA se auto-aprueba con evidencia ajena: revisión
+ * manual del creador. Un comprobante de un teléfono distinto al ligado solo
+ * prosigue cuando su remitente identificó la orden (código del caption o
+ * palabra impresa) y el archivo es un comprobante legible: la orden se
+ * religa a ese teléfono — el ligado por la solicitud no siempre es quien
+ * paga (`decidirComprobanteDeOtroTelefono`); sin señal propia, revisión
+ * manual. La prueba del dinero sigue siendo el depósito acreditado.
  */
 
 export type { PaymentOrderTurnResult } from "./payment-order-messages"
@@ -124,6 +132,19 @@ function maskPhone(phone: string): string {
 
 function sha256Of(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex")
+}
+
+/**
+ * Tenant del turno (cadena del socket bajo `runWithTenant`, o la petición
+ * del Asistente con sesión). Acota los replays de órdenes RESUELTAS por
+ * código: esa consulta va por `systemPool` (la ruta pública la resuelve sin
+ * contexto) y los códigos se reciclan al resolverse, así que sin el filtro
+ * el código resuelto de otro tenant respondería por este. Null = sin
+ * contexto (sin acotar, como la ruta pública).
+ */
+async function tenantIdDelTurno(): Promise<string | null> {
+  const context = await effectiveDbContext().catch(() => null)
+  return context && !context.platform ? context.tenantId : null
 }
 
 /** Guía cuando la orden por monto ya tiene pagador de OTRO número. */
@@ -330,7 +351,10 @@ export async function maybeHandlePaymentOrderText(input: {
   // Replay honesto: el código corresponde a una orden YA resuelta (evita
    // que el turno caiga al silencio).
   if (tokens.length > 0) {
-    const resolved = await findResolvedPaymentOrderByAnyCode(tokens).catch(() => null)
+    const resolved = await findResolvedPaymentOrderByAnyCode(
+      tokens,
+      await tenantIdDelTurno()
+    ).catch(() => null)
     if (resolved) {
       logEvent("orden_pago.whatsapp_replay", {
         phone: maskPhone(input.phone),
@@ -1094,13 +1118,16 @@ export async function maybeHandlePaymentOrderReceipt(input: {
   // una respuesta perdida): los códigos impresos y del caption UNA consulta,
   // y las palabras del concepto impreso OTRA (replay por concepto de pago).
   if (!candidate) {
+    const tenantId = await tenantIdDelTurno()
     if (ambiguo) {
       // El concepto es ambiguo: solo el código EXPLÍCITO del caption puede
       // responder (nunca el replay por palabra). Sin él, la guía del código
       // en vez de arriesgar la orden equivocada.
       const resolvedPorCodigo =
         tokens.length > 0
-          ? await findResolvedPaymentOrderByAnyCode(tokens).catch(() => null)
+          ? await findResolvedPaymentOrderByAnyCode(tokens, tenantId).catch(
+              () => null
+            )
           : null
       if (resolvedPorCodigo) {
         logEvent("orden_pago.whatsapp_replay", {
@@ -1127,10 +1154,13 @@ export async function maybeHandlePaymentOrderReceipt(input: {
         mediaMime: input.media.mimeType,
       }
     }
-    const resolved = await findResolvedPaymentOrderByAnyCode([
-      ...(conceptoImpreso ? findPaymentOrderCodeTokens(conceptoImpreso) : []),
-      ...tokens,
-    ]).catch(() => null)
+    const resolved = await findResolvedPaymentOrderByAnyCode(
+      [
+        ...(conceptoImpreso ? findPaymentOrderCodeTokens(conceptoImpreso) : []),
+        ...tokens,
+      ],
+      tenantId
+    ).catch(() => null)
     const resolvedPorPalabra =
       resolved ??
       (conceptoImpreso
@@ -1183,30 +1213,23 @@ export async function maybeHandlePaymentOrderReceipt(input: {
     if (!candidate) return guiaQrVencido(input)
   }
 
-  // Binding inequívoco o revisión manual: un código que ya vivió en otra
-  // orden (fue liberado al resolverse y reasignado) o una orden con pagador
-  // de otro número jamás se auto-aprueban con evidencia ajena. Las órdenes
-  // del QR FIJO solo llegan aquí por su código explícito y se exceptúan de
-  // la primera: su código nunca se entrega como evidencia (el pagador se
-  // identifica por su teléfono), así que uno reciclado no señala a otra
-  // orden. EXCEPCIÓN: el remitente es el CREADOR de la orden (reenvío del
-  // comprobante de su pagador desde el chat del Asistente) — es la
-  // autoridad de su cobro y puede resolverla a mano; la autoconfirmación
-  // sigue exigiendo el depósito acreditado en ventana.
+  // Código reciclado: este código ya vivió en otra orden RESUELTA del mismo
+  // tenant (se libera al resolverse) y su pagador podría reenviar evidencia
+  // vieja → revisión manual, nunca auto-aprueba. Las órdenes del QR FIJO se
+  // exceptúan: su código nunca se entrega como evidencia (el pagador se
+  // identifica por su teléfono). EXCEPCIÓN: el remitente es el CREADOR de la
+  // orden (reenvío del comprobante de su pagador desde el chat del
+  // Asistente) — es la autoridad de su cobro y puede resolverla a mano; la
+  // autoconfirmación sigue exigiendo el depósito acreditado en ventana.
   const esElCreador =
     input.senderUserId != null && candidate.creatorUserId === input.senderUserId
   const sha256 = sha256Of(input.media.bytes)
   const codigoReasignado =
     !esElCreador &&
     candidate.origin !== "qr" &&
-    (await findResolvedPaymentOrderByAnyCode([candidate.code]).catch(
-      () => null
-    )) !== null
-  const pagadorDistinto =
-    !esElCreador &&
-    candidate.payerPhone !== null &&
-    candidate.payerPhone !== input.phone
-  if (codigoReasignado || pagadorDistinto) {
+    (await findResolvedPaymentOrderByAnyCode([candidate.code], candidate.tenantId)
+      .catch(() => null)) !== null
+  if (codigoReasignado) {
     return revisarManualConAviso({
       order: candidate,
       phone: input.phone,
@@ -1214,15 +1237,78 @@ export async function maybeHandlePaymentOrderReceipt(input: {
       mimeType: input.media.mimeType,
       fileName: input.media.fileName,
       sha256,
-      motivo: codigoReasignado ? "codigo_reasignado" : "pagador_distinto",
+      motivo: "codigo_reasignado",
     })
+  }
+
+  // Comprobante de OTRO teléfono que el ligado a la orden. El ligado por la
+  // solicitud no siempre es quien paga (el cobrador abre su propio link, el
+  // link se reenvía, el pagador cambia de teléfono): quien identifica la
+  // orden con un secreto del link y envía un comprobante legible se convierte
+  // en el pagador — la revisión y el chequeo del depósito siguen su curso y
+  // las notificaciones le llegan a él. Sin señal propia: revisión manual.
+  const pagadorDistinto =
+    !esElCreador &&
+    candidate.payerPhone !== null &&
+    candidate.payerPhone !== input.phone
+  let orden = candidate
+  if (pagadorDistinto) {
+    const decision = decidirComprobanteDeOtroTelefono({
+      via: descubierto.via,
+      status: candidate.status,
+    })
+    if (decision === "manual") {
+      return revisarManualConAviso({
+        order: candidate,
+        phone: input.phone,
+        bytes: input.media.bytes,
+        mimeType: input.media.mimeType,
+        fileName: input.media.fileName,
+        sha256,
+        motivo: "pagador_distinto",
+      })
+    }
+    // Solo un comprobante legible religa: un archivo que no es comprobante o
+    // un lector caído dejan el binding intacto y caen a su aviso de siempre.
+    if (decision === "religar" && extraccion?.esComprobante) {
+      const vigente = await rebindPaymentOrderPayer(
+        candidate.id,
+        input.phone,
+        input.payerName
+      ).catch(() => null)
+      logEvent("orden_pago.whatsapp_payer_rebound", {
+        phone: maskPhone(input.phone),
+        order_id: candidate.id,
+        code: candidate.code,
+        previous:
+          candidate.payerPhone === null ? null : maskPhone(candidate.payerPhone),
+        via: descubierto.via,
+        religada: vigente?.payerPhone === input.phone,
+      })
+      if (vigente && vigente.payerPhone === input.phone) {
+        orden = vigente
+      } else if (vigente?.status === "verifying") {
+        // Otro turno dejó la orden en verificación: replay del estado abajo.
+        orden = vigente
+      } else {
+        return revisarManualConAviso({
+          order: candidate,
+          phone: input.phone,
+          bytes: input.media.bytes,
+          mimeType: input.media.mimeType,
+          fileName: input.media.fileName,
+          sha256,
+          motivo: "pagador_distinto",
+        })
+      }
+    }
   }
 
   // El creador que reenvía jamás reclama el binding del pagador (su
   // teléfono no es el del comprador).
-  if (!esElCreador) {
+  if (!esElCreador && !pagadorDistinto) {
     await touchPaymentOrderPayer(
-      candidate.id,
+      orden.id,
       input.phone,
       input.payerName
     ).catch(() => {})
@@ -1232,15 +1318,15 @@ export async function maybeHandlePaymentOrderReceipt(input: {
   // escaneo): replay del estado SIN re-escanear — ni gasto de visión ni
   // segunda orden ni doble notificación; el resultado llega por WhatsApp
   // cuando el depósito se acredite (o escale a las 24 h).
-  if (candidate.status === "verifying") {
+  if (orden.status === "verifying") {
     logEvent("orden_pago.whatsapp_verifying_replay", {
       phone: maskPhone(input.phone),
-      order_id: candidate.id,
-      code: candidate.code,
+      order_id: orden.id,
+      code: orden.code,
     })
     return {
-      text: textoVerificandoDeposito(candidate),
-      orderId: candidate.id,
+      text: textoVerificandoDeposito(orden),
+      orderId: orden.id,
       inboundText: input.text,
       mediaMime: input.media.mimeType,
     }
@@ -1251,13 +1337,13 @@ export async function maybeHandlePaymentOrderReceipt(input: {
   if (extraccion && !extraccion.esComprobante) {
     return {
       text: textoVeredicto({
-        order: candidate,
+        order: orden,
         outcome: {
           review: "not_a_receipt",
           scan: scanNoComprobante(extraccion.advertencias, extraccion.modelo),
         },
       }),
-      orderId: candidate.id,
+      orderId: orden.id,
       inboundText: input.text,
       mediaMime: input.media.mimeType,
     }
@@ -1268,7 +1354,7 @@ export async function maybeHandlePaymentOrderReceipt(input: {
   // comprobante nunca se pierde.
   if (!extraccion) {
     const fileId = await ligarOReusarComprobante({
-      order: candidate,
+      order: orden,
       bytes: input.media.bytes,
       mimeType: input.media.mimeType,
       fileName: input.media.fileName,
@@ -1277,31 +1363,31 @@ export async function maybeHandlePaymentOrderReceipt(input: {
     if (fileId === null) {
       return {
         text: "No pude registrar el comprobante en este momento. Vuelve a enviarlo en unos minutos.",
-        orderId: candidate.id,
+        orderId: orden.id,
         inboundText: input.text,
         mediaMime: input.media.mimeType,
       }
     }
     logEvent("orden_pago.whatsapp_manual", {
       phone: maskPhone(input.phone),
-      order_id: candidate.id,
-      code: candidate.code,
+      order_id: orden.id,
+      code: orden.code,
     })
-    notifyCreatorManualReview(candidate, input.phone, sha256)
+    notifyCreatorManualReview(orden, input.phone, sha256)
     return {
       text: [
-        `Recibí tu comprobante para la orden *${candidate.code}* (${money(candidate.amountMxn)}).`,
+        `Recibí tu comprobante para la orden *${orden.code}* (${money(orden.amountMxn)}).`,
         "",
         "La verificación automática no está disponible en este momento, así que quedó *en revisión manual*: quien te emitió la orden la revisará y te confirmará por este chat.",
       ].join("\n"),
-      orderId: candidate.id,
+      orderId: orden.id,
       inboundText: input.text,
       mediaMime: input.media.mimeType,
     }
   }
 
   const revisado = await revisarComprobanteDeOrden({
-    order: candidate,
+    order: orden,
     bytes: input.media.bytes,
     mimeType: input.media.mimeType,
     fileName: input.media.fileName,
@@ -1311,20 +1397,20 @@ export async function maybeHandlePaymentOrderReceipt(input: {
   if ("error" in revisado) {
     return {
       text: "No pude registrar el comprobante en este momento. Vuelve a enviarlo en unos minutos.",
-      orderId: candidate.id,
+      orderId: orden.id,
       inboundText: input.text,
       mediaMime: input.media.mimeType,
     }
   }
   logEvent("orden_pago.whatsapp_receipt", {
     phone: maskPhone(input.phone),
-    order_id: candidate.id,
-    code: candidate.code,
+    order_id: orden.id,
+    code: orden.code,
     review: revisado.outcome.review,
   })
   return {
-    text: textoVeredicto({ order: candidate, outcome: revisado.outcome }),
-    orderId: candidate.id,
+    text: textoVeredicto({ order: orden, outcome: revisado.outcome }),
+    orderId: orden.id,
     inboundText: input.text,
     mediaMime: input.media.mimeType,
   }
@@ -1386,7 +1472,9 @@ export async function findPaymentOrderForReceiptConcept(
   const tokens = findPaymentOrderCodeTokens(normalized)
   const resuelta =
     (tokens.length
-      ? await findResolvedPaymentOrderByAnyCode(tokens).catch(() => null)
+      ? await findResolvedPaymentOrderByAnyCode(tokens, await tenantIdDelTurno()).catch(
+          () => null
+        )
       : null) ??
     (await findResolvedPaymentOrderByAnyConcepto(wordTokensDe(normalized)).catch(
       () => null
