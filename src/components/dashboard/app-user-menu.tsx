@@ -69,8 +69,12 @@ export function AppUserMenu({
         >
           <Avatar>
             {user.googlePicture ? (
+              // La foto viaja por /api/auth/avatar (origen propio): Base UI
+              // sondea la imagen con `new Image()` tras hidratar y un bloqueo
+              // del CDN de Google en el dispositivo dejaría las iniciales
+              // para siempre — servida por el panel no depende de eso.
               <AvatarImage
-                src={user.googlePicture}
+                src="/api/auth/avatar"
                 alt={`Foto de perfil de ${user.username}`}
                 referrerPolicy="no-referrer"
               />

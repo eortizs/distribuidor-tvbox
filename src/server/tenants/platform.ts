@@ -88,6 +88,12 @@ export interface CreateTenantInput {
    */
   ownerGoogleSub?: string | null
   /**
+   * Foto de perfil de Google del propietario (alta pública por Google):
+   * nace con el alta — sin ella el avatar del menú quedaría en iniciales
+   * hasta el SIGUIENTE inicio de sesión (la sesión vive 7 días).
+   */
+  ownerGooglePicture?: string | null
+  /**
    * Afiliado que trajo el negocio (plan speilink-afiliados §6.6): la
    * atribución se escribe en la MISMA transacción que el alta y es única y
    * para siempre. null/omitido = alta sin afiliado.
@@ -162,6 +168,7 @@ export async function createTenant(
             tenantId,
             fullName: input.ownerFullName,
             googleSub: input.ownerGoogleSub ?? undefined,
+            googlePicture: input.ownerGooglePicture ?? undefined,
             actor: "platform",
             source: "platform",
           },

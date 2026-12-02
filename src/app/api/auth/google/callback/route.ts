@@ -183,6 +183,9 @@ async function handleGoogleSignup(request: NextRequest): Promise<NextResponse | 
       ownerEmail: profile.email,
       ownerFullName: profile.name ?? undefined,
       ownerGoogleSub: profile.sub,
+      // La foto nace con el alta: la sesión dura 7 días y sin ella el
+      // avatar del menú quedaría en iniciales hasta el próximo inicio.
+      ownerGooglePicture: profile.picture,
       // Atribución única, en la misma transacción del alta.
       referredByAffiliateId: affiliate?.id ?? null,
     })
