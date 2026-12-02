@@ -30,6 +30,8 @@ export function DashboardShell({
   user,
   saldoCupones,
   tenantName = null,
+  brandLogoSrc = null,
+  businessTenant = false,
   saldoTokens,
   visibleSections,
   children,
@@ -43,6 +45,10 @@ export function DashboardShell({
   visibleSections: string[]
   /** Nombre del tenant (branding multitenant); null = sin tenant resuelto. */
   tenantName?: string | null
+  /** Logo propio del negocio (branding); null = mascota TVBox. */
+  brandLogoSrc?: string | null
+  /** El usuario es propietario de un tenant de NEGOCIO (menú Branding). */
+  businessTenant?: boolean
   children: React.ReactNode
 }) {
   const pathname = usePathname() ?? ""
@@ -116,7 +122,16 @@ export function DashboardShell({
           aria-label="Inicio"
           className="flex shrink-0 items-center rounded-lg focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          <MascotaLogo />
+          {brandLogoSrc ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={brandLogoSrc}
+              alt={tenantName ?? "Inicio"}
+              className="h-8 w-auto shrink-0 object-contain"
+            />
+          ) : (
+            <MascotaLogo />
+          )}
         </Link>
         {back ? (
           <h1 className="text-base font-semibold tracking-tight">
@@ -148,6 +163,7 @@ export function DashboardShell({
             saldo={visibleSections.includes("modulos")
               ? { cupones: saldoCupones, tokens: saldoTokens }
               : null}
+            businessTenant={businessTenant}
           />
         </div>
       </header>

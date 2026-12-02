@@ -17,9 +17,18 @@ const MAX_VISIBLE_MS = 5000
 /**
  * Marca del splash (reestructura de bloques 2026-11-24): en el HOST DE
  * PLATAFORMA el panel viste SPEILink; el legado y los negocios conservan la
- * marca TVBOX. El layout resuelve el host y pasa la variante.
+ * marca TVBOX. El layout resuelve el host y pasa la variante. El BRANDING
+ * del negocio (2026-12-02) gana sobre la variante: `logoSrc` es el PNG del
+ * logo propio servido por /branding/<slug>/logo.png.
  */
-export function AppSplash({ logo = "tvbox" }: { logo?: "tvbox" | "speilink" }) {
+export function AppSplash({
+  logo = "tvbox",
+  logoSrc = null,
+}: {
+  logo?: "tvbox" | "speilink"
+  /** Logo propio del negocio (URL PNG); null = marca de la casa. */
+  logoSrc?: string | null
+}) {
   const [phase, setPhase] = useState<"visible" | "leaving" | "hidden">("visible")
 
   useEffect(() => {
@@ -75,7 +84,10 @@ export function AppSplash({ logo = "tvbox" }: { logo?: "tvbox" | "speilink" }) {
       )}
     >
       <div className="splash-enter flex flex-col items-center">
-        {logo === "speilink" ? (
+        {logoSrc ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={logoSrc} alt="" className="h-32 w-auto object-contain" />
+        ) : logo === "speilink" ? (
           <SpeilinkLogo className="h-32 w-auto" />
         ) : (
           <TvboxWordmark className="h-32 w-auto" />

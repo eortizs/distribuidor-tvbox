@@ -33,6 +33,7 @@ export const CORE_ROUTE_PREFIXES = [
   "/modulos/inventario",
   "/perfil",
   "/profile",
+  "/branding",
   "/users",
   "/modulos/whatsapp",
   "/api/links-pago",

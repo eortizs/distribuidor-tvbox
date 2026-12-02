@@ -267,6 +267,8 @@ export interface TenantRow {
   bankName: string | null
   bankHolder: string | null
   bankClabe: string | null
+  /** Branding del negocio (logo propio): NULL = usa la marca de la casa. */
+  brandingLogoAt: Date | null
 }
 
 function mapTenantRow(row: Record<string, unknown>): TenantRow {
@@ -284,6 +286,7 @@ function mapTenantRow(row: Record<string, unknown>): TenantRow {
     bankName: (row.bank_name as string | null) ?? null,
     bankHolder: (row.bank_holder as string | null) ?? null,
     bankClabe: (row.bank_clabe as string | null) ?? null,
+    brandingLogoAt: (row.branding_logo_at as Date | null) ?? null,
   }
 }
 
@@ -321,7 +324,7 @@ export function invalidateTenantCache(input: { slug?: string; id?: string }): vo
 const TENANT_SELECT = `
   SELECT id, slug, name, kind, status, modules, use_platform_mp_account,
          whatsapp_number, whatsapp_linked_at, whatsapp_last_seen_at,
-         bank_name, bank_holder, bank_clabe
+         bank_name, bank_holder, bank_clabe, branding_logo_at
     FROM tenants`
 
 /** Tenant por slug (host resolution; whitelist systemPool). Cache 30 s. */

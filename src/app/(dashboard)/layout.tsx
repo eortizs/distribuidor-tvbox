@@ -8,6 +8,7 @@ import { isAffiliateRole, isPlatformRole } from "@/server/auth/types"
 import { requireUser } from "@/server/auth/guards"
 import { getVisibleSectionKeys } from "@/server/auth/permissions"
 import { getSaldosActual } from "@/server/saldo/service"
+import { brandingAssetUrl } from "@/lib/branding"
 import { resolveTenantHost } from "@/server/tenant/hosts"
 import { requestHost } from "@/server/tenant/request-host"
 import { effectiveDbContext, findTenantById } from "@/server/tenant/context"
@@ -74,6 +75,12 @@ export default async function DashboardLayout({
   }
   const context = await effectiveDbContext()
   const tenant = context?.tenantId ? await findTenantById(context.tenantId) : null
+  // Branding del negocio (2026-12-02): su logo en splash y cabecera; la
+  // marca de la casa cuando no lo configuró (el legado jamás lo tiene).
+  const brandLogoSrc =
+    tenant?.kind === "business" && tenant.brandingLogoAt
+      ? brandingAssetUrl(tenant.slug, "logo.png", tenant.brandingLogoAt)
+      : null
   const [visibleSections, saldos] = await Promise.all([
     getVisibleSectionKeys(user),
     getSaldosActual(user.id),
@@ -84,13 +91,15 @@ export default async function DashboardLayout({
       {/* Splash solo del panel: vive en ESTE layout (no en el raíz) para que
           la landing /short y login/register no lo monten jamás — su «Cargando…»
           en el HTML estático de la landing causaba flash y CLS en móvil. */}
-      <AppSplash />
+      <AppSplash logoSrc={brandLogoSrc} />
       <DashboardShell
         user={user}
         saldoCupones={saldos.cupones}
         saldoTokens={saldos.tokens}
         visibleSections={visibleSections}
         tenantName={tenant?.name ?? null}
+        brandLogoSrc={brandLogoSrc}
+        businessTenant={tenant?.kind === "business"}
       >
         {children}
       </DashboardShell>

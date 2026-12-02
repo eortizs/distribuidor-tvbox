@@ -7,6 +7,7 @@ import {
   HandHelpingIcon,
   HouseIcon,
   LayersIcon,
+  PaintbrushIcon,
   ReceiptTextIcon,
   SettingsIcon,
   TrendingDownIcon,
@@ -72,6 +73,11 @@ export interface NavAccountItem {
   icon: LucideIcon
   href: string
   adminOnly?: boolean
+  /**
+   * Visible SOLO al propietario de un tenant de NEGOCIO (p. ej. Branding):
+   * más estricto que `adminOnly` — el propietario del legado no entra.
+   */
+  businessOnly?: boolean
 }
 
 /**
@@ -152,6 +158,12 @@ export const accountNav: NavAccountItem[] = [
     title: "Perfil",
     icon: CircleUserRoundIcon,
     href: "/profile",
+  },
+  {
+    title: "Branding",
+    icon: PaintbrushIcon,
+    href: "/branding",
+    businessOnly: true,
   },
   {
     title: "Usuarios",

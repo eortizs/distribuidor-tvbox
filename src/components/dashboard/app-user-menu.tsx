@@ -32,6 +32,7 @@ import type { AuthUser } from "@/server/auth/types"
 export function AppUserMenu({
   user,
   saldo,
+  businessTenant = false,
 }: {
   user: AuthUser
   /**
@@ -39,8 +40,15 @@ export function AppUserMenu({
    * grupo (cuentas sin la sección de módulos).
    */
   saldo: { cupones: number; tokens: number } | null
+  /** El usuario es propietario de un tenant de NEGOCIO (entrada Branding). */
+  businessTenant?: boolean
 }) {
-  const mainItems = accountNav.filter((item) => !item.adminOnly)
+  const mainItems = accountNav.filter(
+    (item) => !item.adminOnly && !item.businessOnly
+  )
+  const businessItems = accountNav.filter(
+    (item) => item.businessOnly && businessTenant && isOwnerRole(user.role)
+  )
   const adminItems = accountNav.filter(
     (item) => item.adminOnly && isOwnerRole(user.role)
   )
@@ -116,6 +124,23 @@ export function AppUserMenu({
             </>
           ) : null}
         </DropdownMenuGroup>
+        {businessItems.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              {businessItems.map((item) => (
+                <DropdownMenuItem
+                  key={item.href}
+                  render={<Link href={item.href} />}
+                  className={mobileNavClass.dropdownItem}
+                >
+                  <item.icon aria-hidden="true" />
+                  <span>{item.title}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </>
+        ) : null}
         {adminItems.length > 0 ? (
           <>
             <DropdownMenuSeparator />
