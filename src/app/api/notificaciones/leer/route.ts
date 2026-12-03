@@ -14,7 +14,7 @@ import {
  */
 export async function POST(request: Request) {
   try {
-    const user = await requireApiUser("general")
+    const user = await requireApiUser("core")
     if (!user) return unauthorizedResponse()
 
     const body = await readJsonBody(request)

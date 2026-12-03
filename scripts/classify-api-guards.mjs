@@ -32,7 +32,8 @@ const GENERAL = [
   "images",
   "lista-compras",
   "notas",
-  "notificaciones",
+  // «notificaciones» va en núcleo: la campana es parte del shell de TODOS
+  // los tenants y los negocios solo-núcleo la consultan (fix 2026-12-03).
   "tickets",
   "v1",
 ]
