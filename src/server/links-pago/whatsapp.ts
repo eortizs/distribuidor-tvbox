@@ -27,6 +27,17 @@ import {
   sugiereConceptoDePago,
 } from "@/lib/links-pago"
 import {
+  parseMetodoPagoConCodigo,
+  parseMetodoPagoElegido,
+  textoTarjetaNoDisponible,
+  textoVariasNotasMetodo,
+} from "@/lib/pedidos-tarjeta"
+import {
+  emitirLinkDeTarjeta,
+  replayNotaPagadaConTarjeta,
+  tarjetaDisponibleParaCreador,
+} from "@/server/nota-digital/tarjeta"
+import {
   findActivePaymentOrdersByPayerPhone,
   findLatestResolvedPaymentOrderByPayerPhone,
   findPendingPaymentOrderByAnyCode,
@@ -49,6 +60,7 @@ import {
 } from "./review"
 import { notifyPayerContacted } from "./notify"
 import {
+  menuMetodoPago,
   respuestaConConcepto,
   textoEstadoResuelto,
   textoVerificandoDeposito,
@@ -279,6 +291,85 @@ async function maybeHandlePaymentConfirmation(input: {
 }
 
 /**
+ * Ejecuta la opción elegida del menú sobre UNA nota concreta: 1 entrega las
+ * instrucciones SPEI (concepto libre + CLABE, la respuesta de siempre) y 2
+ * emite el enlace de Checkout Pro (`emitirLinkDeTarjeta`). Solo una nota
+ * 'pending' ejecuta: una en verifying se rehúsa con el estado real (jamás
+ * instrucciones que induzcan un doble pago).
+ */
+async function ejecutarOpcionNota(
+  order: PaymentOrder,
+  metodo: "1" | "2",
+  input: { phone: string; text: string }
+): Promise<PaymentOrderTurnResult> {
+  if (order.status !== "pending") {
+    logEvent("orden_pago.whatsapp_metodo_rehusada", {
+      phone: maskPhone(input.phone),
+      order_id: order.id,
+      code: order.code,
+      status: order.status,
+      metodo,
+    })
+    return {
+      text: textoVerificandoDeposito(order),
+      orderId: order.id,
+      inboundText: input.text,
+      mediaMime: null,
+    }
+  }
+  logEvent("orden_pago.whatsapp_metodo", {
+    phone: maskPhone(input.phone),
+    order_id: order.id,
+    code: order.code,
+    metodo,
+  })
+  if (metodo === "1") {
+    return respuestaConConcepto(order, input.text)
+  }
+  const resultado = await emitirLinkDeTarjeta({
+    order,
+    phone: input.phone,
+  }).catch((error: unknown) => {
+    logEvent("orden_pago.card_link_turn_error", {
+      phone: maskPhone(input.phone),
+      order_id: order.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
+  })
+  return {
+    text: resultado?.text ?? textoTarjetaNoDisponible(order),
+    orderId: order.id,
+    inboundText: input.text,
+    mediaMime: null,
+  }
+}
+
+/**
+ * Rompe-ecos del canal: el MISMO texto del MISMO teléfono dos veces en menos
+ * de 10 s se ignora (devuelve null → silencio). Un humano rara vez reenvía
+ * un texto idéntico en menos de 10 s; un bot o un espejo lo hace en
+ * milisegundos. Defensa en profundidad tras la guarda de números agente del
+ * gateway (2026-12-04): si algún día dos automatismos vuelven a dialogar, el
+ * bucle muere con UNA respuesta por lado en vez de agotar el limitador.
+ */
+const ECHO_WINDOW_MS = 10_000
+const echoRecent = new Map<string, number>()
+
+function esEcoReciente(phone: string, text: string): boolean {
+  const now = Date.now()
+  if (echoRecent.size > 2000) {
+    for (const [clave, en] of echoRecent) {
+      if (now - en >= ECHO_WINDOW_MS) echoRecent.delete(clave)
+    }
+  }
+  const clave = `${phone}:${text.trim()}`
+  const previo = echoRecent.get(clave)
+  echoRecent.set(clave, now)
+  return previo !== undefined && now - previo < ECHO_WINDOW_MS
+}
+
+/**
  * Turno de TEXTO del pagador (sin archivo), de la fuente más específica a
  * la más débil:
  *   1. token con forma de código que matchee una orden pendiente (el
@@ -314,6 +405,15 @@ export async function maybeHandlePaymentOrderText(input: {
   })
   if (qr !== null) return qr
 
+  // Eco inmediato (mismo texto, mismo teléfono, <10 s): silencio — véase
+  // `esEcoReciente`. Antes de cualquier consulta a la BD.
+  if (esEcoReciente(input.phone, input.text)) {
+    logEvent("orden_pago.whatsapp_echo_suppressed", {
+      phone: maskPhone(input.phone),
+    })
+    return null
+  }
+
   const tokens = findPaymentOrderCodeTokens(input.text)
 
   const order = await findPendingPaymentOrderByAnyCode(tokens).catch(() => null)
@@ -335,6 +435,31 @@ export async function maybeHandlePaymentOrderText(input: {
       status: order.status,
       push_name: Boolean(input.payerName),
     })
+    // Nota ya ligada a OTRO teléfono: quien presenta el código AHORA es quien
+    // está pagando (el código es la identidad — mismo criterio del religado
+    // por comprobante). Sin esto, un segundo teléfono real que abre el
+    // enlace recibe el menú pero su «2» cae en silencio: la rama del dígito
+    // solo resuelve notas ligadas al teléfono que responde (caso 2026-12-04).
+    if (
+      order.origin === "nota" &&
+      order.status === "pending" &&
+      order.payerPhone !== null &&
+      order.payerPhone !== input.phone
+    ) {
+      const religada = await rebindPaymentOrderPayer(
+        order.id,
+        input.phone,
+        input.payerName ?? null
+      ).catch(() => null)
+      if (religada) {
+        logEvent("orden_pago.whatsapp_nota_rebound", {
+          phone: maskPhone(input.phone),
+          order_id: order.id,
+          code: order.code,
+          anterior: maskPhone(order.payerPhone),
+        })
+      }
+    }
     // Orden en verificación de depósito: replay del estado en lugar de
     // re-enviar instrucciones de pago (el pago ya fue hecho y validado).
     if (order.status === "verifying") {
@@ -343,6 +468,30 @@ export async function maybeHandlePaymentOrderText(input: {
         orderId: order.id,
         inboundText: input.text,
         mediaMime: null,
+      }
+    }
+    // NOTA DIGITAL con tarjeta disponible: el MENÚ numérico manda (el
+    // pagador elige SPEI o tarjeta; sin CLABE todavía). Si el mensaje que
+    // trae el código ya incluye la opción (p. ej. «ABCD 2», la guía del
+    // caso de varias notas), se ejecuta directo sin volver a preguntar.
+    if (order.origin === "nota" && order.status === "pending") {
+      const metodoConCodigo =
+        parseMetodoPagoElegido(input.text) ??
+        parseMetodoPagoConCodigo(input.text)
+      if (metodoConCodigo) {
+        return ejecutarOpcionNota(order, metodoConCodigo, input)
+      }
+      if (
+        await tarjetaDisponibleParaCreador(order.creatorUserId).catch(
+          () => false
+        )
+      ) {
+        logEvent("orden_pago.whatsapp_menu", {
+          phone: maskPhone(input.phone),
+          order_id: order.id,
+          code: order.code,
+        })
+        return menuMetodoPago(order, input.text)
       }
     }
     return respuestaConConcepto(order, input.text)
@@ -377,6 +526,41 @@ export async function maybeHandlePaymentOrderText(input: {
   // un aviso de pago no es una solicitud por monto.
   const confirmacion = await maybeHandlePaymentConfirmation(input)
   if (confirmacion !== null) return confirmacion
+
+  // Menú de método (1 = SPEI, 2 = tarjeta): el dígito aislado solo actúa
+  // cuando el teléfono tiene NOTAS activas ligadas (la nota liga el teléfono
+  // al abrir el enlace y mostrar el menú). Con exactamente una nota se
+  // ejecuta la opción; con varias se pide el folio (fail-closed — jamás se
+  // paga la nota equivocada); sin notas → null: el turno sigue su curso
+  // (nunca secuestrar el «2» de un chat cualquiera).
+  const metodo = parseMetodoPagoElegido(input.text)
+  if (metodo !== null) {
+    const activas = await findActivePaymentOrdersByPayerPhone(input.phone).catch(
+      () => []
+    )
+    const notas = activas.filter(
+      (order) =>
+        order.origin === "nota" &&
+        (order.status === "pending" || order.status === "verifying")
+    )
+    if (notas.length === 1) {
+      return ejecutarOpcionNota(notas[0], metodo, input)
+    }
+    if (notas.length > 1) {
+      logEvent("orden_pago.whatsapp_metodo_ambiguo", {
+        phone: maskPhone(input.phone),
+        notas: notas.length,
+        metodo,
+      })
+      return {
+        text: textoVariasNotasMetodo(),
+        orderId: null,
+        inboundText: input.text,
+        mediaMime: null,
+      }
+    }
+    return null
+  }
 
   const monto = parsePaymentOrderRequestAmount(input.text)
   if (monto === null) return null
@@ -694,8 +878,9 @@ async function revisarManualConAviso(input: {
 /**
  * Un comprobante que no corresponde a ninguna orden queda en silencio —la
  * regla del canal para números sin pago— SALVO que el número haya pagado
- * antes por un QR fijo: su escaneo venció (pasó la vigencia) y se le pide
- * reescanear en vez de ignorar un pago real.
+ * antes por un QR fijo (reescanear) o que su nota digital ya quedó PAGADA
+ * CON TARJETA (replay del estado real: el pagador cree que hacía falta el
+ * comprobante; jamás se le deja en silencio tras haber pagado).
  */
 async function guiaQrVencido(input: {
   phone: string
@@ -712,6 +897,27 @@ async function guiaQrVencido(input: {
     inboundText: input.text,
     mediaMime: input.media.mimeType,
   }
+}
+
+/**
+ * El cierre silencioso del comprobante: replay de la nota pagada con
+ * tarjeta (24 h) si la hay, o la guía del QR vencido / silencio de siempre.
+ */
+async function cierreComprobanteSinOrden(input: {
+  phone: string
+  text: string
+  media: { mimeType: string }
+}): Promise<PaymentOrderTurnResult | null> {
+  const replay = await replayNotaPagadaConTarjeta(input.phone).catch(() => null)
+  if (replay) {
+    return {
+      text: replay,
+      orderId: null,
+      inboundText: input.text,
+      mediaMime: input.media.mimeType,
+    }
+  }
+  return guiaQrVencido(input)
 }
 
 /**
@@ -972,7 +1178,7 @@ export async function maybeHandlePaymentOrderReceipt(input: {
     tokens.length === 0 &&
     delegadoTokens.length === 0
   ) {
-    return guiaQrVencido(input)
+    return cierreComprobanteSinOrden(input)
   }
 
   // Replay barato de una orden ya EN VERIFICACIÓN: si el teléfono tiene
@@ -1210,7 +1416,7 @@ export async function maybeHandlePaymentOrderReceipt(input: {
         mediaMime: input.media.mimeType,
       }
     }
-    if (!candidate) return guiaQrVencido(input)
+    if (!candidate) return cierreComprobanteSinOrden(input)
   }
 
   // Código reciclado: este código ya vivió en otra orden RESUELTA del mismo

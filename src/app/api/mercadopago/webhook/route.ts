@@ -1,6 +1,11 @@
 import { validateMercadoPagoSignature } from "@/server/mercadopago/signature"
 import { runAsPlatform } from "@/server/tenant/context"
 import { processPaymentNotification } from "@/server/mercadopago/service"
+import {
+  esOrderIdValido,
+  verifyCardNotificationKey,
+} from "@/lib/pedidos-tarjeta"
+import { procesarNotificacionTarjeta } from "@/server/nota-digital/tarjeta"
 
 interface WebhookPayload {
   type?: unknown
@@ -21,9 +26,17 @@ interface WebhookPayload {
  * `x-signature` y una notificación sin firma válida se rechaza con 401
  * antes de consumir la API de MP.
  *
- * Siempre responde 200 salvo firma inválida: cualquier otro código haría que
- * Mercado Pago reintente con backoff sobre eventos que ya se procesaron (o
- * que no nos competen).
+ * CARRIL DE TARJETA (nota digital, Checkout Pro): si la petición trae los
+ * parámetros `po` + `k` del `notification_url` de la preferencia, la
+ * autenticación es el HMAC propio (`verifyCardNotificationKey`) y la
+ * validación global de `x-signature` se OMITE para esa petición — el secret
+ * de firma de MP es por cuenta y una cuenta de negocio puede tener otro
+ * (o ninguno). La orden se reclama solo desde 'pending' con el pago releído
+ * de la API (`procesarNotificacionTarjeta`).
+ *
+ * Siempre responde 200 salvo firma/clave inválida: cualquier otro código
+ * haría que Mercado Pago reintente con backoff sobre eventos que ya se
+ * procesaron (o que no nos competen).
  */
 export async function POST(request: Request) {
   // Webhook de MP (lista blanca §4.2): cross-tenant por diseño — la
@@ -76,6 +89,54 @@ async function handleWebhook(request: Request) {
           : ""
 
   if (rawId.length === 0 || !/^\d+$/.test(rawId)) {
+    return Response.json({ ok: true, received: true })
+  }
+
+  // Carril de tarjeta: el notification_url de la preferencia trae `po` (el
+  // ID de la orden) + `k` (HMAC del ID con MERCADOPAGO_WEBHOOK_SECRET).
+  const url = new URL(request.url)
+  const poParam = url.searchParams.get("po")
+  const kParam = url.searchParams.get("k")
+  if (poParam !== null || kParam !== null) {
+    const po = poParam ?? ""
+    const secret = process.env.MERCADOPAGO_WEBHOOK_SECRET?.trim() ?? ""
+    if (
+      !esOrderIdValido(po) ||
+      !verifyCardNotificationKey({ orderId: po, key: kParam, secret })
+    ) {
+      console.warn(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          warn: `mercadopago: webhook tarjeta con clave inválida (orden ${po || "?"})`,
+        })
+      )
+      return Response.json(
+        {
+          ok: false,
+          error: {
+            code: "invalid_notification_key",
+            message: "Clave de la notificación inválida.",
+          },
+        },
+        { status: 401 }
+      )
+    }
+    try {
+      await procesarNotificacionTarjeta({ paymentId: rawId, orderId: po })
+    } catch (error) {
+      // Fallo de proceso: se registra y se responde 200 — MP no reintenta
+      // en balde; un pago que quedó en medio se recupera cuando el pagador
+      // o el creador preguntan por la orden (relectura del webhook en el
+      // reintento de MP si el fallo fue transitorio).
+      console.error(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          error: `mercadopago: webhook tarjeta orden ${po} pago ${rawId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        })
+      )
+    }
     return Response.json({ ok: true, received: true })
   }
 

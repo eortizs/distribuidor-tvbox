@@ -46,6 +46,7 @@ import { LEGACY_TENANT_ID } from "@/server/tenant/identity"
 import { findTenantById, listActiveTenants, runWithTenant } from "@/server/tenant/context"
 import { whatsappAgentNumber } from "./config"
 import {
+  isAgentSender,
   ownAccountMismatch,
   routeBusinessUserTurn,
   shouldStartPairingSocket,
@@ -739,6 +740,17 @@ async function handleIncomingMessage(
   const phone = await phoneFromJid(session, jid)
   if (!phone) {
     log(`incoming_unresolvable_jid ${jid}`)
+    return
+  }
+
+  // Número AGENTE de cualquier tenant (el propio incluido): jamás es un
+  // turno de pagador ni de usuario. Es el ÚNICO cuello por donde entra todo
+  // mensaje, así que la guarda cubre todas las ramas — sin ella dos sesiones
+  // del panel se hablan entre sí y una respuesta que cita el código de una
+  // orden (el menú de la nota) dispara la rama del código en la otra sesión:
+  // bucle infinito bot↔bot (2026-12-04, ver isAgentSender).
+  if (isAgentSender(phone, [...sessions().values()].map((s) => s.agentNumber))) {
+    log(`incoming_agent_ignored phone=${phone}`)
     return
   }
 

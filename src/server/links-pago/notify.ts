@@ -225,3 +225,48 @@ async function notifyDepositConfirmedInTenant(
     )} en la cuenta. Tu pago quedó validado. Gracias.`
   )
 }
+
+/**
+ * Pago con TARJETA confirmado por el webhook de Mercado Pago (carril de la
+ * nota digital): espejo de `notifyDepositConfirmed` — campana al creador
+ * (mencionando que MP le descuenta su comisión) + al pagador el TICKET JPEG
+ * con método «Tarjeta» para `origin='nota'` (texto simple para otros
+ * orígenes, que hoy no emiten tarjeta). El aviso corre bajo el tenant de la
+ * ORDEN (§4.5 2A): el webhook llega bajo `runAsPlatform`.
+ */
+export function notifyCardPaymentConfirmed(order: PaymentOrder): void {
+  void runWithTenant(order.tenantId, async () => {
+    const pagador = order.payerPhone
+      ? ` (WhatsApp ${maskPhone(order.payerPhone)})`
+      : ""
+    const objeto =
+      order.origin === "nota" ? `tu nota digital ${order.code}` : `tu orden ${order.code}`
+    notifyCreator(
+      order,
+      "Cobro confirmado con tarjeta",
+      `El pagador${pagador} pagó ${objeto} (${money(
+        order.amountMxn
+      )}) con tarjeta vía Mercado Pago. La orden quedó pagada por el total: la comisión de Mercado Pago se descuenta de tu saldo.`
+    )
+
+    if (order.origin === "nota") {
+      await entregarTicketCompraAlPagador(order)
+      return
+    }
+
+    notifyPayer(
+      order,
+      "Pago confirmado",
+      `Tu pago con tarjeta de ${money(order.amountMxn)} quedó confirmado. Gracias.`
+    )
+  }).catch((error: unknown) => {
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        error: `links_pago: notify_card_payment_confirmed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      })
+    )
+  })
+}

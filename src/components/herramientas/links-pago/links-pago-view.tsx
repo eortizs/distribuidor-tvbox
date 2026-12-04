@@ -242,6 +242,9 @@ export function LinksPagoView({
                 verifyingSince: null,
                 depositChecks: 0,
                 depositEscalatedAt: null,
+                cardPaymentId: null,
+                cardPaidAt: null,
+                cardRequestedAt: null,
               },
               ...current,
             ]

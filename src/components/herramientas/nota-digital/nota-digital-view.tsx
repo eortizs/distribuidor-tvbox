@@ -241,6 +241,9 @@ function notaOptimista(
     verifyingSince: null,
     depositChecks: 0,
     depositEscalatedAt: null,
+    cardPaymentId: null,
+    cardPaidAt: null,
+    cardRequestedAt: null,
     items: cart.map((item) => ({
       sku: item.articulo.sku,
       nombre: item.articulo.nombre,
@@ -1029,6 +1032,17 @@ export function NotaDigitalView({
                 </span>
               </div>
             )}
+            {selected?.cardPaymentId ? (
+              <p className="text-muted-foreground mt-1.5 text-sm">
+                Método de pago: Tarjeta (MP #{selected.cardPaymentId})
+              </p>
+            ) : selected?.cardRequestedAt &&
+              (selected.status === "pending" || selected.status === "verifying") ? (
+              <p className="text-muted-foreground mt-1.5 text-sm">
+                Link de tarjeta enviado el{" "}
+                {dateFormatter.format(new Date(selected.cardRequestedAt))}
+              </p>
+            ) : null}
           </div>
 
           <SheetFooter>

@@ -101,6 +101,12 @@ function conceptoDelTicket(lineas: NotaDigitalLinea[]): string {
   return `${lineas.length} artículos`
 }
 
+/** Método de pago del ticket: Tarjeta cuando el carril de Checkout Pro
+ *  confirmó la orden (webhook de MP); Transferencia en los demás casos. */
+function metodoPagoDelTicket(order: PaymentOrder): string {
+  return order.cardPaymentId ? "Tarjeta" : "Transferencia"
+}
+
 /** Datos del ticket de ESMERALDA: el pedido desglosado renglón por renglón. */
 export function datosTicketEsmeralda(
   order: PaymentOrder,
@@ -138,7 +144,7 @@ export function datosTicketEsmeralda(
     iva: null,
     total: order.amountMxn,
     moneda: "MXN",
-    metodoPago: "Transferencia",
+    metodoPago: metodoPagoDelTicket(order),
     estado: "Pagado",
   }
 }
@@ -157,7 +163,7 @@ export async function datosTicketFlujo(
     folio: order.code,
     cliente: await clienteDelTicket(order),
     concepto: conceptoDelTicket(lineas),
-    metodoPago: "Transferencia",
+    metodoPago: metodoPagoDelTicket(order),
     estado: "Pagado",
     total: order.amountMxn.toFixed(2),
     moneda: "MXN",

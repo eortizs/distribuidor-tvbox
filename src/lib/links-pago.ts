@@ -48,6 +48,11 @@ export interface PaymentOrderListItem {
   depositChecks: number
   /** Escalamiento a resolución manual ya avisado. */
   depositEscalatedAt: string | null
+  /** Carril de tarjeta (Checkout Pro, solo notas): pago confirmado por MP. */
+  cardPaymentId: string | null
+  cardPaidAt: string | null
+  /** Primera emisión del enlace de tarjeta al pagador. */
+  cardRequestedAt: string | null
 }
 
 /** Límites del monto de una orden (espejo del CHECK de la tabla). */
@@ -254,6 +259,9 @@ export function toPaymentOrderListItem(order: PaymentOrder): PaymentOrderListIte
     verifyingSince: order.verifyingSince,
     depositChecks: order.depositChecks,
     depositEscalatedAt: order.depositEscalatedAt,
+    cardPaymentId: order.cardPaymentId,
+    cardPaidAt: order.cardPaidAt,
+    cardRequestedAt: order.cardRequestedAt,
   }
 }
 

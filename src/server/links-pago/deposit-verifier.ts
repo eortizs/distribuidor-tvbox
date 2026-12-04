@@ -18,6 +18,7 @@ import { notifyDepositConfirmed } from "./notify"
 import {
   listDueVerifyingOrders,
   listDepositSweeperAccounts,
+  listDueCardNudgeOrders,
   listDuePayerNudgeOrders,
   markDepositEscalated,
   markPaymentOrderPayerNudged,
@@ -25,6 +26,7 @@ import {
   type DepositSweeperAccount,
   type PaymentOrder,
 } from "./repository"
+import { recordatorioTarjetaPendiente } from "@/lib/pedidos-tarjeta"
 
 /*
  * Verificador en background de depósitos de órdenes de pago, en DOS
@@ -244,7 +246,9 @@ async function verifyTick(): Promise<void> {
  * orden, dedupe por `payer_nudged_at`). Cierra el ciclo de los pagadores
  * que pagan y se van sin enviar la foto (casos Z93K/PLJ7/6HMR): sin el
  * comprobante validado la orden no entra en verificación de depósito y la
- * confirmación no puede salir. Nunca lanza.
+ * confirmación no puede salir. Las notas con ENLACE DE TARJETA VIGENTE
+ * reciben el recordatorio PROPIO del carril (ver `recordatorioTarjetaTick`)
+ * — una sola vía por orden, jamás los dos textos. Nunca lanza.
  */
 async function nudgeTick(): Promise<void> {
   const due = await listDuePayerNudgeOrders().catch(() => [])
@@ -264,6 +268,34 @@ async function nudgeTick(): Promise<void> {
       body: `¿Ya hiciste tu pago de ${paymentOrderMoney(
         order.amountMxn
       )}?${sugiereConceptoDePago(order) ? ` Recuerda escribir ${paymentOrderConceptoVisible(order)} como *concepto de pago* y` : ""} envíame en este chat la FOTO de tu comprobante para validar tu pago al instante.`,
+    }).catch(() => {})
+  }
+  await recordatorioTarjetaTick()
+}
+
+/**
+ * Recordatorio del carril TARJETA: notas pendientes con enlace vigente cuyo
+ * pagador contactó hace 10+ min sin pagar. El texto ofrece reintentar con
+ * «2» (nuevo enlace) o pasarse a SPEI con «1»; mismo dedupe por
+ * `payer_nudged_at` que el recordatorio SPEI (entre ambas colas, UN solo
+ * recordatorio por orden). Nunca lanza.
+ */
+async function recordatorioTarjetaTick(): Promise<void> {
+  const due = await listDueCardNudgeOrders().catch(() => [])
+  for (const order of due) {
+    const claimed = await markPaymentOrderPayerNudged(order.id).catch(() => false)
+    if (!claimed || !order.payerPhone) continue
+    logEvent("orden_pago.payer_nudge_tarjeta", {
+      order_id: order.id,
+      code: order.code,
+      amount: order.amountMxn,
+    })
+    await enqueueWhatsAppForPhone({
+      userId: order.creatorUserId,
+      phone: order.payerPhone,
+      kind: WHATSAPP_KIND_PAYMENT_ORDER,
+      title: "Pago con tarjeta pendiente",
+      body: recordatorioTarjetaPendiente(order),
     }).catch(() => {})
   }
 }

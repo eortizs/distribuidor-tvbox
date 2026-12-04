@@ -15,6 +15,7 @@ import {
   maskNumber,
 } from "../src/server/whatsapp/session.ts"
 import {
+  isAgentSender,
   routeBusinessUnknownTurn,
   routeBusinessUserTurn,
   shouldDispatchTenant,
@@ -139,6 +140,32 @@ check("Mostrar QR arranca el socket salvo sesión abierta o revocada", () => {
   assert.equal(shouldStartPairingSocket({ status: "revoked", hasNumber: true }), false)
   assert.equal(shouldStartPairingSocket({ status: "disabled", hasNumber: false }), false)
   assert.equal(shouldStartPairingSocket({ status: "connecting", hasNumber: false }), false)
+})
+
+// Números AGENTE como remitente (incidente del bucle bot↔bot, 2026-12-04).
+check("isAgentSender ignora el número agente de CUALQUIER tenant", () => {
+  const agentes = ["525540049353", "525587654326", null]
+  // El agente legado escribiendo a la sesión del negocio (y viceversa).
+  assert.ok(isAgentSender("525540049353", agentes))
+  assert.ok(isAgentSender("525587654326", agentes))
+  // Un pagador real nunca coincide.
+  assert.ok(!isAgentSender("525577977359", agentes))
+  // La misma sesión consigo misma.
+  assert.ok(isAgentSender("525540049353", ["525540049353"]))
+})
+
+check("isAgentSender normaliza la forma mexicana 521+10 y no-dígitos", () => {
+  assert.ok(isAgentSender("+52 55 4004 9353", ["525540049353"]))
+  assert.ok(isAgentSender("525540049353", ["5215540049353"]))
+  assert.ok(isAgentSender("5215540049353", ["525540049353"]))
+})
+
+check("isAgentSender es fail-open para números vacíos o sin agentes", () => {
+  assert.ok(!isAgentSender("", ["525540049353"]))
+  assert.ok(!isAgentSender("525577977359", []))
+  assert.ok(!isAgentSender("525577977359", [null, undefined, ""]))
+  // 13 dígitos que NO empiezan por 521 no se reescriben.
+  assert.ok(!isAgentSender("5255779773593", ["525577977359"]))
 })
 
 if (process.exitCode) {

@@ -1,3 +1,4 @@
+import { menuMetodoPagoTexto } from "@/lib/pedidos-tarjeta"
 import { paymentOrderConceptoVisible } from "@/lib/links-pago"
 
 import type { PaymentOrder } from "./repository"
@@ -9,6 +10,13 @@ import type { PaymentOrder } from "./repository"
  * libre (qr-fijo.ts). Viven en un módulo propio —sin depender del canal—
  * para que ambos se respondan con el MISMO texto determinista sin ciclos de
  * importación.
+ *
+ * La NOTA DIGITAL con tarjeta disponible abre con el MENÚ de método (ver
+ * menuMetodoPago): la opción 1 entrega las instrucciones SPEI de siempre
+ * (instruccionesNotaDigital) y la opción 2 el enlace de Checkout Pro
+ * (respuestaLinkTarjeta). Los textos deterministas viven en el módulo puro
+ * src/lib/pedidos-tarjeta.ts; aquí solo se envuelven en el resultado del
+ * turno.
  */
 
 export interface PaymentOrderTurnResult {
@@ -144,6 +152,24 @@ export function respuestaConConcepto(
   return respuestaDeLink(order, inboundText)
 }
 
+/**
+ * PRIMER mensaje de una nota con tarjeta disponible: el menú numérico
+ * (1 = SPEI, 2 = tarjeta). Sin CLABE todavía — la entrega la opción 1.
+ * La respuesta de la opción 2 (el init_point de Checkout Pro) la construye
+ * el servicio de tarjeta con el módulo puro — aquí no se duplica.
+ */
+export function menuMetodoPago(
+  order: PaymentOrder,
+  inboundText: string
+): PaymentOrderTurnResult {
+  return {
+    text: menuMetodoPagoTexto(order),
+    orderId: order.id,
+    inboundText,
+    mediaMime: null,
+  }
+}
+
 /** Estado de una orden EN VERIFICACIÓN de depósito (replay honesto). */
 export function textoVerificandoDeposito(order: PaymentOrder): string {
   return [
@@ -169,9 +195,13 @@ export function textoEstadoResuelto(order: PaymentOrder): string {
       return textoVerificandoDeposito(order)
     case "paid":
       if (nota) {
-        return `Tu nota digital *${order.code}* (${money(
-          order.amountMxn
-        )}) ya está pagada y tu comprobante de pago fue enviado por este chat.`
+        return order.cardPaymentId
+          ? `Tu nota digital *${order.code}* (${money(
+              order.amountMxn
+            )}) ya está pagada con tarjeta: el pago fue confirmado y tu ticket fue enviado por este chat.`
+          : `Tu nota digital *${order.code}* (${money(
+              order.amountMxn
+            )}) ya está pagada y tu comprobante de pago fue enviado por este chat.`
       }
       if (order.origin === "qr") {
         return `${pago} ya está confirmado. No es necesario volver a enviar el comprobante.`

@@ -93,3 +93,36 @@ export function ownAccountMismatch(input: {
   if (input.declared === null || input.linked === null) return false
   return input.declared !== input.linked
 }
+
+/** Dígitos del número en su forma canónica mexicana (52 + 10). */
+function canonicoAgente(valor: string): string {
+  const digitos = valor.replace(/\D/g, "")
+  return digitos.length === 13 && digitos.startsWith("521")
+    ? `52${digitos.slice(3)}`
+    : digitos
+}
+
+/**
+ * ¿El remitente es un número AGENTE del panel —el de CUALQUIER tenant, el
+ * propio incluido? Jamás es un turno de pagador ni de usuario: los agentes
+ * solo hablan por plantillas automáticas. Sin esta guarda dos sesiones del
+ * panel dialogan entre sí: una respuesta que cita el código de una orden (el
+ * menú de la nota digital lo hace) dispara la rama del código en la OTRA
+ * sesión —la búsqueda por código es cross-tenant (`systemPool`)— y ésta
+ * responde citando el mismo código: bucle infinito bot↔bot (incidente
+ * 2026-12-04: 41 menús en 3,5 s entre el agente legado y el de un negocio;
+ * solo lo contuvo el limitador de 20/min por teléfono, que es un tope de
+ * ritmo, no un rompe-bucles). Compara en forma canónica: un mismo número
+ * llega como «52+10» o «521+10» según la envolvente.
+ */
+export function isAgentSender(
+  phone: string,
+  agentNumbers: Iterable<string | null | undefined>
+): boolean {
+  const remitente = canonicoAgente(phone)
+  if (remitente.length === 0) return false
+  for (const numero of agentNumbers) {
+    if (numero && canonicoAgente(numero) === remitente) return true
+  }
+  return false
+}

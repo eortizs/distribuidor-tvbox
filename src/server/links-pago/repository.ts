@@ -129,6 +129,21 @@ export interface PaymentOrder {
   depositChecks: number
   /** Escalamiento a resolución manual ya avisado (una sola vez). */
   depositEscalatedAt: string | null
+  /**
+   * Carril de TARJETA (solo notas, Mercado Pago Checkout Pro): la
+   * preferencia creada con el token del vendedor y su init_point entregado
+   * al pagador (expira; ver `cardExpiresAt`).
+   */
+  cardPreferenceId: string | null
+  cardInitPoint: string | null
+  cardExpiresAt: string | null
+  /** Primera emisión del enlace de tarjeta (el reenvío no la mueve). */
+  cardRequestedAt: string | null
+  /** ID del pago de MP con tarjeta que confirmó la orden (exclusivo). */
+  cardPaymentId: string | null
+  cardPaidAt: string | null
+  /** Método de pago reportado por MP para el pago con tarjeta. */
+  cardPaymentMethod: string | null
 }
 
 /** Límites del monto libre (CHECK de la tabla como respaldo duro). */
@@ -175,6 +190,35 @@ export function checkRateLimitPaymentOrderCreation(userId: string): boolean {
   }
   bucket.count += 1
   return bucket.count <= CREATE_RATE_LIMIT_MAX
+}
+
+/**
+ * Tope de emisiones de LINKS DE TARJETA por teléfono del pagador: 3 por
+ * minuto (bucket en memoria, mismo patrón del de creación). La creación de
+ * la preferencia llama a la API de MP; sin tope, un pagador (o un chat
+ * automático) martillando «2» agotaría la cuota de la cuenta vendedora.
+ */
+const CARD_LINK_RATE_LIMIT_MAX = 3
+const CARD_LINK_RATE_LIMIT_WINDOW_MS = 60_000
+const cardLinkBuckets = new Map<string, { count: number; resetAt: number }>()
+
+export function checkRateLimitCardLink(phone: string): boolean {
+  const now = Date.now()
+  if (cardLinkBuckets.size > 1000) {
+    for (const [key, bucket] of cardLinkBuckets) {
+      if (bucket.resetAt <= now) cardLinkBuckets.delete(key)
+    }
+  }
+  const bucket = cardLinkBuckets.get(phone)
+  if (!bucket || bucket.resetAt <= now) {
+    cardLinkBuckets.set(phone, {
+      count: 1,
+      resetAt: now + CARD_LINK_RATE_LIMIT_WINDOW_MS,
+    })
+    return true
+  }
+  bucket.count += 1
+  return bucket.count <= CARD_LINK_RATE_LIMIT_MAX
 }
 
 export function generateCode(): string {
@@ -414,7 +458,37 @@ export function mapRow(row: Record<string, unknown>): PaymentOrder {
     depositNextCheckAt: isoOrNull(row.deposit_next_check_at),
     depositChecks: Number(row.deposit_checks ?? 0),
     depositEscalatedAt: isoOrNull(row.deposit_escalated_at),
+    cardPreferenceId:
+      row.card_preference_id === null || row.card_preference_id === undefined
+        ? null
+        : String(row.card_preference_id),
+    cardInitPoint:
+      row.card_init_point === null || row.card_init_point === undefined
+        ? null
+        : String(row.card_init_point),
+    cardExpiresAt: isoOrNull(row.card_expires_at),
+    cardRequestedAt: isoOrNull(row.card_requested_at),
+    cardPaymentId:
+      row.card_payment_id === null || row.card_payment_id === undefined
+        ? null
+        : String(row.card_payment_id),
+    cardPaidAt: isoOrNull(row.card_paid_at),
+    cardPaymentMethod:
+      row.card_payment_method === null || row.card_payment_method === undefined
+        ? null
+        : String(row.card_payment_method),
   }
+}
+
+/**
+ * Método con el que se pagó una orden: "tarjeta" cuando el carril de
+ * Checkout Pro la confirmó (`card_payment_id`), "transferencia" en los
+ * demás casos (depósito SPEI o resolución manual del creador).
+ */
+export function paidMethod(
+  order: Pick<PaymentOrder, "cardPaymentId">
+): "tarjeta" | "transferencia" {
+  return order.cardPaymentId ? "tarjeta" : "transferencia"
 }
 
 const SELECT_COLUMN_LIST = `o.id, o.code, o.tenant_id, o.creator_user_id,
@@ -426,6 +500,9 @@ const SELECT_COLUMN_LIST = `o.id, o.code, o.tenant_id, o.creator_user_id,
        o.scan_status, o.scan_result, o.resolved_at, o.rejection_reason,
        o.created_at, o.mp_payment_id, o.mp_deposit_at, o.verifying_since,
        o.deposit_next_check_at, o.deposit_checks, o.deposit_escalated_at,
+       o.card_preference_id, o.card_init_point, o.card_expires_at,
+       o.card_requested_at, o.card_payment_id, o.card_paid_at,
+       o.card_payment_method,
        o.client_id, cl.name AS client_name`
 
 const SELECT_FROM = `FROM payment_orders o
@@ -926,6 +1003,103 @@ export async function cancelPaymentOrder(input: {
   })
 }
 
+/* -------------------------------------------------------------------------- */
+/*     Carril de TARJETA (Mercado Pago Checkout Pro, solo notas 'pending')    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Guarda el enlace de tarjeta emitido (preferencia + init_point + vigencia)
+ * SOLO si la orden sigue 'pending': una orden en verifying (comprobante SPEI
+ * validado) o resuelta jamás recibe un link de tarjeta. `card_requested_at`
+ * se fija UNA sola vez (COALESCE): el reenvío idempotente del mismo enlace
+ * no la mueve.
+ */
+export async function savePaymentOrderCardLink(input: {
+  orderId: string
+  preferenceId: string | null
+  initPoint: string
+  expiresAt: Date
+}): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE payment_orders
+        SET card_preference_id = $2, card_init_point = $3,
+            card_expires_at = $4::timestamptz,
+            card_requested_at = COALESCE(card_requested_at, now()),
+            updated_at = now()
+      WHERE id = $1::uuid AND status = 'pending'
+      RETURNING id`,
+    [input.orderId, input.preferenceId, input.initPoint, input.expiresAt]
+  )
+  const saved = (result.rowCount ?? 0) > 0
+  if (saved) notifyPaymentOrderChange(input.orderId)
+  return saved
+}
+
+/**
+ * Claim atómico del pago con tarjeta (`pending → paid`): solo UN actor
+ * gana aunque MP reintente la notificación o el pagador pague por dos
+ * rieles a la vez (tarjeta + comprobante SPEI en carrera). 0 filas = otro
+ * actor la resolvió primero — idempotencia, jamás doble 'paid'. NUNCA
+ * reclama desde 'verifying'/'paid'/'rejected'/'cancelled': un pago aprobado
+ * sobre una orden no-pending lo reporta el webhook para reembolso manual.
+ */
+export async function confirmPaymentOrderCardPayment(input: {
+  orderId: string
+  paymentId: string
+  paidAt: Date | null
+  method: string | null
+}): Promise<PaymentOrder | null> {
+  const result = await pool.query(
+    `UPDATE payment_orders
+        SET status = 'paid', card_payment_id = $2,
+            card_paid_at = COALESCE($3::timestamptz, now()),
+            card_payment_method = $4, resolved_at = now(),
+            deposit_next_check_at = NULL, updated_at = now()
+      WHERE id = $1::uuid AND status = 'pending'
+      RETURNING id`,
+    [input.orderId, input.paymentId, input.paidAt, input.method]
+  )
+  if ((result.rowCount ?? 0) === 0) return null
+  const paid = await getPaymentOrder(input.orderId)
+  if (paid) notifyPaymentOrderChange(paid.id)
+  return paid
+}
+
+/**
+ * Orden por el `po` del notification_url de tarjeta. Lista blanca (§4.2):
+ * el webhook corre cross-tenant bajo `runAsPlatform` y la orden vive en su
+ * tenant — la lectura va por `systemPool`; el claim posterior corre bajo
+ * `runWithTenant(order.tenantId)`.
+ */
+export async function findPaymentOrderByCardReference(
+  orderId: string
+): Promise<PaymentOrder | null> {
+  const result = await systemPool.query<Record<string, unknown>>(
+    `${SELECT_COLUMNS} WHERE o.id = $1::uuid LIMIT 1`,
+    [orderId]
+  )
+  return result.rows[0] ? mapRow(result.rows[0]) : null
+}
+
+/**
+ * Última orden PAGADA CON TARJETA ligada al teléfono del pagador (la más
+ * recientemente resuelta). Alimenta el replay honesto del canal: un
+ * comprobante que llega después de un pago con tarjeta responde el estado
+ * real en vez de caer en silencio.
+ */
+export async function findLatestCardPaidPaymentOrderByPayerPhone(
+  phone: string
+): Promise<PaymentOrder | null> {
+  const result = await pool.query<Record<string, unknown>>(
+    `${SELECT_COLUMNS}
+      WHERE o.payer_phone = $1 AND o.status = 'paid'
+        AND o.card_payment_id IS NOT NULL
+      ORDER BY o.resolved_at DESC NULLS LAST LIMIT 1`,
+    [phone]
+  )
+  return result.rows[0] ? mapRow(result.rows[0]) : null
+}
+
 /**
  * Reserva CRUZADA de depósitos: los IDs de pago de MP ya reclamados por
  * CUALQUIER orden (links de pago `payment_orders` o renovaciones
@@ -1240,7 +1414,9 @@ export const PAYER_NUDGE_DELAY_MS = 10 * 60_000
  * Cola del RECORDATORIO al pagador: links pendientes cuyo pagador contactó
  * (teléfono ligado), hace 10+ min, SIN comprobante recibido (nunca escaneó)
  * y sin recordatorio previo. UN solo aviso por orden (dedupe por
- * `payer_nudged_at`): nunca spam.
+ * `payer_nudged_at`): nunca spam. Las notas con ENLACE DE TARJETA VIGENTE
+ * quedan fuera (su recordatorio es el propio del carril tarjeta — una sola
+ * vía, jamás los dos textos para la misma orden).
  */
 export async function listDuePayerNudgeOrders(limit = 10): Promise<PaymentOrder[]> {
   const capped = Math.min(Math.max(Math.trunc(limit), 1), 20)
@@ -1249,6 +1425,30 @@ export async function listDuePayerNudgeOrders(limit = 10): Promise<PaymentOrder[
       WHERE o.status = 'pending' AND o.payer_phone IS NOT NULL
         AND o.payer_nudged_at IS NULL AND o.scan_status IS NULL
         AND o.payer_bound_at <= now() - ($2::int * interval '1 second')
+        AND (o.card_init_point IS NULL OR o.card_expires_at IS NULL
+             OR o.card_expires_at <= now())
+      ORDER BY o.payer_bound_at ASC LIMIT $1`,
+    [capped, Math.round(PAYER_NUDGE_DELAY_MS / 1000)]
+  )
+  return result.rows.map(mapRow)
+}
+
+/**
+ * Cola del RECORDATORIO del carril TARJETA: notas pendientes con enlace
+ * vigente cuyo pagador contactó hace 10+ min sin pagar (ni comprobante ni
+ * pago notificado). Mismo dedupe por `payer_nudged_at` que el recordatorio
+ * SPEI — entre ambas colas, cada orden recibe UN solo recordatorio.
+ */
+export async function listDueCardNudgeOrders(limit = 10): Promise<PaymentOrder[]> {
+  const capped = Math.min(Math.max(Math.trunc(limit), 1), 20)
+  const result = await pool.query<Record<string, unknown>>(
+    `${SELECT_COLUMNS}
+      WHERE o.status = 'pending' AND o.origin = 'nota'
+        AND o.payer_phone IS NOT NULL
+        AND o.payer_nudged_at IS NULL AND o.scan_status IS NULL
+        AND o.payer_bound_at <= now() - ($2::int * interval '1 second')
+        AND o.card_init_point IS NOT NULL
+        AND o.card_expires_at IS NOT NULL AND o.card_expires_at > now()
       ORDER BY o.payer_bound_at ASC LIMIT $1`,
     [capped, Math.round(PAYER_NUDGE_DELAY_MS / 1000)]
   )
