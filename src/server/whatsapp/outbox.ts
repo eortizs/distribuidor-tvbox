@@ -14,6 +14,7 @@ import {
   WHATSAPP_KIND_PAYMENT_ORDER,
   WHATSAPP_KIND_RENEWAL_TICKET,
   WHATSAPP_KIND_POSTIT,
+  WHATSAPP_KIND_LOYALTY_INVITE,
   logWhatsAppMessageDetached,
 } from "./service"
 import { sendWhatsAppImage, sendWhatsAppText, sessionForTenant } from "./gateway"
@@ -73,13 +74,15 @@ let ticking = false
 let lastPruneAt = 0
 
 /** Kinds DIRECTOS a destinatarios sin cuenta: sin link al panel. El ticket
- *  de renovación también lo omite (su caption es solo el nombre del documento)
- *  y el Post-it (broadcast del propietario): el caption es «Post-it · título». */
+ *  de renovación también lo omite (su caption es solo el nombre del documento),
+ *  el Post-it (broadcast del propietario): el caption es «Post-it · título»,
+ *  y la invitación al Plan de Lealtad (el pagador no tiene panel). */
 const NO_PANEL_LINK_KINDS = new Set([
   WHATSAPP_KIND_CLIENT_RENEWAL,
   WHATSAPP_KIND_PAYMENT_ORDER,
   WHATSAPP_KIND_RENEWAL_TICKET,
   WHATSAPP_KIND_POSTIT,
+  WHATSAPP_KIND_LOYALTY_INVITE,
 ])
 
 /**

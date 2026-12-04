@@ -60,6 +60,7 @@ const TABLES = [
   "inventory_lots",
   "inventory_movements",
   "affiliates",
+  "loyalty_members",
   "tenants",
 ]
 

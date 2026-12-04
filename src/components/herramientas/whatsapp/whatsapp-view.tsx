@@ -44,6 +44,7 @@ import type {
   WhatsAppLogRow,
   WhatsAppOutboxRow,
 } from "@/server/whatsapp/service"
+import type { LoyaltyMember } from "@/server/lealtad/repository"
 import type { WhatsAppStatusInfo } from "@/server/whatsapp/gateway"
 
 /*
@@ -98,6 +99,16 @@ const OUTBOX_STATUS_META: Record<
   failed: { label: "Fallido", variant: "destructive-light" },
 }
 
+const LEALTAD_STATUS_META: Record<
+  LoyaltyMember["status"],
+  { label: string; variant: "info-light" | "success-light" | "destructive-light" | "secondary" }
+> = {
+  invited: { label: "Invitado", variant: "info-light" },
+  active: { label: "Activo", variant: "success-light" },
+  declined: { label: "Rechazó", variant: "destructive-light" },
+  unsubscribed: { label: "De baja", variant: "secondary" },
+}
+
 export function WhatsAppView({
   initialStatus,
   agentNumber,
@@ -107,6 +118,7 @@ export function WhatsAppView({
   initialLog,
   registered,
   initialContacts,
+  initialMembers,
 }: {
   initialStatus: WhatsAppStatusInfo
   /** Número del canal (solo admin); null si el módulo está sin config. */
@@ -118,12 +130,15 @@ export function WhatsAppView({
   initialLog: WhatsAppLogRow[]
   registered: RegisteredNumber[]
   initialContacts: WhatsAppContactRow[]
+  /** Miembros del Plan de Lealtad (solo lectura). */
+  initialMembers: LoyaltyMember[]
 }) {
   const isBusiness = variant === "business"
   const [status, setStatus] = useState(initialStatus)
   const [outbox, setOutbox] = useState(initialOutbox)
   const [log, setLog] = useState(initialLog)
   const [contacts, setContacts] = useState(initialContacts)
+  const [members, setMembers] = useState(initialMembers)
   const [qr, setQr] = useState<string | null>(null)
   const [pairingCode, setPairingCode] = useState<string | null>(null)
   const [pairingBusy, setPairingBusy] = useState<"qr" | "code" | "link" | null>(null)
@@ -140,11 +155,12 @@ export function WhatsAppView({
   const fetchData = useCallback(async () => {
     setRefreshing(true)
     try {
-      const [statusRes, outboxRes, logRes, contactsRes] = await Promise.all([
+      const [statusRes, outboxRes, logRes, contactsRes, membersRes] = await Promise.all([
         fetch("/api/whatsapp/status", { cache: "no-store" }),
         fetch("/api/whatsapp/outbox", { cache: "no-store" }),
         fetch("/api/whatsapp/log?limit=50", { cache: "no-store" }),
         fetch("/api/whatsapp/contacts", { cache: "no-store" }),
+        fetch("/api/lealtad/miembros", { cache: "no-store" }),
       ])
       if (statusRes.ok) {
         const payload = (await statusRes.json()) as { data?: WhatsAppStatusInfo }
@@ -172,6 +188,12 @@ export function WhatsAppView({
           data?: { items?: WhatsAppContactRow[] }
         }
         if (payload.data?.items) setContacts(payload.data.items)
+      }
+      if (membersRes.ok) {
+        const payload = (await membersRes.json()) as {
+          data?: { items?: LoyaltyMember[] }
+        }
+        if (payload.data?.items) setMembers(payload.data.items)
       }
     } catch {
       // Sondeo mejor esfuerzo: la vista reintenta en el siguiente ciclo.
@@ -617,6 +639,98 @@ export function WhatsAppView({
     []
   )
 
+  const memberColumns = useMemo<
+    ColumnDef<DataGridFeatures, LoyaltyMember>[]
+  >(
+    () => [
+      {
+        accessorKey: "name",
+        id: "name",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Nombre" />
+        ),
+        cell: ({ row }) =>
+          row.original.name ? (
+            <span className="text-foreground text-xs font-medium">
+              {row.original.name}
+            </span>
+          ) : (
+            <span className="text-muted-foreground text-xs">Sin nombre</span>
+          ),
+        size: 220,
+      },
+      {
+        accessorKey: "phone",
+        id: "phone",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="WhatsApp" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            +{row.original.phone}
+          </span>
+        ),
+        size: 150,
+      },
+      {
+        accessorKey: "status",
+        id: "status",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Estado" />
+        ),
+        cell: ({ row }) => {
+          const meta = LEALTAD_STATUS_META[row.original.status]
+          return (
+            <Badge variant={meta.variant} size="sm">
+              {meta.label}
+            </Badge>
+          )
+        },
+        size: 110,
+      },
+      {
+        accessorKey: "invitedAt",
+        id: "invitedAt",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Invitado" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {fmt(row.original.invitedAt)}
+          </span>
+        ),
+        size: 130,
+      },
+      {
+        accessorKey: "answeredAt",
+        id: "answeredAt",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Respondió" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {fmt(row.original.answeredAt)}
+          </span>
+        ),
+        size: 130,
+      },
+      {
+        accessorKey: "answerText",
+        id: "answerText",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Nota" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground line-clamp-1 max-w-[180px] text-xs">
+            {row.original.answerText ?? "—"}
+          </span>
+        ),
+        size: 180,
+      },
+    ],
+    []
+  )
+
   const outboxTable = useTable({
     features: dataGridFeatures,
     columns: outboxColumns,
@@ -636,6 +750,13 @@ export function WhatsAppView({
     columns: contactColumns,
     data: contacts,
     getRowId: (row: WhatsAppContactRow) => row.id,
+  })
+
+  const membersTable = useTable({
+    features: dataGridFeatures,
+    columns: memberColumns,
+    data: members,
+    getRowId: (row: LoyaltyMember) => row.id,
   })
 
   return (
@@ -932,6 +1053,29 @@ export function WhatsAppView({
           recordCount={contacts.length}
           tableLayout={{ dense: true }}
           emptyMessage="Sin contactos todavía."
+        >
+          <DataGridContainer>
+            <DataGridScrollArea>
+              <DataGridTable />
+            </DataGridScrollArea>
+          </DataGridContainer>
+        </DataGrid>
+      </FramePanel>
+
+      <FramePanel className="p-0">
+        <div className="flex flex-col gap-1 px-(--frame-panel-px) pt-(--frame-panel-py)">
+          <h2 className="text-lg font-semibold">Plan de Lealtad</h2>
+          <p className="text-muted-foreground text-sm pb-3">
+            Miembros invitados desde su compra (Pedidos): el pagador decide
+            con la opción 1 o 2 por WhatsApp y puede darse de baja con BAJA.
+            Lista de solo lectura.
+          </p>
+        </div>
+        <DataGrid
+          table={membersTable}
+          recordCount={members.length}
+          tableLayout={{ dense: true }}
+          emptyMessage="Sin miembros todavía: se invita al pagar una nota digital."
         >
           <DataGridContainer>
             <DataGridScrollArea>

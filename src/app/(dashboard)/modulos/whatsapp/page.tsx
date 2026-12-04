@@ -9,6 +9,7 @@ import {
   listWhatsAppLog,
   listWhatsAppOutbox,
 } from "@/server/whatsapp/service"
+import { listMembers } from "@/server/lealtad/repository"
 import { getWhatsAppStatus } from "@/server/whatsapp/gateway"
 import { LEGACY_TENANT_ID } from "@/server/tenant/identity"
 import { findTenantById } from "@/server/tenant/context"
@@ -30,11 +31,12 @@ export default async function WhatsAppPage() {
   const agentNumber = isLegacy
     ? whatsappAgentNumber()
     : ((await findTenantById(tenantId ?? ""))?.whatsappNumber ?? null)
-  const [outbox, log, users, contacts] = await Promise.all([
+  const [outbox, log, users, contacts, members] = await Promise.all([
     listWhatsAppOutbox(),
     listWhatsAppLog(50),
     listUsers(),
     listWhatsAppContacts(),
+    listMembers(),
   ])
 
   const registered = users
@@ -58,6 +60,7 @@ export default async function WhatsAppPage() {
         initialLog={log}
         registered={registered}
         initialContacts={contacts}
+        initialMembers={members}
       />
     </div>
   )

@@ -117,6 +117,13 @@ export const WHATSAPP_KIND_RENEWAL_TICKET = "renewal_ticket"
  */
 export const WHATSAPP_KIND_POSTIT = "postit"
 
+/**
+ * Kind de la INVITACIÓN al Plan de Lealtad (captación tras el ticket de una
+ * nota digital pagada): destinatario sin cuenta en el panel, igual que los
+ * clientes y pagadores; el dispatcher omite el link al panel para este kind.
+ */
+export const WHATSAPP_KIND_LOYALTY_INVITE = "loyalty_invite"
+
 /** Inserta la fila de salida compartida por todos los escritores de la cola. */
 async function insertOutboxRow(input: {
   userId: string

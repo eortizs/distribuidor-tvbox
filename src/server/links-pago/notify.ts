@@ -5,6 +5,7 @@ import { paymentOrderConceptoVisible } from "@/lib/links-pago"
 import { formatearNotaDigital } from "@/lib/nota-digital"
 import { itemsDeNota } from "@/server/nota-digital/repository"
 import { generarTicketDeNota } from "@/server/tickets/nota"
+import { maybeInviteLoyalty } from "@/server/lealtad/service"
 
 import type { PaymentOrder } from "./repository"
 
@@ -87,7 +88,10 @@ export async function entregarTicketCompraAlPagador(
   const lineas = await itemsDeNota(order.id).catch(() => [])
   try {
     const imagen = await generarTicketDeNota(order, lineas)
-    enqueueWhatsAppForPhone({
+    // Awaited: el INSERT de la invitación (abajo) debe quedar DESPUÉS del
+    // ticket en `wa_outbox` — el dispatcher envía por `created_at` y la
+    // invitación jamás puede adelantar al comprobante de compra.
+    await enqueueWhatsAppForPhone({
       userId: order.creatorUserId,
       phone: order.payerPhone,
       kind: WHATSAPP_KIND_PAYMENT_ORDER,
@@ -102,6 +106,7 @@ export async function entregarTicketCompraAlPagador(
         mime: imagen.mime,
       },
     })
+    await inviteLoyaltyQuiet(order)
     return
   } catch (error) {
     console.error(
@@ -114,6 +119,27 @@ export async function entregarTicketCompraAlPagador(
     )
   }
   notifyPayer(order, "Tu Nota Digital", await notaDigitalTexto(order))
+  await inviteLoyaltyQuiet(order)
+}
+
+/**
+ * Invitación al Plan de Lealtad, SIEMPRE después del ticket (orden
+ * ticket → invitación en la cola). `maybeInviteLoyalty` ya no lanza; el
+ * try/catch extra es la red de seguridad de la rama de fallback a texto.
+ */
+async function inviteLoyaltyQuiet(order: PaymentOrder): Promise<void> {
+  try {
+    await maybeInviteLoyalty(order)
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        error: `lealtad: post_ticket ${order.code}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      })
+    )
+  }
 }
 
 /** Aviso al creador por campana (con espejo WhatsApp); nunca lanza. */

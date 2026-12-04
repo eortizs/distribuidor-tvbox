@@ -52,6 +52,7 @@ import {
   shouldStartPairingSocket,
 } from "./tenant-routing"
 import { createPairingLink, sealPairingLinks, type PairingLink } from "./pairing-link"
+import { parseRespuestaLealtad } from "@/lib/lealtad"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -752,6 +753,59 @@ async function handleIncomingMessage(
   if (isAgentSender(phone, [...sessions().values()].map((s) => s.agentNumber))) {
     log(`incoming_agent_ignored phone=${phone}`)
     return
+  }
+
+  /*
+   * Plan de LEALTAD (respuesta a la invitación o BAJA): cuello ÚNICO tras la
+   * guarda de agentes y ANTES de resolver usuario — en el legado un pagador
+   * que además es cliente FlujoTV jamás llega a la rama de pagos (la rama de
+   * clientes se queda el turno) y un usuario registrado pasa por el agente;
+   * solo aquí cubren los cuatro caminos (legacy/negocio × usuario/pagador).
+   * Solo TEXTO con forma de respuesta aislada: con medios o texto libre el
+   * turno sigue su curso normal (el interceptor jamás secuestra adjuntos ni
+   * consultas). El servicio deferred (dígito con nota activa → rama de
+   * pagos; sin fila de miembro → turno normal) decide si responde, consume
+   * en silencio o deja pasar.
+   */
+  const loyaltyText = extractText(m.message).trim()
+  const loyaltyRespuesta = parseRespuestaLealtad(loyaltyText)
+  if (!extractMediaInfo(m.message) && loyaltyRespuesta && allowInbound(session, phone)) {
+    const [{ logWhatsAppMessageDetached }, { maybeHandleLoyaltyReply }] =
+      await Promise.all([
+        import("./service"),
+        import("@/server/lealtad/service"),
+      ])
+    const loyalty = await maybeHandleLoyaltyReply({
+      phone,
+      text: loyaltyText,
+      respuesta: loyaltyRespuesta,
+      pushName: m.pushName,
+    }).catch((error: unknown) => {
+      log("loyalty_reply", error)
+      return { handled: false, texts: [] as string[] }
+    })
+    if (loyalty.handled) {
+      logWhatsAppMessageDetached({
+        direction: "in",
+        userId: null,
+        phone,
+        text: loyaltyText,
+        meta: { jid, rama: "lealtad", tenant: session.tenantId },
+      })
+      for (const respuesta of loyalty.texts) {
+        await sendTextToJid(session, jid, respuesta).catch(
+          (error: unknown) => log("loyalty_reply_send", error)
+        )
+        logWhatsAppMessageDetached({
+          direction: "out",
+          userId: null,
+          phone,
+          text: respuesta,
+          meta: { jid, source: "loyalty", tenant: session.tenantId },
+        })
+      }
+      return
+    }
   }
 
   const {
