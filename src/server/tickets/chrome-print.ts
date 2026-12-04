@@ -256,7 +256,12 @@ async function capturarImagenSinRanura(opciones: ChromeCapturaOpciones): Promise
               if (opciones.medirDocumento) {
                 const medido = await enviar("Runtime.evaluate", {
                   expression:
-                    "JSON.stringify({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight })",
+                    // Métrico de CONTENIDO sobre body: el scrollHeight del
+                    // documentElement devuelve el ALTO DEL VIEWPORT cuando el
+                    // contenido es más bajo que él (post-it corto: 530 de
+                    // contenido medía 800) y la captura arrastraría lienzo
+                    // vacío bajo el papel.
+                    "JSON.stringify({ w: document.body.scrollWidth, h: document.body.scrollHeight })",
                   returnByValue: true,
                 }).catch(() => null)
                 let w = Number.NaN

@@ -7,11 +7,13 @@ import { listActiveTenants } from "@/server/tenant/context"
 import { readFile } from "node:fs/promises"
 
 import { podarTicketsViejos } from "@/server/tickets/ticket-imagen"
+import { podarPostitsViejos } from "@/server/postit/render"
 
 import {
   WHATSAPP_KIND_CLIENT_RENEWAL,
   WHATSAPP_KIND_PAYMENT_ORDER,
   WHATSAPP_KIND_RENEWAL_TICKET,
+  WHATSAPP_KIND_POSTIT,
   logWhatsAppMessageDetached,
 } from "./service"
 import { sendWhatsAppImage, sendWhatsAppText, sessionForTenant } from "./gateway"
@@ -71,11 +73,13 @@ let ticking = false
 let lastPruneAt = 0
 
 /** Kinds DIRECTOS a destinatarios sin cuenta: sin link al panel. El ticket
- * de renovación también lo omite (su caption es solo el nombre del documento). */
+ *  de renovación también lo omite (su caption es solo el nombre del documento)
+ *  y el Post-it (broadcast del propietario): el caption es «Post-it · título». */
 const NO_PANEL_LINK_KINDS = new Set([
   WHATSAPP_KIND_CLIENT_RENEWAL,
   WHATSAPP_KIND_PAYMENT_ORDER,
   WHATSAPP_KIND_RENEWAL_TICKET,
+  WHATSAPP_KIND_POSTIT,
 ])
 
 /**
@@ -270,6 +274,17 @@ async function tick(): Promise<void> {
           JSON.stringify({
             ts: new Date().toISOString(),
             error: `whatsapp: podar tickets: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          })
+        )
+      })
+      // Imágenes de Post-it viejas (mismo trato: fs puro).
+      await podarPostitsViejos().catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            error: `whatsapp: podar postits: ${
               error instanceof Error ? error.message : String(error)
             }`,
           })

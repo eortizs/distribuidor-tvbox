@@ -8,6 +8,7 @@ import {
   ImageIcon,
   LandmarkIcon,
   ListTodoIcon,
+  MegaphoneIcon,
   MessageCircleIcon,
   MonitorDownIcon,
   NotebookPenIcon,
@@ -226,6 +227,15 @@ export const MODULOS: Modulo[] = [
     href: "/modulos/whatsapp",
     modulo: "core",
     icon: MessageCircleIcon,
+    adminOnly: true,
+  },
+  {
+    title: "Post-it",
+    description:
+      "Broadcast por WhatsApp: escribe un mensaje sobre el post-it amarillo, elige cuentas con WhatsApp registrado y llega como imagen.",
+    href: "/modulos/post-it",
+    modulo: "core",
+    icon: MegaphoneIcon,
     adminOnly: true,
   },
 ]

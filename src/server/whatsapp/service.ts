@@ -110,6 +110,13 @@ export const WHATSAPP_KIND_PAYMENT_ORDER = "payment_order"
  */
 export const WHATSAPP_KIND_RENEWAL_TICKET = "renewal_ticket"
 
+/**
+ * Kind del POST-IT (broadcast del módulo /modulos/post-it): imagen JPEG del
+ * template assets/post-it.html a las cuentas del tenant con WhatsApp
+ * registrado. Sin link al panel: el caption es solo «Post-it · título».
+ */
+export const WHATSAPP_KIND_POSTIT = "postit"
+
 /** Inserta la fila de salida compartida por todos los escritores de la cola. */
 async function insertOutboxRow(input: {
   userId: string

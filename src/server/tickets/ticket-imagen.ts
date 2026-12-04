@@ -53,8 +53,9 @@ export interface TicketImagenGenerado {
 
 /** Núcleo compartido: HTML → captura PNG con Chrome → JPEG de entrega en
  * `storage/tickets/<base>.jpg`. Lanza si no hay Chrome o la captura falla:
- * el llamador decide el fallback. */
-async function generarImagenJpeg(input: {
+ * el llamador decide el fallback. Exportado también para los demás
+ * entregables imagen de la cola (Post-it: src/server/postit/render.ts). */
+export async function generarImagenJpeg(input: {
   html: string
   nombreBase: string
   anchoPx: number
