@@ -236,7 +236,6 @@ export const MODULOS: Modulo[] = [
     href: "/modulos/post-it",
     modulo: "core",
     icon: MegaphoneIcon,
-    adminOnly: true,
   },
 ]
 

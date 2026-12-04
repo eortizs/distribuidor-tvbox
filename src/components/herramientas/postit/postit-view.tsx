@@ -49,7 +49,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { enviarPostItAction } from "@/app/actions/postit"
 
 /**
- * Módulo Post-it (`/modulos/post-it`): el propietario compone un mensaje
+ * Módulo Post-it (`/modulos/post-it`): la cuenta compone un mensaje
  * sobre el template `assets/post-it.html`, lo previsualiza EN VIVO (iframe
  * con la misma composición que usa el servidor para la captura JPEG),
  * elige destinatarios entre las cuentas con WhatsApp registrado y envía el

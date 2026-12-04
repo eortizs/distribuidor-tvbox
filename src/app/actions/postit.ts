@@ -1,6 +1,5 @@
 "use server"
 
-import { isOwnerRole } from "@/server/auth/types"
 import { requireUser } from "@/server/auth/guards"
 import {
   validarPostItDatos,
@@ -10,9 +9,9 @@ import {
 import { enviarPostIt, type EnvioPostItResultado } from "@/server/postit/service"
 
 /**
- * Acción del módulo Post-it (solo propietario): valida el mensaje, captura
- * el JPEG del template y encola una fila por destinatario. El contrato de
- * retorno es el del panel ({ error } sin throws al cliente).
+ * Acción del módulo Post-it (cuenta con el módulo visible): valida el
+ * mensaje, captura el JPEG del template y encola una fila por destinatario.
+ * El contrato de retorno es el del panel ({ error } sin throws al cliente).
  */
 export async function enviarPostItAction(input: {
   titulo: string
@@ -21,13 +20,6 @@ export async function enviarPostItAction(input: {
   destinatarioIds: string[]
 }): Promise<EnvioPostItResultado> {
   const user = await requireUser("core")
-  if (!isOwnerRole(user.role)) {
-    return {
-      error: "Solo el propietario puede enviar Post-its.",
-      enviados: [],
-      omitidos: [],
-    }
-  }
 
   const { datos, error } = validarPostItDatos(input)
   if (error) {

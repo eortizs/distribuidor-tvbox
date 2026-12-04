@@ -5,7 +5,7 @@ import {
   type PostItContacto,
   type PostItEnvioVista,
 } from "@/components/herramientas/postit/postit-view"
-import { requireRole } from "@/server/auth/guards"
+import { requireUser } from "@/server/auth/guards"
 import { resolvePaymentOrderWhatsAppNumber } from "@/server/links-pago/wa-link"
 import {
   leerTemplatePostIt,
@@ -21,7 +21,7 @@ export const metadata: Metadata = {
 }
 
 export default async function PostItPage() {
-  const user = await requireRole("propietario", "core")
+  const user = await requireUser("core")
 
   // Primer pintado con datos reales; un fallo de BD no tumba la página
   // (mismo contrato que Notas: el cliente muestra error con reintentar).
