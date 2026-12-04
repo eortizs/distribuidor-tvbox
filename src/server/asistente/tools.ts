@@ -18,6 +18,7 @@ import {
   paqueteBonusMonths,
 } from "@/lib/paquetes"
 import type { PaqueteMonths } from "@/lib/paquetes"
+import { POSTIT_DESTINATARIOS_MAX, validarPostItDatos } from "@/lib/postit"
 import { getAccountDistribuidorName } from "@/server/auth/accounts"
 import type { AuthUser, UserRole } from "@/server/auth/types"
 import {
@@ -56,6 +57,12 @@ import { clientLicensePriceMxnOrNull } from "@/server/clientes/metadata"
 import { createCouponOrder, getMpOrder } from "@/server/mercadopago/service"
 import { getSaldosActual } from "@/server/saldo/service"
 import { getHiddenModules } from "@/server/modulos/visibility"
+import {
+  listDestinatariosPostIt,
+  listEnviosPostIt,
+} from "@/server/postit/repository"
+import { enviarPostIt } from "@/server/postit/service"
+import { resolvePaymentOrderWhatsAppNumber } from "@/server/links-pago/wa-link"
 import { listarVista } from "@/server/tickets/service"
 import { AppError } from "@/server/umejson/types"
 
@@ -79,6 +86,11 @@ import { AppError } from "@/server/umejson/types"
  * catálogo. La edición mezcla en el servidor (mezclarCambiosArticulo): el
  * modelo cambia solo los campos pedidos sin pisar el resto con datos
  * truncados del listado.
+ *
+ * Post-it (módulo /modulos/post-it): broadcast por WhatsApp operado con el
+ * MISMO servicio `enviarPostIt` de la acción del panel — mismas guardias
+ * (tope de destinatarios, tope horario, supresión auto-chat) y el mismo
+ * gating de visibilidad del hub que el catálogo.
  */
 
 const DAY_DESC =
@@ -595,6 +607,78 @@ export const ASSISTANT_TOOLS = [
             type: "string",
             enum: ["active", "archived", "all"],
             description: "Estado de los artículos cuyas categorías listar (default active).",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "contactos_postit",
+      description:
+        "Lista las cuentas del negocio con WhatsApp registrado que pueden recibir un post-it (módulo Post-it): id, nombre, usuario, rol y WhatsApp. Llámala SIEMPRE antes de enviar_postit: los ids de destinatarios salen de esta lista.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "enviar_postit",
+      description:
+        "Envía un post-it por WhatsApp (módulo Post-it): la app compone la imagen —título opcional, cifra destacada opcional y mensaje; un renglón en blanco («\\n\\n») separa párrafos— y la encola UNA por destinatario. Envío real e inmediato: usa SOLO ids exactos de contactos_postit (nunca inventes ids) y si el usuario no dijo a quién, muestra la lista y pregunta antes de enviar.",
+      parameters: {
+        type: "object",
+        properties: {
+          titulo: {
+            type: "string",
+            maxLength: 80,
+            description: "Título opcional del post-it.",
+          },
+          dato: {
+            type: "string",
+            maxLength: 40,
+            description:
+              "Cifra destacada opcional: la línea grande del post-it (ej. «$1,250.00», «48 h», «3 sucursales»).",
+          },
+          contenido: {
+            type: "string",
+            maxLength: 2000,
+            description:
+              "Mensaje del post-it; un renglón en blanco separa párrafos.",
+          },
+          destinatarios: {
+            type: "array",
+            items: { type: "string" },
+            maxItems: 50,
+            description:
+              "Ids de las cuentas que reciben el post-it (exactos de contactos_postit; «a todos» = todos los ids del listado).",
+          },
+        },
+        required: ["destinatarios"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "envios_postit",
+      description:
+        "Estado de entrega de los últimos post-its de la cola de WhatsApp (pending/sending/sent/failed) con destinatario y hora. Úsala para confirmar si un envío ya salió después de enviar_postit.",
+      parameters: {
+        type: "object",
+        properties: {
+          limite: {
+            type: "integer",
+            minimum: 1,
+            maximum: 20,
+            description: "Cantidad máxima de envíos a devolver (por defecto 10).",
           },
         },
         additionalProperties: false,
@@ -1439,13 +1523,157 @@ async function categoriasArticulos(args: ToolCallArgs, userId: string) {
   return { ok: true, estado, categorias }
 }
 
-const TOOL_TIMEOUT_MS = 20_000
+/* ------------------------- Post-it: broadcast WhatsApp -------------------- */
 
-function withTimeout<T>(promise: Promise<T>): Promise<T> {
+const POSTIT_MODULE_HREF = "/modulos/post-it"
+
+/**
+ * Gate del Post-it con las MISMAS reglas que el catálogo: cuentas sin
+ * negocio (plataforma/afiliado) no tienen el módulo; el propietario siempre
+ * puede (el hub ignora la matriz para él); la sucursal solo con el módulo
+ * visible (Usuarios → Módulos). La página y /api/postit/* solo exigen el
+ * módulo `core` del tenant — aquí se añade la visibilidad del hub para que
+ * el asistente no opere algo que la cuenta no ve.
+ */
+async function assertAccesoPostIt(userId: string): Promise<AuthUser> {
+  const user = await loadAuthUser(userId)
+  if (!user) {
+    throw new AppError(401, "unauthorized", "La cuenta ya no está disponible.")
+  }
+  if (!user.tenantId) {
+    throw new AppError(
+      403,
+      "sin_negocio",
+      "Tu cuenta no pertenece a un negocio con módulo Post-it."
+    )
+  }
+  if (!isOwnerRole(user.role)) {
+    const ocultos = await getHiddenModules(userId)
+    if (ocultos.includes(POSTIT_MODULE_HREF)) {
+      throw new AppError(
+        403,
+        "modulo_oculto",
+        "El módulo Post-it no está visible para tu cuenta: el propietario debe activarlo en Usuarios → Módulos para que puedas usarlo aquí."
+      )
+    }
+  }
+  return user
+}
+
+async function contactosPostIt(userId: string) {
+  await assertAccesoPostIt(userId)
+  const contactos = await listDestinatariosPostIt()
+  return {
+    ok: true,
+    cantidad: contactos.length,
+    contactos: contactos.map((c) => ({
+      id: c.id,
+      nombre: c.nombre,
+      usuario: c.username,
+      rol: c.role,
+      whatsapp: c.whatsappPhone,
+    })),
+  }
+}
+
+function idsDeDestinatarios(args: ToolCallArgs): string[] {
+  const raw = pickArg(
+    args,
+    "destinatarios",
+    "destinatario_ids",
+    "destinatariosIds",
+    "recipients"
+  )
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((id): id is string => typeof id === "string")
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0)
+}
+
+async function enviarPostItTool(args: ToolCallArgs, userId: string) {
+  const user = await assertAccesoPostIt(userId)
+  const validacion = validarPostItDatos({
+    titulo: pickArg(args, "titulo", "title"),
+    dato: pickArg(args, "dato", "cifra"),
+    contenido: pickArg(args, "contenido", "mensaje", "message"),
+  })
+  if (validacion.error) {
+    throw new AppError(422, "validation_error", validacion.error)
+  }
+  const ids = idsDeDestinatarios(args)
+  if (ids.length === 0) {
+    throw new AppError(
+      422,
+      "validation_error",
+      "Falta `destinatarios`: los ids exactos de contactos_postit a quienes enviar (consulta contactos_postit primero)."
+    )
+  }
+  if (ids.length > POSTIT_DESTINATARIOS_MAX) {
+    throw new AppError(
+      422,
+      "validation_error",
+      `El broadcast admite hasta ${POSTIT_DESTINATARIOS_MAX} destinatarios por envío.`
+    )
+  }
+  // El canal es el mismo del módulo: sin vínculo los envíos quedan en cola
+  // sin salir — se permite (igual que la GUI, que solo advierte) pero el
+  // resultado lo dice para que el modelo lo comunique.
+  const numeroCanal = await resolvePaymentOrderWhatsAppNumber(
+    user.tenantId ?? null
+  )
+  const resultado = await enviarPostIt(
+    user.id,
+    user.tenantId ?? null,
+    validacion.datos,
+    ids
+  )
+  if (resultado.error) {
+    throw new AppError(422, "postit_error", resultado.error)
+  }
+  return {
+    ok: true,
+    enviados: resultado.enviados,
+    omitidos: resultado.omitidos,
+    canal_whatsapp: numeroCanal ? "vinculado" : "sin_vincular",
+    nota:
+      numeroCanal === null
+        ? "El canal de WhatsApp no está vinculado: los mensajes quedaron en cola y saldrán cuando se vincule (Módulos → WhatsApp)."
+        : "La imagen sale por la cola de WhatsApp en unos momentos: confirma la entrega con envios_postit.",
+  }
+}
+
+async function enviosPostIt(args: ToolCallArgs, userId: string) {
+  await assertAccesoPostIt(userId)
+  const limiteRaw = Number(pickArg(args, "limite", "limit") ?? 10)
+  const limite = Number.isFinite(limiteRaw)
+    ? Math.min(Math.max(Math.floor(limiteRaw), 1), 20)
+    : 10
+  const envios = await listEnviosPostIt(limite)
+  return {
+    ok: true,
+    envios: envios.map((e) => ({
+      destinatario: e.destinatario,
+      whatsapp: e.phone,
+      titulo: e.title,
+      estado: e.status,
+      intentos: e.attempts,
+      error: e.lastError,
+      creada: e.createdAt,
+      enviada: e.sentAt,
+    })),
+  }
+}
+
+const TOOL_TIMEOUT_MS = 20_000
+/** El envío de post-it captura el JPEG con Chrome headless: presupuesto mayor. */
+const POSTIT_TIMEOUT_MS = 45_000
+
+function withTimeout<T>(promise: Promise<T>, ms = TOOL_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error("La operación de datos tardó demasiado.")),
-      TOOL_TIMEOUT_MS
+      ms
     )
     promise.then(
       (value) => {
@@ -1529,6 +1757,14 @@ export async function executeAssistantTool(
         return JSON.stringify(await withTimeout(editarArticuloTool(args, userId)))
       case "categorias_articulos":
         return JSON.stringify(await withTimeout(categoriasArticulos(args, userId)))
+      case "contactos_postit":
+        return JSON.stringify(await withTimeout(contactosPostIt(userId)))
+      case "enviar_postit":
+        return JSON.stringify(
+          await withTimeout(enviarPostItTool(args, userId), POSTIT_TIMEOUT_MS)
+        )
+      case "envios_postit":
+        return JSON.stringify(await withTimeout(enviosPostIt(args, userId)))
       default:
         return JSON.stringify({
           ok: false,

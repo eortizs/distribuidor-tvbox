@@ -42,6 +42,13 @@ const {
   leerTemplatePostIt,
 } = await import("../src/server/postit/render.ts")
 
+// Las herramientas del asistente (capa compartida executeAssistantTool)
+// importan src/server/db.ts, que exige DATABASE_URL al crearse el Pool — la
+// prueba solo inspecciona el REGISTRO de esquemas (sin consultas), así que
+// alcanza un valor de forma válida que jamás se conecta.
+process.env.DATABASE_URL ??= "postgres://localhost:5432/postit-test"
+const { ASSISTANT_TOOLS } = await import("../src/server/asistente/tools.ts")
+
 let passed = 0
 const skips = []
 
@@ -202,5 +209,69 @@ if (!bin) {
     await fs.rm(largo.filePath, { force: true })
   })
 }
+
+// ---------- 4. herramientas del asistente (registro de esquemas) ----------
+
+const nombresPostIt = ["contactos_postit", "enviar_postit", "envios_postit"]
+
+check("registro: los 3 tools del post-it existen y no se duplican", () => {
+  const todos = ASSISTANT_TOOLS.map((t) => t.function.name)
+  assert.equal(new Set(todos).size, todos.length, "sin nombres duplicados")
+  for (const nombre of nombresPostIt) {
+    assert.ok(todos.includes(nombre), `falta ${nombre}`)
+  }
+})
+
+check("registro: enviar_postit exige destinatarios y SIN confirmar", () => {
+  const tool = ASSISTANT_TOOLS.find((t) => t.function.name === "enviar_postit")
+  assert.deepEqual(tool.function.parameters.required, ["destinatarios"])
+  // Sin flag de confirmación a propósito (igual que el catálogo: no hay
+  // dinero en juego; la petición explícita del dueño ES la orden).
+  assert.equal("confirmar" in tool.function.parameters.properties, false)
+  assert.equal(
+    tool.function.parameters.properties.destinatarios.maxItems,
+    50,
+    "espejo de POSTIT_DESTINATARIOS_MAX"
+  )
+  assert.equal(tool.function.parameters.additionalProperties, false)
+})
+
+check("registro: topes del mensaje espejo del dominio", () => {
+  const tool = ASSISTANT_TOOLS.find((t) => t.function.name === "enviar_postit")
+  const props = tool.function.parameters.properties
+  assert.equal(props.titulo.maxLength, POSTIT_TITULO_MAX)
+  assert.equal(props.dato.maxLength, POSTIT_DATO_MAX)
+  assert.equal(props.contenido.maxLength, POSTIT_CONTENIDO_MAX)
+})
+
+check("registro: lecturas sin parámetros obligatorios", () => {
+  const contactos = ASSISTANT_TOOLS.find((t) => t.function.name === "contactos_postit")
+  assert.deepEqual(contactos.function.parameters.required, undefined)
+  assert.deepEqual(contactos.function.parameters.properties, {})
+  assert.equal(contactos.function.parameters.additionalProperties, false)
+  const envios = ASSISTANT_TOOLS.find((t) => t.function.name === "envios_postit")
+  assert.deepEqual(envios.function.parameters.required, undefined)
+  assert.deepEqual(
+    Object.keys(envios.function.parameters.properties),
+    ["limite"],
+    "solo el tope opcional del listado"
+  )
+  assert.equal(envios.function.parameters.additionalProperties, false)
+})
+
+check("validación: valores no-string del modelo cuentan como vacío", () => {
+  // El modelo puede mandar ruido (números, null): el dominio los limpia a
+  // "" y la regla «al menos un hueco» decide.
+  const r = validarPostItDatos({ titulo: 123, dato: null, contenido: ["x"] })
+  assert.equal(r.error !== null, true, "todo vacío → rechaza")
+  const r2 = validarPostItDatos({ titulo: 123, dato: null, contenido: "Mensaje real" })
+  assert.equal(r2.error, null)
+  assert.equal(r2.datos.contenido, "Mensaje real")
+})
+
+check("validación: solo el mensaje (sin título ni cifra) es válido", () => {
+  const r = validarPostItDatos({ titulo: "", dato: "", contenido: "Mañana no hay servicio." })
+  assert.equal(r.error, null)
+})
 
 console.log(`\n${passed} pruebas OK${skips.length ? ` (${skips.length} omitidas: ${skips.join("; ")})` : ""}`)
