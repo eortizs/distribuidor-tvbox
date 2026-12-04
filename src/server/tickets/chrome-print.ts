@@ -19,9 +19,16 @@ import path from "node:path"
 export interface ChromeCapturaOpciones {
   bin: string
   htmlPath: string
-  /** Tamaño de la captura en px CSS (96 dpi). */
+  /** Ancho de la captura en px CSS (96 dpi). */
   anchoPx: number
-  altoPx: number
+  /** Alto en px CSS. Con `medirDocumento` se ignora: se mide el documento. */
+  altoPx?: number
+  /**
+   * Captura de ALTO DINÁMICO (ticket Esmeralda): el viewport se fija al ancho
+   * pedido y el clip se mide sobre `documentElement` (scrollWidth/Height), así
+   * el marco abraza el contenido sin importar cuántos renglones traiga.
+   */
+  medirDocumento?: boolean
   /** Escala de nitidez (2 = 2x por lado por defecto). */
   escala?: number
   timeoutMs?: number
@@ -29,6 +36,22 @@ export interface ChromeCapturaOpciones {
 
 const CDP_TIMEOUT_MS = 45_000
 const DEVTOOLS_WAIT_MS = 15_000
+/** Tope de seguridad del marco medido (px CSS): un documento runaway no
+ *  debe pedir una captura de gigapíxeles. */
+const MAX_ALTO_MEDIDO_PX = 16_000
+/** Alto del viewport emulado mientras se mide (el clip final es el medido). */
+const VIEWPORT_MEDICION_PX = 800
+
+/**
+ * Escala de nitidez según el alto medido (solo marco dinámico): 2x mientras
+ * el ticket sea de altura normal; baja en comandas largas para que la imagen
+ * no se dispare (50 renglones a 2x pasarían de 7000 px de alto).
+ */
+export function escalaPorAlto(altoPx: number): number {
+  if (altoPx > 4000) return 1
+  if (altoPx > 2000) return 1.5
+  return 2
+}
 
 export function esHeadlessShell(bin: string): boolean {
   return /headless[-_]shell/i.test(bin)
@@ -105,9 +128,10 @@ async function conRanuraDeCaptura<T>(job: () => Promise<T>): Promise<T> {
 /**
  * Captura `htmlPath` como PNG con el binario dado: marco de tamaño EXACTO
  * (anchoPx×altoPx a 96 dpi) a la escala de nitidez dada, con fondos y
- * fuentes cargadas. Devuelve el buffer PNG. Lanza con motivo legible si el
- * binario, DevTools o la captura fallan. Acotado por el semáforo de
- * capturas simultáneas del módulo.
+ * fuentes cargadas — o el marco MEDIDO del documento con `medirDocumento`.
+ * Devuelve el buffer PNG. Lanza con motivo legible si el binario, DevTools o
+ * la captura fallan. Acotado por el semáforo de capturas simultáneas del
+ * módulo.
  */
 export function capturarImagenConChrome(opciones: ChromeCapturaOpciones): Promise<Buffer> {
   return conRanuraDeCaptura(() => capturarImagenSinRanura(opciones))
@@ -206,6 +230,17 @@ async function capturarImagenSinRanura(opciones: ChromeCapturaOpciones): Promise
               }, false)
               sessionId = String(adjunto.sessionId)
               await enviar("Page.enable")
+              if (opciones.medirDocumento) {
+                // El layout debe calcularse al ancho de la captura: sin esto
+                // el viewport por defecto (800 px) centra la tarjeta con
+                // márgenes que el clip tendría que arrastrar.
+                await enviar("Emulation.setDeviceMetricsOverride", {
+                  width: opciones.anchoPx,
+                  height: VIEWPORT_MEDICION_PX,
+                  deviceScaleFactor: 1,
+                  mobile: false,
+                }).catch(() => null)
+              }
               await enviar("Page.navigate", { url: `file://${opciones.htmlPath}` })
               await new Promise<void>((res) => { alCargar = res })
               // Fuentes web (Google Fonts): espera a que terminen de cargar
@@ -216,15 +251,45 @@ async function capturarImagenSinRanura(opciones: ChromeCapturaOpciones): Promise
                 awaitPromise: true,
                 returnByValue: true,
               }).catch(() => null)
+              let ancho = opciones.anchoPx
+              let alto = opciones.altoPx ?? VIEWPORT_MEDICION_PX
+              if (opciones.medirDocumento) {
+                const medido = await enviar("Runtime.evaluate", {
+                  expression:
+                    "JSON.stringify({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight })",
+                  returnByValue: true,
+                }).catch(() => null)
+                let w = Number.NaN
+                let h = Number.NaN
+                try {
+                  const dims = JSON.parse(
+                    String((medido?.result as { value?: unknown } | undefined)?.value ?? "{}")
+                  ) as { w?: unknown; h?: unknown }
+                  w = Math.ceil(Number(dims.w))
+                  h = Math.ceil(Number(dims.h))
+                } catch {
+                  // Medición ilegible: se trata como no disponible (abajo).
+                }
+                if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+                  // Un marco por defecto RECORTARÍA el ticket en silencio: es
+                  // preferible fallar y que el llamador degrade (texto / 503)
+                  // antes que entregar un comprobante incompleto.
+                  throw new Error("ticket_medicion_no_disponible")
+                }
+                ancho = Math.max(ancho, w)
+                alto = Math.min(Math.max(h, 1), MAX_ALTO_MEDIDO_PX)
+              }
               const captura = await enviar("Page.captureScreenshot", {
                 format: "png",
                 captureBeyondViewport: true,
                 clip: {
                   x: 0,
                   y: 0,
-                  width: opciones.anchoPx,
-                  height: opciones.altoPx,
-                  scale: opciones.escala ?? 2,
+                  width: ancho,
+                  height: alto,
+                  scale:
+                    opciones.escala ??
+                    (opciones.medirDocumento ? escalaPorAlto(alto) : 2),
                 },
               })
               const data = captura.data

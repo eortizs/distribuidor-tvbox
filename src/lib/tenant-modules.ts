@@ -40,6 +40,7 @@ export const CORE_ROUTE_PREFIXES = [
   "/api/mercadopago/spei",
   "/api/articulos",
   "/api/inventario",
+  "/api/nota-digital",
   "/api/whatsapp",
   "/api/users",
   "/api/files",

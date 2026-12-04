@@ -6,6 +6,11 @@ import sharp from "sharp"
 
 import { capturarImagenConChrome, resolverChromeBin } from "./chrome-print"
 import { renderTicketHtml, TICKET_ALTO_PX, TICKET_ANCHO_PX, type TicketCompraDatos } from "./ticket-html"
+import {
+  renderTicketEsmeraldaHtml,
+  TICKET_ESMERALDA_ANCHO_PX,
+  type TicketEsmeraldaDatos,
+} from "./ticket-esmeralda-html"
 
 /*
  * Captura del ticket de compra como IMAGEN JPEG con el Chrome headless que
@@ -46,30 +51,32 @@ export interface TicketImagenGenerado {
   mime: "image/jpeg"
 }
 
-/**
- * Genera la imagen del ticket con los datos dados y la deja en
+/** Núcleo compartido: HTML → captura PNG con Chrome → JPEG de entrega en
  * `storage/tickets/<base>.jpg`. Lanza si no hay Chrome o la captura falla:
- * el llamador decide el fallback.
- */
-export async function generarTicketImagen(
-  datos: TicketCompraDatos,
+ * el llamador decide el fallback. */
+async function generarImagenJpeg(input: {
+  html: string
   nombreBase: string
-): Promise<TicketImagenGenerado> {
+  anchoPx: number
+  altoPx?: number
+  medirDocumento?: boolean
+}): Promise<TicketImagenGenerado> {
   const bin = resolverChromeBin()
   if (!bin) throw new Error("ticket_chrome_no_encontrado")
-  const seguro = nombreBase.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 80)
+  const seguro = input.nombreBase.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 80)
   if (!seguro) throw new Error("ticket_nombre_invalido")
 
   await mkdir(TICKETS_DIR, { recursive: true })
   const imagenPath = path.join(TICKETS_DIR, `${seguro}.jpg`)
   const htmlPath = path.join(TICKETS_DIR, `${seguro}-${randomUUID()}.html`)
-  await writeFile(htmlPath, renderTicketHtml(datos), "utf8")
+  await writeFile(htmlPath, input.html, "utf8")
   try {
     const png = await capturarImagenConChrome({
       bin,
       htmlPath,
-      anchoPx: TICKET_ANCHO_PX,
-      altoPx: TICKET_ALTO_PX,
+      anchoPx: input.anchoPx,
+      altoPx: input.altoPx,
+      medirDocumento: input.medirDocumento,
     })
     if (png.length < IMAGEN_MIN_BYTES) {
       throw new Error("ticket_imagen_vacia")
@@ -88,6 +95,41 @@ export async function generarTicketImagen(
   } finally {
     await rm(htmlPath, { force: true }).catch(() => {})
   }
+}
+
+/**
+ * Genera la imagen del ticket con los datos dados y la deja en
+ * `storage/tickets/<base>.jpg`. Lanza si no hay Chrome o la captura falla:
+ * el llamador decide el fallback.
+ */
+export async function generarTicketImagen(
+  datos: TicketCompraDatos,
+  nombreBase: string
+): Promise<TicketImagenGenerado> {
+  return generarImagenJpeg({
+    html: renderTicketHtml(datos),
+    nombreBase,
+    anchoPx: TICKET_ANCHO_PX,
+    altoPx: TICKET_ALTO_PX,
+  })
+}
+
+/**
+ * Ticket del negocio ESMERALDA (assets/ticket-esmeralda.html): marco de alto
+ * DINÁMICO medido sobre el documento, así que la imagen crece con los
+ * renglones de la comanda. Mismo JPEG baseline de entrega y mismo
+ * `storage/tickets/`.
+ */
+export async function generarTicketEsmeraldaImagen(
+  datos: TicketEsmeraldaDatos,
+  nombreBase: string
+): Promise<TicketImagenGenerado> {
+  return generarImagenJpeg({
+    html: renderTicketEsmeraldaHtml(datos),
+    nombreBase,
+    anchoPx: TICKET_ESMERALDA_ANCHO_PX,
+    medirDocumento: true,
+  })
 }
 
 /** Poda las imágenes entregadas o abandonadas (mantenimiento horario de la cola). */

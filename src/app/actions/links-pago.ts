@@ -360,12 +360,13 @@ export async function resolvePaymentOrderAction(input: {
   if (input.decision === "approve") {
     if (resolved.origin === "nota") {
       // Un aprobado a mano por el creador entrega el MISMO ticket de compra
-      // en PDF que la confirmación automática por depósito (consistencia).
-      // Fire-and-forget para no frenar la UI (generar el PDF tarda segundos),
-      // pero SIEMPRE bajo el tenant de la ORDEN: la continuación detached ya
-      // no tiene ALS/headers fiables tras la respuesta (pitfall 2026-11-24) y
-      // con TENANT_STRICT=on el INSERT en wa_outbox saldría sin GUC —
-      // confirmación perdida en silencio. El fallback a texto vive dentro.
+      // (imagen JPEG) que la confirmación automática por depósito
+      // (consistencia). Fire-and-forget para no frenar la UI (generar la
+      // imagen tarda segundos), pero SIEMPRE bajo el tenant de la ORDEN: la
+      // continuación detached ya no tiene ALS/headers fiables tras la
+      // respuesta (pitfall 2026-11-24) y con TENANT_STRICT=on el INSERT en
+      // wa_outbox saldría sin GUC — confirmación perdida en silencio. El
+      // fallback a texto vive dentro.
       void runWithTenant(resolved.tenantId, () =>
         entregarTicketCompraAlPagador(resolved)
       ).catch(() => {})

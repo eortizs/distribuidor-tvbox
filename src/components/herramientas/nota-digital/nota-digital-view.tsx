@@ -14,12 +14,14 @@ import { useTable, type ColumnDef } from "@tanstack/react-table"
 import {
   ChevronRightIcon,
   ChevronUpIcon,
+  DownloadIcon,
   InfoIcon,
   MinusIcon,
   PlusIcon,
   QrCodeIcon,
   ReceiptTextIcon,
   SearchIcon,
+  TicketIcon,
   Trash2Icon,
   TriangleAlertIcon,
   XIcon,
@@ -54,6 +56,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import {
   Empty,
   EmptyDescription,
@@ -316,6 +326,15 @@ export function NotaDigitalView({
   const [rejectReason, setRejectReason] = useState("")
   const [cancelTarget, setCancelTarget] = useState<NotaDigitalListItem | null>(null)
   const [linkOrderId, setLinkOrderId] = useState<string | null>(null)
+  // Ticket de compra de una nota pagada: la MISMA imagen JPEG que el pagador
+  // recibe por WhatsApp al conciliarse el depósito (GET /api/nota-digital/
+  // ticket). Se guarda como blob local para poder verla y descargarla.
+  const [ticketOrderId, setTicketOrderId] = useState<string | null>(null)
+  const [ticket, setTicket] = useState<{
+    url: string
+    name: string
+    code: string
+  } | null>(null)
 
   const agregarAlCarrito = useCallback((articulo: Articulo) => {
     if (cart.length >= NOTA_MAX_RENGLONES) {
@@ -459,6 +478,41 @@ export function NotaDigitalView({
       setSelectedId(null)
       router.refresh()
     })
+  }
+
+  /** Abre el ticket de compra de una nota YA PAGADA (depósito conciliado). */
+  async function verTicket(nota: NotaDigitalListItem) {
+    setTicketOrderId(nota.id)
+    try {
+      const respuesta = await fetch(
+        `/api/nota-digital/ticket?orderId=${encodeURIComponent(nota.id)}`
+      )
+      if (!respuesta.ok) {
+        const cuerpo = (await respuesta.json().catch(() => null)) as {
+          error?: { message?: string }
+        } | null
+        toast.error(
+          cuerpo?.error?.message ?? "No se pudo generar el ticket de compra."
+        )
+        return
+      }
+      const blob = await respuesta.blob()
+      const url = URL.createObjectURL(blob)
+      if (ticket) URL.revokeObjectURL(ticket.url)
+      setTicket({ url, name: `Ticket ${nota.code}.jpg`, code: nota.code })
+      // El sheet de detalle se cierra ANTES de abrir el diálogo: nunca dos
+      // overlays apilados (mismo criterio que QR/rechazar/cancelar).
+      setSelectedId(null)
+    } catch {
+      toast.error("No se pudo generar el ticket de compra.")
+    } finally {
+      setTicketOrderId(null)
+    }
+  }
+
+  function cerrarTicket() {
+    if (ticket) URL.revokeObjectURL(ticket.url)
+    setTicket(null)
   }
 
   const columnas = useMemo<ColumnDef<DataGridFeatures, NotaDigitalListItem>[]>(
@@ -1027,6 +1081,18 @@ export function NotaDigitalView({
                 </Button>
               </>
             )}
+            {selected?.status === "paid" && (
+              <Button
+                variant="outline"
+                size="lg"
+                className="w-full"
+                onClick={() => verTicket(selected)}
+                disabled={ticketOrderId === selected.id}
+              >
+                <TicketIcon data-icon="inline-start" />
+                {ticketOrderId === selected.id ? "Generando…" : "Ver ticket"}
+              </Button>
+            )}
           </SheetFooter>
         </SheetContent>
       </Sheet>
@@ -1036,6 +1102,47 @@ export function NotaDigitalView({
         origin="nota"
         onClose={() => setCreated(null)}
       />
+
+      <Dialog
+        open={ticket !== null}
+        onOpenChange={(open) => {
+          if (!open) cerrarTicket()
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Ticket {ticket?.code}</DialogTitle>
+            <DialogDescription>
+              Es el mismo comprobante que el pagador recibe por WhatsApp cuando
+              su depósito queda confirmado.
+            </DialogDescription>
+          </DialogHeader>
+          {ticket ? (
+            <div className="flex justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element -- JPEG generado en el servidor y servido como blob; el optimizador de next/image no aplica */}
+              <img
+                src={ticket.url}
+                alt={`Ticket de compra de la nota ${ticket.code}`}
+                className="max-h-[60dvh] w-auto rounded-lg border"
+              />
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" size="lg" onClick={cerrarTicket}>
+              Cerrar
+            </Button>
+            {ticket ? (
+              <Button
+                size="lg"
+                render={<a href={ticket.url} download={ticket.name} />}
+              >
+                <DownloadIcon data-icon="inline-start" />
+                Descargar
+              </Button>
+            ) : null}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog
         open={rejectTarget !== null}

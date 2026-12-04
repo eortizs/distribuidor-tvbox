@@ -4,10 +4,8 @@ import { runWithTenant } from "@/server/tenant/context"
 import { paymentOrderConceptoVisible } from "@/lib/links-pago"
 import { formatearNotaDigital } from "@/lib/nota-digital"
 import { itemsDeNota } from "@/server/nota-digital/repository"
-import { pool } from "@/server/db"
-import { generarTicketImagen } from "@/server/tickets/ticket-imagen"
+import { generarTicketDeNota } from "@/server/tickets/nota"
 
-import type { NotaDigitalLinea } from "@/lib/nota-digital"
 import type { PaymentOrder } from "./repository"
 
 /*
@@ -21,11 +19,13 @@ import type { PaymentOrder } from "./repository"
  * validado por IMPORTE y depósito acreditado (el concepto de pago es libre).
  *
  * NOTA DIGITAL (módulo Pedidos): al confirmarse, el WhatsApp al pagador es
- * el TICKET DE COMPRA como IMAGEN PNG (diseño FlujoTV, src/server/tickets/)
- * con caption de confirmación. Si la generación de la imagen falla (sin
- * Chrome, red, disco), degrada al TEXTO de la nota desglosada de siempre —
- * el pagador nunca se queda sin aviso. El tendero conserva su campana
- * «cobro confirmado»; no se le reenvía la nota.
+ * el TICKET DE COMPRA como IMAGEN JPEG con el PEDIDO desglosado
+ * (`src/server/tickets/nota.ts`: esmeralda usa el diseño de
+ * assets/ticket-esmeralda.html con tabla de productos; el resto conserva el
+ * de FlujoTV). Si la generación de la imagen falla (sin Chrome, red, disco),
+ * degrada al TEXTO de la nota desglosada de siempre — el pagador nunca se
+ * queda sin aviso. El tendero conserva su campana «cobro confirmado»; no se
+ * le reenvía la nota.
  */
 
 function money(amount: number): string {
@@ -57,26 +57,6 @@ export async function notaDigitalTexto(order: PaymentOrder): Promise<string> {
   })
 }
 
-/** Fecha del ticket, solo día, en hora de México (determinista). */
-function fechaTicket(iso: string): string {
-  return new Intl.DateTimeFormat("es-MX", {
-    timeZone: "America/Mexico_City",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  }).format(new Date(iso))
-}
-
-/** Hora del ticket, en hora de México (determinista). */
-function horaTicket(iso: string): string {
-  return new Intl.DateTimeFormat("es-MX", {
-    timeZone: "America/Mexico_City",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(iso))
-}
-
 /** Fecha y hora del depósito acreditado, en hora de México (determinista). */
 function fechaDeposito(iso: string): string {
   return new Intl.DateTimeFormat("es-MX", {
@@ -88,54 +68,6 @@ function fechaDeposito(iso: string): string {
     minute: "2-digit",
     second: "2-digit",
   }).format(new Date(iso))
-}
-
-/** Nombre del CLIENTE para el ticket: cliente ligado a la orden (registry
- * local del negocio), si no el nombre de perfil del pagador, si no genérico. */
-async function clienteDelTicket(order: PaymentOrder): Promise<string> {
-  if (order.clientId) {
-    const result = await pool
-      .query<{ name: string }>(
-        `SELECT name FROM clients WHERE id = $1::uuid`,
-        [order.clientId]
-      )
-      .catch(() => ({ rows: [] as { name: string }[] }))
-    const nombre = result.rows[0]?.name?.trim()
-    if (nombre) return nombre
-  }
-  return order.payerName?.trim() || "Cliente"
-}
-
-/** Concepto del ticket a partir de los renglones congelados de la comanda. */
-function conceptoDelTicket(lineas: NotaDigitalLinea[]): string {
-  if (lineas.length === 0) return "Compra"
-  if (lineas.length === 1) return lineas[0].nombre || "Compra"
-  return `${lineas.length} artículos`
-}
-
-/** Datos del ticket de compra de una orden 'nota' ya pagada. */
-async function datosTicketCompra(
-  order: PaymentOrder,
-  lineas: NotaDigitalLinea[]
-): Promise<Parameters<typeof generarTicketImagen>[0]> {
-  const instante = order.resolvedAt ?? order.createdAt
-  return {
-    titulo: "Ticket de compra",
-    subtitulo: "Gracias por seguir con nosotros",
-    fecha: fechaTicket(instante),
-    hora: horaTicket(instante),
-    folio: order.code,
-    cliente: await clienteDelTicket(order),
-    concepto: conceptoDelTicket(lineas),
-    metodoPago: "Transferencia",
-    estado: "Pagado",
-    total: order.amountMxn.toFixed(2),
-    moneda: "MXN",
-    etiquetaTotal: "Total",
-    tagline: order.creatorUsername?.trim() || "SPEILink",
-    gracias: "¡Gracias por tu compra!",
-    equipo: "SPEILink",
-  }
 }
 
 /**
@@ -154,21 +86,14 @@ export async function entregarTicketCompraAlPagador(
   if (!order.payerPhone) return
   const lineas = await itemsDeNota(order.id).catch(() => [])
   try {
-    const imagen = await generarTicketImagen(
-      await datosTicketCompra(order, lineas),
-      // El archivo en disco se nombra por el ID (inmutable): el CÓDIGO de la
-      // orden es reciclable (único solo entre activas) y una orden nueva que
-      // lo re-acuñe sobrescribiría la imagen aún referenciada por una fila de
-      // cola pendiente — el pagador viejo recibiría el ticket equivocado.
-      `ticket-${order.id}`
-    )
+    const imagen = await generarTicketDeNota(order, lineas)
     enqueueWhatsAppForPhone({
       userId: order.creatorUserId,
       phone: order.payerPhone,
       kind: WHATSAPP_KIND_PAYMENT_ORDER,
       // El caption es SOLO el nombre del documento: la imagen ya trae toda
-      // la información (folio, cliente, total, estado) y el texto adicional
-      // sería redundancia en el chat.
+      // la información (folio, renglones, total, estado) y el texto
+      // adicional sería redundancia en el chat.
       title: "Ticket de compra",
       body: "",
       attachment: {

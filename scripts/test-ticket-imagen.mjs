@@ -11,6 +11,10 @@
  *    WebP enviado como foto lo despliegan WhatsApp Web/Desktop pero no las
  *    apps del teléfono (caso real del 28/nov, WAHA #2321), por eso la suite
  *    fija JPEG y descarta el progresivo (el baseline es el más universal).
+ * 3. Ticket ESMERALDA (ticket-esmeralda-html.ts): el pedido desglosado en la
+ *    tabla de productos, sin fila de IVA, estado con color y captura real de
+ *    ALTO DINÁMICO (el marco se mide sobre el documento y crece con los
+ *    renglones de la comanda).
  *
  * Corre con Node directo (Node 24 elimina tipos al importar .ts):
  *
@@ -31,12 +35,20 @@ import {
   TICKET_ALTO_PX,
   TICKET_ANCHO_PX,
 } from "../src/server/tickets/ticket-html.ts"
+import {
+  dineroTicketEsmeralda,
+  renderTicketEsmeraldaHtml,
+  TICKET_ESMERALDA_ANCHO_PX,
+  TICKET_ESMERALDA_COPY,
+} from "../src/server/tickets/ticket-esmeralda-html.ts"
 
 // El hook resuelve los imports internos SIN extensión de los módulos TS
 // (patrón del repo, p. ej. "./chrome-print" dentro de ticket-imagen.ts).
 // Debe registrarse ANTES del import dinámico de abajo.
 register("./lib/ts-resolver.mjs", new URL(".", import.meta.url).href)
-const { generarTicketImagen } = await import("../src/server/tickets/ticket-imagen.ts")
+const { generarTicketImagen, generarTicketEsmeraldaImagen } = await import(
+  "../src/server/tickets/ticket-imagen.ts"
+)
 
 const tmp = await mkdtemp("/tmp/kilo/ticket-test-")
 let passed = 0
@@ -195,6 +207,186 @@ if (!chrome) {
   )
   await rm(escapado.filePath, { force: true })
   check("el flujo real genera sin lanzar con datos con caracteres HTML", () => {
+    assert.ok(escapado.filePath.endsWith(".jpg"))
+  })
+}
+
+// ── 3. Ticket ESMERALDA (assets/ticket-esmeralda.html) ───────────────────
+
+const ESM_ITEMS = [
+  { cantidad: "2", nombre: "Refresco Coca-Cola 600 ml", precioUnitario: 25, subtotal: 50 },
+  { cantidad: "1", nombre: "Sabritas Doritos 145 g", precioUnitario: 35, subtotal: 35 },
+]
+
+const ESM_DATOS = {
+  ...TICKET_ESMERALDA_COPY,
+  fechaLarga: "28 de noviembre de 2026",
+  fechaCorta: "28/11/2026",
+  hora: "10:14",
+  folio: "AB12",
+  items: ESM_ITEMS,
+  subtotal: 85,
+  iva: null,
+  total: 85,
+  moneda: "MXN",
+  metodoPago: "Transferencia",
+  estado: "Pagado",
+}
+
+const esmHtml = renderTicketEsmeraldaHtml(ESM_DATOS)
+
+check("esmeralda: inyecta los datos del pedido", () => {
+  for (const texto of [
+    ESM_DATOS.folio,
+    ESM_DATOS.fechaLarga,
+    ESM_DATOS.fechaCorta,
+    ESM_DATOS.hora,
+    ESM_DATOS.metodoPago,
+    ESM_DATOS.estado,
+    TICKET_ESMERALDA_COPY.negocioNombre,
+    TICKET_ESMERALDA_COPY.tiendaNombre,
+    ESM_ITEMS[0].nombre,
+    dineroTicketEsmeralda(25),
+    dineroTicketEsmeralda(85),
+    `${dineroTicketEsmeralda(85)} MXN`,
+  ]) {
+    assert.ok(esmHtml.includes(texto), `falta: ${texto}`)
+  }
+})
+
+check("esmeralda: desglosa cada renglón (cantidad, precio y subtotal)", () => {
+  const filas = esmHtml.match(/<tr><td>[^<]*<\/td><td>[^<]*<\/td><td>[^<]*<\/td><td>[^<]*<\/td><\/tr>/g) ?? []
+  assert.equal(filas.length, ESM_ITEMS.length)
+  assert.ok(filas[0].includes(">2<"))
+  assert.ok(filas[0].includes(dineroTicketEsmeralda(50)))
+})
+
+check("esmeralda: sin fila de IVA cuando el pedido no la trae", () => {
+  assert.ok(!esmHtml.includes("IVA ("))
+  const conIva = renderTicketEsmeraldaHtml({
+    ...ESM_DATOS,
+    iva: { porcentaje: 16, monto: 13.6 },
+  })
+  assert.ok(conIva.includes("IVA (16%)"))
+  assert.ok(conIva.includes(dineroTicketEsmeralda(13.6)))
+})
+
+check("esmeralda: los valores se HTML-escapean", () => {
+  const escapado = renderTicketEsmeraldaHtml({
+    ...ESM_DATOS,
+    items: [{ cantidad: "1", nombre: 'Ana <"Pérez">', precioUnitario: 10, subtotal: 10 }],
+  })
+  assert.ok(escapado.includes("Ana &lt;&quot;Pérez&quot;&gt;"))
+  assert.ok(!escapado.includes('Ana <"Pérez">'))
+})
+
+check("esmeralda: estado con color y pie con folio/fecha/hora", () => {
+  assert.ok(esmHtml.includes('class="pago estado-ok"'))
+  assert.ok(
+    renderTicketEsmeraldaHtml({ ...ESM_DATOS, estado: "Pendiente" }).includes(
+      'class="pago estado-warn"'
+    )
+  )
+  assert.ok(
+    renderTicketEsmeraldaHtml({ ...ESM_DATOS, estado: "Rechazado" }).includes(
+      'class="pago estado-bad"'
+    )
+  )
+  assert.ok(esmHtml.includes("Folio AB12&nbsp;&nbsp;|&nbsp;&nbsp;28/11/2026&nbsp;&nbsp;10:14"))
+})
+
+check("esmeralda: comanda vacía y plantilla sin JavaScript ni imágenes externas", () => {
+  const vacio = renderTicketEsmeraldaHtml({ ...ESM_DATOS, items: [], subtotal: 0, total: 0 })
+  assert.ok(vacio.includes('<td class="vacio" colspan="4">(sin productos)</td>'))
+  assert.ok(!esmHtml.includes("<script"))
+  assert.ok(!esmHtml.includes('src="'))
+  assert.ok(esmHtml.includes("esm-g0"), "el logo va incrustado (SVG inline)")
+})
+
+check("esmeralda: las decoraciones se anclan al documento (captura de alto dinámico)", () => {
+  // Con position:fixed quedarían fuera del clip en tickets altos; el
+  // overflow:hidden evita que las decoraciones inflen el ancho medido.
+  const indiceAbsoluto = esmHtml.indexOf(".decor{position:absolute")
+  const indiceFixed = esmHtml.indexOf(".decor{position:fixed")
+  assert.ok(indiceAbsoluto > 0)
+  assert.ok(indiceFixed > 0 && indiceAbsoluto > indiceFixed)
+  assert.ok(esmHtml.includes("overflow:hidden"))
+})
+
+if (!chrome) {
+  skips.push("imagen esmeralda (sin Chrome headless disponible)")
+} else {
+  const { readFile } = await import("node:fs/promises")
+  const corto = await generarTicketEsmeraldaImagen(
+    { ...ESM_DATOS, folio: "ZZESM" },
+    "ticket-ZZESM"
+  )
+  const cortoBuf = await readFile(corto.filePath)
+  const cortoMeta = await sharp(cortoBuf).metadata()
+  await rm(corto.filePath, { force: true })
+
+  check("esmeralda: el archivo se genera como JPEG BASELINE", () => {
+    assert.equal(corto.mime, "image/jpeg")
+    assert.equal(cortoBuf.subarray(0, 2).toString("hex"), "ffd8")
+    assert.equal(cortoBuf.subarray(-2).toString("hex"), "ffd9")
+    const markers = jpegMarkersUntilScan(cortoBuf)
+    assert.ok(markers.includes(0xc0), "falta el SOF0 (baseline)")
+    assert.ok(!markers.includes(0xc2), "el JPEG salió progresivo")
+  })
+
+  check("esmeralda: ancho del template a 2x y sin canal alfa", () => {
+    assert.equal(cortoMeta.format, "jpeg")
+    assert.equal(cortoMeta.width, TICKET_ESMERALDA_ANCHO_PX * 2)
+    assert.equal(cortoMeta.hasAlpha, false)
+    assert.ok(cortoMeta.height > cortoMeta.width, "el ticket es vertical")
+    assert.ok(cortoBuf.length > 10_000, `peso sospechoso: ${cortoBuf.length}`)
+  })
+
+  // El alto es DINÁMICO: crece con los renglones de la comanda.
+  const largo = await generarTicketEsmeraldaImagen(
+    {
+      ...ESM_DATOS,
+      folio: "ZZESM2",
+      items: Array.from({ length: 20 }, (_, indice) => ({
+        cantidad: "1",
+        nombre: `Artículo de prueba ${indice + 1}`,
+        precioUnitario: 10,
+        subtotal: 10,
+      })),
+      subtotal: 200,
+      total: 200,
+    },
+    "ticket-ZZESM2"
+  )
+  const largoBuf = await readFile(largo.filePath)
+  const largoMeta = await sharp(largoBuf).metadata()
+  await rm(largo.filePath, { force: true })
+
+  check("esmeralda: el alto crece con los renglones del pedido", () => {
+    // La escala de nitidez baja en comandas largas (2x → 1.5x → 1x), así que
+    // la comparación se hace en px CSS del documento.
+    const escalaCorto = cortoMeta.width / TICKET_ESMERALDA_ANCHO_PX
+    const escalaLargo = largoMeta.width / TICKET_ESMERALDA_ANCHO_PX
+    assert.ok([1, 1.5, 2].includes(escalaCorto), `escala corta: ${escalaCorto}`)
+    assert.ok([1, 1.5, 2].includes(escalaLargo), `escala larga: ${escalaLargo}`)
+    const altoCortoCss = cortoMeta.height / escalaCorto
+    const altoLargoCss = largoMeta.height / escalaLargo
+    assert.ok(
+      altoLargoCss > altoCortoCss + 400,
+      `20 renglones (${altoLargoCss}) deberían ser más altos que 2 (${altoCortoCss})`
+    )
+  })
+
+  const escapado = await generarTicketEsmeraldaImagen(
+    {
+      ...ESM_DATOS,
+      folio: "ZZESM3",
+      items: [{ cantidad: "1", nombre: 'Ana <"Pérez">', precioUnitario: 10, subtotal: 10 }],
+    },
+    "ticket-ZZESM3"
+  )
+  await rm(escapado.filePath, { force: true })
+  check("esmeralda: el flujo real genera sin lanzar con caracteres HTML", () => {
     assert.ok(escapado.filePath.endsWith(".jpg"))
   })
 }
