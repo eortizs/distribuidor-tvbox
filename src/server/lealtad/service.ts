@@ -3,10 +3,9 @@ import {
   invitacionVigente,
   parseRespuestaLealtad,
   textoBajaLealtad,
-  textoBienvenidaLealtad,
-  textoInvitacionLealtad,
   textoRechazoLealtad,
 } from "@/lib/lealtad"
+import { textoBienvenidaLealtadV2, textoInvitacionLealtadV2 } from "@/lib/recompensas"
 import {
   findActivePaymentOrdersByPayerPhone,
   type PaymentOrder,
@@ -18,6 +17,11 @@ import {
   enqueueWhatsAppForPhone,
 } from "@/server/whatsapp/service"
 import { normalizePaymentOrderPayerName } from "@/lib/links-pago"
+import {
+  nombreNegocioDelTenant,
+  puntosDeOrden,
+} from "@/server/recompensas/service"
+import { consultarSaldo, obtenerConfig } from "@/server/recompensas/repository"
 
 import {
   answerInvitation,
@@ -82,12 +86,23 @@ export async function maybeInviteLoyalty(order: PaymentOrder): Promise<void> {
     })
     if (!created) return
 
+    // v2: la invitación explica el programa de PUNTOS vigente (Recompensas).
+    // Lecturas best-effort: un fallo aquí degrada al texto sin puntos y
+    // jamás rompe la invitación.
+    const [config, abono] = await Promise.all([
+      obtenerConfig().catch(() => null),
+      puntosDeOrden(order.id),
+    ])
     const encolado = await enqueueWhatsAppForPhone({
       userId: order.creatorUserId,
       phone: order.payerPhone,
       kind: WHATSAPP_KIND_LOYALTY_INVITE,
       title: "Plan de Lealtad",
-      body: textoInvitacionLealtad(),
+      body: textoInvitacionLealtadV2({
+        puntosGanados: abono?.puntos ?? 0,
+        programaActivo: config?.activo === true,
+        mxnPorPunto: config?.mxnPorPunto ?? 10,
+      }),
     })
     if (!encolado) {
       console.error(
@@ -204,9 +219,26 @@ export async function maybeHandleLoyaltyReply(input: {
       updated,
       input
     )
+    if (respuesta !== "acepta") {
+      return { handled: true, texts: [textoRechazoLealtad()] }
+    }
+    // v2: la bienvenida explica la regla de puntos vigente (sin prometer
+    // «pronto»). Lecturas best-effort: fallo → texto genérico sin regla.
+    const [config, saldo, negocio] = await Promise.all([
+      obtenerConfig().catch(() => null),
+      consultarSaldo(member.phone).catch(() => null),
+      nombreNegocioDelTenant().catch(() => null),
+    ])
     return {
       handled: true,
-      texts: [respuesta === "acepta" ? textoBienvenidaLealtad() : textoRechazoLealtad()],
+      texts: [
+        textoBienvenidaLealtadV2({
+          negocio,
+          puntos: saldo?.puntos ?? 0,
+          mxnPorPunto: config?.mxnPorPunto ?? 10,
+          programaActivo: config?.activo === true,
+        }),
+      ],
     }
   } catch (error) {
     // Fallo de infraestructura: NO responder (el turno se pierde sin

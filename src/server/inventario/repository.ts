@@ -14,7 +14,7 @@ import {
   type ResumenInventario,
 } from "@/lib/inventario"
 import { esArticuloIdValido, patronBusqueda } from "@/lib/articulos"
-import { pool, withTransaction } from "@/server/db"
+import { type PoolClientLike, pool, withTransaction } from "@/server/db"
 import { AppError } from "@/server/umejson/types"
 
 /*
@@ -265,88 +265,104 @@ export async function registrarMovimiento(
   userId: string
 ): Promise<ResultadoMovimiento> {
   if (!esUuidValido(loteId)) throw loteNoEncontrado()
-  const resultado = await withTransaction(async (client) => {
-    const { rows } = await client.query(
-      `SELECT ${LOTE_COLUMNS}, ${CADUCIDAD_ISO} ${LOTE_FROM}
-        WHERE l.id = $1::uuid
-        FOR UPDATE OF l`,
-      [loteId]
-    )
-    if (rows.length === 0) throw loteNoEncontrado()
-    const vigente = loteDeRow(rows[0])
-
-    const antes = vigente.cantidad
-    let delta: number
-    let despues: number
-    if (input.kind === "entrada") {
-      delta = input.cantidad as number
-      despues = Math.round((antes + delta) * 1000) / 1000
-      if (despues > INVENTARIO_CANTIDAD_MAX) {
-        throw new AppError(
-          422,
-          "stock_limite",
-          "La cantidad resultante supera el tope por lote."
-        )
-      }
-    } else if (input.kind === "salida") {
-      const cantidad = input.cantidad as number
-      if (cantidad > antes) {
-        throw new AppError(
-          422,
-          "stock_insuficiente",
-          `El lote solo tiene ${antes.toLocaleString("es-MX")} unidades: no alcanza para una salida de ${cantidad.toLocaleString("es-MX")}.`,
-          { stock: antes }
-        )
-      }
-      delta = -cantidad
-      despues = Math.round((antes - cantidad) * 1000) / 1000
-    } else {
-      const objetivo = input.cantidadObjetivo as number
-      delta = Math.round((objetivo - antes) * 1000) / 1000
-      if (delta === 0) {
-        throw new AppError(
-          422,
-          "sin_cambios",
-          "El conteo físico coincide con la cantidad registrada: no hay nada que ajustar."
-        )
-      }
-      despues = objetivo
-    }
-
-    const insertado = await client.query(
-      `INSERT INTO inventory_movements
-         (lote_id, kind, delta, cantidad_antes, cantidad_despues, motivo, created_by)
-       VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid)
-       RETURNING id`,
-      [loteId, input.kind, delta, antes, despues, input.motivo, userId]
-    )
-    await client.query(
-      `UPDATE inventory_lots l
-          SET cantidad = $2, version = l.version + 1,
-              updated_by = $3::uuid, updated_at = now()
-        WHERE l.id = $1::uuid`,
-      [loteId, despues, userId]
-    )
-
-    const { rows: refrescadas } = await client.query(
-      `SELECT ${LOTE_COLUMNS}, ${CADUCIDAD_ISO} ${LOTE_FROM} WHERE l.id = $1::uuid`,
-      [loteId]
-    )
-    const { rows: movRows } = await client.query(
-      `SELECT m.*, ${CADUCIDAD_ISO}, l.articulo_id, l.lote, a.sku, a.nombre
-         FROM inventory_movements m
-         JOIN inventory_lots l ON l.id = m.lote_id
-         JOIN articulos a ON a.id = l.articulo_id
-        WHERE m.id = $1::uuid`,
-      [insertado.rows[0].id]
-    )
-    return {
-      lote: loteDeRow(refrescadas[0]),
-      movimiento: movimientoDeRow(movRows[0]),
-    }
-  })
+  const resultado = await withTransaction((client) =>
+    registrarMovimientoEnTx(client, loteId, input, userId)
+  )
   notifyInventarioChanged()
   return resultado
+}
+
+/**
+ * Cuerpo del movimiento SIN transacción propia ni realtime: lo reusa el
+ * canje de Recompensas para descontar stock dentro de SU transacción (una
+ * sola: puntos y kardex confirman juntos o no confirman nada). El llamador
+ * publica sus eventos realtime tras su propio COMMIT. NUNCA duplicar esta
+ * lógica: el CHECK de balance de la tabla es la red final.
+ */
+export async function registrarMovimientoEnTx(
+  client: PoolClientLike,
+  loteId: string,
+  input: MovimientoInput,
+  userId: string
+): Promise<ResultadoMovimiento> {
+  const { rows } = await client.query(
+    `SELECT ${LOTE_COLUMNS}, ${CADUCIDAD_ISO} ${LOTE_FROM}
+      WHERE l.id = $1::uuid
+      FOR UPDATE OF l`,
+    [loteId]
+  )
+  if (rows.length === 0) throw loteNoEncontrado()
+  const vigente = loteDeRow(rows[0])
+
+  const antes = vigente.cantidad
+  let delta: number
+  let despues: number
+  if (input.kind === "entrada") {
+    delta = input.cantidad as number
+    despues = Math.round((antes + delta) * 1000) / 1000
+    if (despues > INVENTARIO_CANTIDAD_MAX) {
+      throw new AppError(
+        422,
+        "stock_limite",
+        "La cantidad resultante supera el tope por lote."
+      )
+    }
+  } else if (input.kind === "salida") {
+    const cantidad = input.cantidad as number
+    if (cantidad > antes) {
+      throw new AppError(
+        422,
+        "stock_insuficiente",
+        `El lote solo tiene ${antes.toLocaleString("es-MX")} unidades: no alcanza para una salida de ${cantidad.toLocaleString("es-MX")}.`,
+        { stock: antes }
+      )
+    }
+    delta = -cantidad
+    despues = Math.round((antes - cantidad) * 1000) / 1000
+  } else {
+    const objetivo = input.cantidadObjetivo as number
+    delta = Math.round((objetivo - antes) * 1000) / 1000
+    if (delta === 0) {
+      throw new AppError(
+        422,
+        "sin_cambios",
+        "El conteo físico coincide con la cantidad registrada: no hay nada que ajustar."
+      )
+    }
+    despues = objetivo
+  }
+
+  const insertado = await client.query(
+    `INSERT INTO inventory_movements
+       (lote_id, kind, delta, cantidad_antes, cantidad_despues, motivo, created_by)
+     VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid)
+     RETURNING id`,
+    [loteId, input.kind, delta, antes, despues, input.motivo, userId]
+  )
+  await client.query(
+    `UPDATE inventory_lots l
+        SET cantidad = $2, version = l.version + 1,
+            updated_by = $3::uuid, updated_at = now()
+      WHERE l.id = $1::uuid`,
+    [loteId, despues, userId]
+  )
+
+  const { rows: refrescadas } = await client.query(
+    `SELECT ${LOTE_COLUMNS}, ${CADUCIDAD_ISO} ${LOTE_FROM} WHERE l.id = $1::uuid`,
+    [loteId]
+  )
+  const { rows: movRows } = await client.query(
+    `SELECT m.*, ${CADUCIDAD_ISO}, l.articulo_id, l.lote, a.sku, a.nombre
+       FROM inventory_movements m
+       JOIN inventory_lots l ON l.id = m.lote_id
+       JOIN articulos a ON a.id = l.articulo_id
+      WHERE m.id = $1::uuid`,
+    [insertado.rows[0].id]
+  )
+  return {
+    lote: loteDeRow(refrescadas[0]),
+    movimiento: movimientoDeRow(movRows[0]),
+  }
 }
 
 /** Kardex paginado: por lote, por artículo o todo el tenant. */

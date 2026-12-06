@@ -20,6 +20,7 @@ export type RealtimeKind =
   | "clients"
   | "articulos"
   | "inventario"
+  | "recompensas"
   | "entity"
   | "mp_order"
   | "payment_order"
@@ -99,6 +100,7 @@ const KIND_REGISTRY: Record<RealtimeKind, true> = {
   clients: true,
   articulos: true,
   inventario: true,
+  recompensas: true,
   entity: true,
   mp_order: true,
   payment_order: true,

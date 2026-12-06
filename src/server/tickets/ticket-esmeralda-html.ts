@@ -189,6 +189,8 @@ const ESTILOS = `:root{
   .totales .fila-total{padding-top:2px}
   .totales .etiqueta-total{font-size:15px;font-weight:800;letter-spacing:1.2px;color:var(--tinta);text-transform:uppercase}
   .totales .monto-total{font-size:25px;font-weight:800;color:var(--verde);letter-spacing:-.3px}
+  .totales .fila-puntos{padding-top:2px}
+  .totales .monto-puntos{font-size:16px;font-weight:800;color:var(--verde)}
 
   /* ===== Pie ===== */
   .pie{margin-top:24px;text-align:center}
@@ -255,6 +257,11 @@ export interface TicketEsmeraldaDatos {
   gracias: string
   lemaPie: string
   notaPie: string
+  /**
+   * Puntos ganados con esta compra (Recompensas). null/0 = la fila NO se
+   * imprime (el programa no abonó nada o está apagado).
+   */
+  puntosGanados?: number | null
 }
 
 function esc(valor: string | number): string {
@@ -306,6 +313,19 @@ export function renderTicketEsmeraldaHtml(d: TicketEsmeraldaDatos): string {
         <span class="cantidad">${esc(dineroTicketEsmeralda(d.iva.monto))}</span>
       </div>`
     : ""
+  // Puntos ganados (Recompensas): solo con abono > 0. El alto es dinámico,
+  // así que la fila puede crecer sin tocar el marco.
+  const puntos = Number.isFinite(d.puntosGanados)
+    ? Math.trunc(Number(d.puntosGanados))
+    : 0
+  const filaPuntos =
+    puntos > 0
+      ? `<hr>
+      <div class="fila fila-puntos">
+        <span class="etiqueta-total">Puntos ganados</span>
+        <span class="monto-puntos">+${esc(puntos.toLocaleString("es-MX"))}</span>
+      </div>`
+      : ""
   return `<!doctype html>
 <html lang="es">
 <head>
@@ -424,6 +444,7 @@ ${ESTILOS}
         <span class="etiqueta-total">Total</span>
         <span class="monto-total">${esc(dineroTicketEsmeralda(d.total))}${sufijo}</span>
       </div>
+      ${filaPuntos}
     </div>
   </section>
 

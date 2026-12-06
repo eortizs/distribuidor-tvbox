@@ -5,6 +5,7 @@ import {
   BoxesIcon,
   CalculatorIcon,
   ClapperboardIcon,
+  GiftIcon,
   ImageIcon,
   LandmarkIcon,
   ListTodoIcon,
@@ -210,6 +211,14 @@ export const MODULOS: Modulo[] = [
     href: "/modulos/inventario",
     modulo: "core",
     icon: BoxesIcon,
+  },
+  {
+    title: "Recompensas",
+    description:
+      "Programa de puntos del negocio: acumulan con cada pedido pagado, se canjean por artículos del catálogo en mostrador y se consultan por WhatsApp.",
+    href: "/modulos/recompensas",
+    modulo: "core",
+    icon: GiftIcon,
   },
   {
     title: "Distribuidores",

@@ -53,6 +53,7 @@ import {
 } from "./tenant-routing"
 import { createPairingLink, sealPairingLinks, type PairingLink } from "./pairing-link"
 import { parseRespuestaLealtad } from "@/lib/lealtad"
+import { parseConsultaRecompensas } from "@/lib/recompensas"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -272,6 +273,13 @@ async function handleConnectionUpdate(
     session.lastDisconnectCode = statusCode
     session.lastDisconnectAt = new Date().toISOString()
     session.lastDisconnectReason = boom?.output?.payload?.message ?? null
+    // DIAGNÓSTICO TEMPORAL (recompensas deploy 2026-12-05): bucle de cierre
+    // sin motivo visible tras el reload — quitar tras la causa raíz.
+    logInfo("whatsapp.close_diag", {
+      tenant: session.tenantId,
+      status_code: statusCode,
+      reason: session.lastDisconnectReason,
+    })
 
     if (statusCode === DisconnectReason.loggedOut) {
       session.qr = null
@@ -802,6 +810,56 @@ async function handleIncomingMessage(
           phone,
           text: respuesta,
           meta: { jid, source: "loyalty", tenant: session.tenantId },
+        })
+      }
+      return
+    }
+  }
+
+  /*
+   * RECOMPENSAS (consulta de saldo/catálogo): el mismo cuello ÚNICO, después
+   * de la respuesta de lealtad. Solo TEXTO con frase cerrada («puntos»,
+   * «recompensas», «saldo»…): con medios o texto libre el turno sigue su
+   * curso. El servicio falla cerrado — programa apagado o teléfono sin
+   * monedero ni fila de lealtad → handled:false, jamás secuestra la frase de
+   * un desconocido ni interpreta dígitos del menú de pago.
+   */
+  const recompensasText = extractText(m.message).trim()
+  if (
+    !extractMediaInfo(m.message) &&
+    parseConsultaRecompensas(recompensasText) &&
+    allowInbound(session, phone)
+  ) {
+    const [{ logWhatsAppMessageDetached }, { maybeHandleRecompensasQuery }] =
+      await Promise.all([
+        import("./service"),
+        import("@/server/recompensas/service"),
+      ])
+    const recompensas = await maybeHandleRecompensasQuery({
+      phone,
+      text: recompensasText,
+    }).catch((error: unknown) => {
+      log("recompensas_query", error)
+      return { handled: false, texts: [] as string[] }
+    })
+    if (recompensas.handled) {
+      logWhatsAppMessageDetached({
+        direction: "in",
+        userId: null,
+        phone,
+        text: recompensasText,
+        meta: { jid, rama: "recompensas", tenant: session.tenantId },
+      })
+      for (const respuesta of recompensas.texts) {
+        await sendTextToJid(session, jid, respuesta).catch(
+          (error: unknown) => log("recompensas_query_send", error)
+        )
+        logWhatsAppMessageDetached({
+          direction: "out",
+          userId: null,
+          phone,
+          text: respuesta,
+          meta: { jid, source: "recompensas", tenant: session.tenantId },
         })
       }
       return

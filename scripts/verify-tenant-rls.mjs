@@ -61,6 +61,11 @@ const TABLES = [
   "inventory_movements",
   "affiliates",
   "loyalty_members",
+  "recompensas_config",
+  "recompensas_exclusiones",
+  "recompensas_catalogo",
+  "recompensas_monedero",
+  "recompensas_movimientos",
   "tenants",
 ]
 

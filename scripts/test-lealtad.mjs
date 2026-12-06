@@ -17,13 +17,16 @@ import assert from "node:assert/strict"
 const {
   parseRespuestaLealtad,
   invitacionVigente,
-  textoInvitacionLealtad,
-  textoBienvenidaLealtad,
   textoRechazoLealtad,
   textoBajaLealtad,
   LEALTAD_INVITACION_VERSION,
   LEALTAD_INVITACION_TTL_DIAS,
 } = await import("../src/lib/lealtad.ts")
+
+const {
+  textoInvitacionLealtadV2,
+  textoBienvenidaLealtadV2,
+} = await import("../src/lib/recompensas.ts")
 
 let passed = 0
 
@@ -155,33 +158,78 @@ check("TTL: fecha inválida NO está vigente (fail-closed)", () => {
 /* ------------------------------- textos ---------------------------------- */
 
 check("constantes de dominio expuestas", () => {
-  assert.equal(LEALTAD_INVITACION_VERSION, "v1")
+  assert.equal(LEALTAD_INVITACION_VERSION, "v2")
   assert.equal(LEALTAD_INVITACION_TTL_DIAS, 30)
 })
 
-check("invitación: ofrece las opciones 1 y 2 con sus etiquetas", () => {
-  const texto = textoInvitacionLealtad()
+/*
+ * v2 (2026-12): la invitación y la bienvenida viven en
+ * `src/lib/recompensas.ts` (textoInvitacionLealtadV2/textoBienvenidaLealtadV2)
+ * porque explican la regla del programa de puntos — la fuente única.
+ */
+
+check("invitación v2: ofrece las opciones 1 y 2 con sus etiquetas", () => {
+  const texto = textoInvitacionLealtadV2({
+    puntosGanados: 0,
+    programaActivo: false,
+    mxnPorPunto: 10,
+  })
   assert.match(texto, /\*1\* - Sí, quiero unirme/)
   assert.match(texto, /\*2\* - No, gracias/)
   assert.match(texto, /Responde con el número de tu opción/)
 })
 
-check("invitación: opcional y sin promesa de beneficios concretos", () => {
-  const texto = textoInvitacionLealtad()
-  assert.match(texto, /Es opcional/)
-  assert.doesNotMatch(texto, /puntos/i)
+check("invitación v2 activa: opcional; menciona puntos solo si ganó", () => {
+  const con = textoInvitacionLealtadV2({
+    puntosGanados: 12,
+    programaActivo: true,
+    mxnPorPunto: 10,
+  })
+  assert.match(con, /Es opcional/)
+  assert.match(con, /12 puntos/)
+
+  const sin = textoInvitacionLealtadV2({
+    puntosGanados: 0,
+    programaActivo: true,
+    mxnPorPunto: 10,
+  })
+  assert.match(sin, /Es opcional/)
+  assert.doesNotMatch(sin, /ganaste/)
 })
 
-check("bienvenida: pide guardar el contacto", () => {
-  assert.match(textoBienvenidaLealtad(), /Guárdanos como contacto/)
+check("bienvenida v2: pide guardar el contacto y menciona BAJA", () => {
+  const texto = textoBienvenidaLealtadV2({
+    negocio: "Miscelánea",
+    puntos: 5,
+    mxnPorPunto: 10,
+    programaActivo: true,
+  })
+  assert.match(texto, /Guárdanos como contacto/)
+  assert.match(texto, /\*BAJA\*/)
 })
 
-check("bienvenida: promete más información pronto", () => {
-  assert.match(textoBienvenidaLealtad(), /Muy pronto/)
+check("bienvenida v2 activa: explica la regla y ya NO promete «pronto»", () => {
+  const texto = textoBienvenidaLealtadV2({
+    negocio: "Miscelánea",
+    puntos: 25,
+    mxnPorPunto: 10,
+    programaActivo: true,
+  })
+  assert.match(texto, /\$10\.00/)
+  assert.match(texto, /25 puntos/)
+  assert.match(texto, /\*PUNTOS\*/)
+  assert.doesNotMatch(texto, /pronto/i)
 })
 
-check("bienvenida: menciona BAJA como salida", () => {
-  assert.match(textoBienvenidaLealtad(), /\*BAJA\*/)
+check("bienvenida v2 apagada: sin regla concreta ni promesa de fecha", () => {
+  const texto = textoBienvenidaLealtadV2({
+    negocio: "Miscelánea",
+    puntos: 0,
+    mxnPorPunto: 10,
+    programaActivo: false,
+  })
+  assert.doesNotMatch(texto, /\$10\.00/)
+  assert.match(texto, /BAJA/)
 })
 
 check("rechazo: cierra sin mensajes futuros", () => {

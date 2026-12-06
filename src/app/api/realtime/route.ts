@@ -92,6 +92,10 @@ function inScope(scope: SessionScope, event: RealtimeEvent): boolean {
     // el refetch ya llega filtrado por RLS.
     case "inventario":
       return true
+    // Recompensas del tenant (regla, catálogo, monederos, kardex de puntos):
+    // compartido como inventario — el refetch ya llega filtrado por RLS.
+    case "recompensas":
+      return true
     case "expenses":
       return event.distribuidorId === scope.userId
     // Usuarios/permisos: solo los que tocan la propia cuenta.

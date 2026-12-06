@@ -1,6 +1,7 @@
 import { pool } from "@/server/db"
 import { cantidadTexto, totalDeLineas, type NotaDigitalLinea } from "@/lib/nota-digital"
 import { findTenantById } from "@/server/tenant/context"
+import { puntosDeOrden } from "@/server/recompensas/service"
 
 import {
   generarTicketEsmeraldaImagen,
@@ -110,7 +111,8 @@ function metodoPagoDelTicket(order: PaymentOrder): string {
 /** Datos del ticket de ESMERALDA: el pedido desglosado renglón por renglón. */
 export function datosTicketEsmeralda(
   order: PaymentOrder,
-  lineas: NotaDigitalLinea[]
+  lineas: NotaDigitalLinea[],
+  puntosGanados: number | null = null
 ): TicketEsmeraldaDatos {
   const instante = instanteDelTicket(order)
   // El TOTAL es SIEMPRE el monto de la orden (lo depositado). El subtotal es
@@ -146,13 +148,15 @@ export function datosTicketEsmeralda(
     moneda: "MXN",
     metodoPago: metodoPagoDelTicket(order),
     estado: "Pagado",
+    puntosGanados,
   }
 }
 
 /** Datos del ticket de FlujoTV (resto de tenants): resumen sin desglose. */
 export async function datosTicketFlujo(
   order: PaymentOrder,
-  lineas: NotaDigitalLinea[]
+  lineas: NotaDigitalLinea[],
+  puntosGanados: number | null = null
 ): Promise<TicketCompraDatos> {
   const instante = instanteDelTicket(order)
   return {
@@ -171,6 +175,7 @@ export async function datosTicketFlujo(
     tagline: order.creatorUsername?.trim() || "SPEILink",
     gracias: "¡Gracias por tu compra!",
     equipo: "SPEILink",
+    puntosGanados,
   }
 }
 
@@ -209,11 +214,19 @@ export async function generarTicketDeNota(
   }
   const nombreBase = `ticket-${order.id}`
   const tenant = await findTenantById(order.tenantId).catch(() => null)
+  // Puntos ganados (Recompensas): lectura BEST-EFFORT del ledger — las dos
+  // vías (WhatsApp y «Ver ticket») pintan el MISMO documento porque ambos
+  // pasan por aquí, no por parámetros desde un solo disparador.
+  const abono = await puntosDeOrden(order.id)
+  const puntosGanados = abono && abono.puntos > 0 ? abono.puntos : null
   if (tenant?.slug === TICKET_ESMERALDA_SLUG) {
     return generarTicketEsmeraldaImagen(
-      datosTicketEsmeralda(order, lineas),
+      datosTicketEsmeralda(order, lineas, puntosGanados),
       nombreBase
     )
   }
-  return generarTicketImagen(await datosTicketFlujo(order, lineas), nombreBase)
+  return generarTicketImagen(
+    await datosTicketFlujo(order, lineas, puntosGanados),
+    nombreBase
+  )
 }

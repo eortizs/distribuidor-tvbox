@@ -1,17 +1,19 @@
 /*
- * Plan de LEALTAD — fase de captación (Pedidos): dominio PURO del alta de
- * miembros por WhatsApp. La invitación se engancha a la entrega del ticket
- * de compra de una nota digital pagada (solo `origin='nota'`), la respuesta
- * del pagador (`1`/`2`/`baja`/`stop`) es el consentimiento y el panel la
- * lista en solo lectura. Sin puntos, sin beneficios, sin redenciones: nada
- * de este módulo promete montos ni ventajas concretas.
+ * Plan de LEALTAD — consentimiento por WhatsApp tras el pago de Pedidos.
+ * La invitación se engancha a la entrega del ticket de compra de una nota
+ * digital pagada (solo `origin='nota'`), la respuesta del pagador
+ * (`1`/`2`/`baja`/`stop`) es el consentimiento y el panel la lista en solo
+ * lectura. El programa de PUNTOS vive en `src/lib/recompensas.ts`
+ * (módulo Recompensas): aquí solo regula el consentimiento de los mensajes.
  *
  * Sin imports de runtime: lo consumen el servicio de lealtad, el gateway de
  * WhatsApp y las pruebas Node-directo (`node scripts/test-lealtad.mjs`).
  */
 
-/** Versión del texto de invitación (trazabilidad de la fila invitada). */
-export const LEALTAD_INVITACION_VERSION = "v1"
+/** Versión del texto de invitación (trazabilidad de la fila invitada).
+ *  v2 (2026-12): la invitación/bienvenida explican el programa de PUNTOS
+ *  vigente (Recompensas) y dejan de prometer «pronto». */
+export const LEALTAD_INVITACION_VERSION = "v2"
 
 /** Vigencia de la invitación sin responder (días): vencida, silencio. */
 export const LEALTAD_INVITACION_TTL_DIAS = 30
@@ -73,32 +75,12 @@ export function invitacionVigente(invitedAt: Date | string, now: Date): boolean 
 /*                Textos deterministas del canal (es-MX)                       */
 /* -------------------------------------------------------------------------- */
 
-/** Invitación: llega por la cola (kind `loyalty_invite`) tras el ticket. */
-export function textoInvitacionLealtad(): string {
-  return [
-    "¡Gracias por tu compra! 🙌",
-    "",
-    "Te queremos invitar a nuestro *Plan de Lealtad*: recibirás por este mismo WhatsApp promociones, avisos, ofertas y fechas especiales. Es opcional y no cambia nada de tu compra.",
-    "",
-    "Responde con el número de tu opción:",
-    "",
-    "*1* - Sí, quiero unirme",
-    "*2* - No, gracias",
-  ].join("\n")
-}
-
-/** Bienvenida: un solo mensaje con los tres puntos (contacto, pronto, BAJA). */
-export function textoBienvenidaLealtad(): string {
-  return [
-    "¡Bienvenido(a) a nuestro *Plan de Lealtad*! 🎉",
-    "",
-    "1. *Guárdanos como contacto*: agrega este número a tu agenda con el nombre del negocio. Así siempre sabrás quién te escribe y podremos seguir en contacto.",
-    "",
-    "2. Muy pronto te enviaremos aquí mismo más información del plan: cómo funcionan los puntos, los beneficios y las redenciones.",
-    "",
-    "3. Cuando quieras dejar de recibir estos mensajes, escribe *BAJA* y te damos de baja al instante.",
-  ].join("\n")
-}
+/*
+ * Invitación y bienvenida: VIVEN en `src/lib/recompensas.ts`
+ * (`textoInvitacionLealtadV2` / `textoBienvenidaLealtadV2`) porque explican
+ * la regla del programa de puntos — fuente única, sin copias. Aquí quedan
+ * solo los textos que no dependen del programa.
+ */
 
 /** Rechazo: la compra queda igual; nunca más se le invita. */
 export function textoRechazoLealtad(): string {

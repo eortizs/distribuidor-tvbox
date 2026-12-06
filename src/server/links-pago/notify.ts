@@ -6,6 +6,7 @@ import { formatearNotaDigital } from "@/lib/nota-digital"
 import { itemsDeNota } from "@/server/nota-digital/repository"
 import { generarTicketDeNota } from "@/server/tickets/nota"
 import { maybeInviteLoyalty } from "@/server/lealtad/service"
+import { acreditarPuntosDeOrdenQuiet } from "@/server/recompensas/service"
 
 import type { PaymentOrder } from "./repository"
 
@@ -86,6 +87,13 @@ export async function entregarTicketCompraAlPagador(
 ): Promise<void> {
   if (!order.payerPhone) return
   const lineas = await itemsDeNota(order.id).catch(() => [])
+  // ACREDITACIÓN DE PUNTOS: ANTES de generar el ticket para que el documento
+  // muestre los puntos ganados. Es el CUELLO ÚNICO de las tres vías de
+  // confirmación (depósito, tarjeta y aprobación manual) y ya corre bajo
+  // runWithTenant del tenant de la orden. La acreditación es idempotente
+  // (índice único por orden) y `...Quiet` jamás lanza: un fallo del programa
+  // de puntos no rompe el ticket ni el aviso.
+  await acreditarPuntosDeOrdenQuiet(order)
   try {
     const imagen = await generarTicketDeNota(order, lineas)
     // Awaited: el INSERT de la invitación (abajo) debe quedar DESPUÉS del

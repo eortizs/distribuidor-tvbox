@@ -14,6 +14,7 @@ export type RealtimeKind =
   | "clients"
   | "articulos"
   | "inventario"
+  | "recompensas"
   | "entity"
   | "mp_order"
   | "payment_order"
@@ -61,6 +62,7 @@ const KINDS: RealtimeKind[] = [
   "clients",
   "articulos",
   "inventario",
+  "recompensas",
   "entity",
   "mp_order",
   "payment_order",

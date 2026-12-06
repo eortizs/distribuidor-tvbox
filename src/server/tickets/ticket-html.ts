@@ -47,6 +47,12 @@ export interface TicketCompraDatos {
   tagline: string
   gracias: string
   equipo: string
+  /**
+   * Puntos ganados con esta compra (Recompensas). null/0 = el programa no
+   * abonó nada y la fila NO se imprime: el marco de este ticket es de altura
+   * FIJA con margen justo para UNA fila adicional.
+   */
+  puntosGanados?: number | null
 }
 
 function esc(valor: string): string {
@@ -66,6 +72,21 @@ export const TICKET_ALTO_PX = 1080
 
 export function renderTicketHtml(d: TicketCompraDatos): string {
   const monto = `$${esc(d.total)} ${esc(d.moneda)}`.trim()
+  // Fila de puntos: SOLO con abono > 0 (el marco fijo tiene margen para una
+  // fila más; el valor va con elipsis como el resto).
+  const puntos = Number.isFinite(d.puntosGanados)
+    ? Math.trunc(Number(d.puntosGanados))
+    : 0
+  const filaPuntos =
+    puntos > 0
+      ? `<li>
+        <span class="icono" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2.6l2.5 5.4 5.9.7-4.4 4 1.2 5.8L12 15.6l-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z"/></svg>
+        </span>
+        <span class="etiqueta">Puntos ganados</span>
+        <span class="valor">+${esc(puntos.toLocaleString("es-MX"))}</span>
+      </li>`
+      : ""
   return `<!doctype html>
 <html lang="es">
 <head>
@@ -227,6 +248,7 @@ export function renderTicketHtml(d: TicketCompraDatos): string {
           <span>${esc(d.estado)}</span>
         </span>
       </li>
+      ${filaPuntos}
     </ul>
 
     <section class="total">
