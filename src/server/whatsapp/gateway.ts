@@ -54,6 +54,7 @@ import {
 import { createPairingLink, sealPairingLinks, type PairingLink } from "./pairing-link"
 import { parseRespuestaLealtad } from "@/lib/lealtad"
 import { parseConsultaRecompensas } from "@/lib/recompensas"
+import { parseSolicitudAfiliacion } from "@/lib/recompensas-afiliacion"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -860,6 +861,56 @@ async function handleIncomingMessage(
           phone,
           text: respuesta,
           meta: { jid, source: "recompensas", tenant: session.tenantId },
+        })
+      }
+      return
+    }
+  }
+
+  /*
+   * AFILIACIÓN VOLUNTARIA por QR (`<negocio>.recompensas.club`): el mismo
+   * cuello ÚNICO, después de los interceptores de lealtad y recompensas y
+   * antes de resolver usuario — cubre los cuatro caminos (legacy/negocio ×
+   * usuario/pagador). Solo TEXTO con la frase CERRADA («Hola, quiero
+   * unirme al programa de recompensas de …»): con medios o cualquier otro
+   * texto el turno sigue su curso (jamás secuestra adjuntos ni la frase de
+   * un desconocido que no pidió afiliarse). Corre bajo runWithTenant de la
+   * sesión: la fila es del negocio cuyo QR se escaneó.
+   */
+  const afiliacionText = extractText(m.message).trim()
+  const solicitudAfiliacion = parseSolicitudAfiliacion(afiliacionText)
+  if (solicitudAfiliacion && !extractMediaInfo(m.message) && allowInbound(session, phone)) {
+    const [{ logWhatsAppMessageDetached }, { maybeHandleAfiliacion }] =
+      await Promise.all([
+        import("./service"),
+        import("@/server/lealtad/afiliacion"),
+      ])
+    const afiliacion = await maybeHandleAfiliacion({
+      phone,
+      text: solicitudAfiliacion,
+      pushName: m.pushName,
+    }).catch((error: unknown) => {
+      log("afiliacion_qr", error)
+      return { handled: false, texts: [] as string[] }
+    })
+    if (afiliacion.handled) {
+      logWhatsAppMessageDetached({
+        direction: "in",
+        userId: null,
+        phone,
+        text: solicitudAfiliacion,
+        meta: { jid, rama: "afiliacion_qr", tenant: session.tenantId },
+      })
+      for (const respuesta of afiliacion.texts) {
+        await sendTextToJid(session, jid, respuesta).catch(
+          (error: unknown) => log("afiliacion_qr_send", error)
+        )
+        logWhatsAppMessageDetached({
+          direction: "out",
+          userId: null,
+          phone,
+          text: respuesta,
+          meta: { jid, source: "afiliacion_qr", tenant: session.tenantId },
         })
       }
       return

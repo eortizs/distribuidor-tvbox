@@ -8,6 +8,8 @@
 import assert from "node:assert/strict"
 
 import {
+  afiliacionHostForSlug,
+  afiliacionSlugDeHost,
   isValidTenantSlug,
   resolveTenantHost,
   tenantHostForSlug,
@@ -90,6 +92,61 @@ withEnv({ NODE_ENV: "production", TENANT_HOST_ROUTING: undefined, HOST_SLUG_PREF
     assert.deepEqual(resolveTenantHost(""), { kind: "unknown" })
   })
 
+  check("el sitio de marketing resuelve `marketing` (apex y www)", () => {
+    assert.deepEqual(resolveTenantHost("people-rewards.com"), { kind: "marketing" })
+    assert.deepEqual(resolveTenantHost("www.people-rewards.com"), { kind: "marketing" })
+    assert.deepEqual(resolveTenantHost("people-rewards.com:443"), { kind: "marketing" })
+    // Cualquier otra ruta del host NO existe: el proxy responde 404 neutro.
+    assert.deepEqual(resolveTenantHost("login.people-rewards.com"), { kind: "unknown" })
+  })
+
+  check("el apex del QR de afiliación resuelve `rewards` (apex y www)", () => {
+    assert.deepEqual(resolveTenantHost("recompensas.club"), { kind: "rewards" })
+    assert.deepEqual(resolveTenantHost("www.recompensas.club"), { kind: "rewards" })
+    assert.deepEqual(resolveTenantHost("recompensas.club:8443"), { kind: "rewards" })
+  })
+
+  check("subdominio de negocio del QR: rewards-tenant solo con slug válido", () => {
+    assert.deepEqual(resolveTenantHost("tvbox.recompensas.club"), {
+      kind: "rewards-tenant",
+      slug: "tvbox",
+    })
+    assert.deepEqual(resolveTenantHost("esmeralda.recompensas.club"), {
+      kind: "rewards-tenant",
+      slug: "esmeralda",
+    })
+    // Reservados y slugs malformados: unknown (fail-closed). `www` es el
+    // apex por diseño (gana antes del parseo de slug), como `platform` en
+    // los tenants de spei.link.
+    for (const reserved of RESERVED_TENANT_SLUGS) {
+      if (reserved === "www") {
+        assert.deepEqual(resolveTenantHost(`${reserved}.recompensas.club`), {
+          kind: "rewards",
+        }, reserved)
+        continue
+      }
+      assert.deepEqual(
+        resolveTenantHost(`${reserved}.recompensas.club`),
+        { kind: "unknown" },
+        reserved
+      )
+    }
+    assert.deepEqual(resolveTenantHost("-arranque.recompensas.club"), { kind: "unknown" })
+    assert.deepEqual(resolveTenantHost("Final-.recompensas.club"), { kind: "unknown" })
+    // Multi-label: <a>.<b>.recompensas.club jamás es un negocio.
+    assert.deepEqual(resolveTenantHost("a.b.recompensas.club"), { kind: "unknown" })
+    // El apex no es un slug.
+    assert.deepEqual(resolveTenantHost("recompensas.club"), { kind: "rewards" })
+  })
+
+  check("los hosts nuevos no alteran spei.link, plataforma, tenants ni legado", () => {
+    assert.deepEqual(resolveTenantHost("spei.link"), { kind: "short" })
+    assert.deepEqual(resolveTenantHost("platform.spei.link"), { kind: "platform" })
+    assert.deepEqual(resolveTenantHost("distribuidor-tvbox.people-ia.com"), { kind: "legacy" })
+    assert.deepEqual(resolveTenantHost("donpolo.spei.link"), { kind: "tenant", slug: "donpolo" })
+    assert.deepEqual(resolveTenantHost("www.spei.link"), { kind: "unknown" })
+  })
+
   check("slugs válidos según la regla del catálogo", () => {
     assert.ok(isValidTenantSlug("donpolo"))
     assert.ok(isValidTenantSlug("a1b"))
@@ -102,6 +159,22 @@ withEnv({ NODE_ENV: "production", TENANT_HOST_ROUTING: undefined, HOST_SLUG_PREF
 
   check("host de tenant con prefijo vacío", () => {
     assert.equal(tenantHostForSlug("donpolo"), "donpolo.spei.link")
+  })
+
+  check("el host del QR de afiliación es ida y vuelta con su slug (prefijo vacío)", () => {
+    assert.equal(afiliacionHostForSlug("esmeralda"), "esmeralda.recompensas.club")
+    assert.equal(afiliacionSlugDeHost("esmeralda.recompensas.club"), "esmeralda")
+    // Lo que NO es un negocio: apex, www, multi-label, reservado u otro dominio.
+    for (const host of [
+      "recompensas.club",
+      "www.recompensas.club",
+      "a.b.recompensas.club",
+      "api.recompensas.club",
+      "esmeralda.spei.link",
+      "",
+    ]) {
+      assert.equal(afiliacionSlugDeHost(host), null, host)
+    }
   })
 })
 
@@ -119,6 +192,20 @@ withEnv({ NODE_ENV: "production", HOST_SLUG_PREFIX: "dev-" }, () => {
   check("staging: host de tenant lleva prefijo", () => {
     assert.equal(tenantHostForSlug("donpolo"), "dev-donpolo.spei.link")
   })
+
+  check("staging: el QR de afiliación lleva el prefijo y su host resuelve de vuelta", () => {
+    // El link que pinta el panel del negocio es el que el proxy resuelve.
+    assert.equal(afiliacionHostForSlug("esmeralda"), "dev-esmeralda.recompensas.club")
+    assert.deepEqual(resolveTenantHost(afiliacionHostForSlug("esmeralda")), {
+      kind: "rewards-tenant",
+      slug: "esmeralda",
+    })
+    // Un subdominio sin el prefijo no existe en staging.
+    assert.deepEqual(resolveTenantHost("esmeralda.recompensas.club"), { kind: "unknown" })
+    assert.equal(afiliacionSlugDeHost("esmeralda.recompensas.club"), null)
+    // El apex del dominio no lleva prefijo.
+    assert.deepEqual(resolveTenantHost("recompensas.club"), { kind: "rewards" })
+  })
 })
 
 // --- Interruptor de emergencia ---------------------------------------------
@@ -126,6 +213,14 @@ withEnv({ TENANT_HOST_ROUTING: "off" }, () => {
   check("TENANT_HOST_ROUTING=off trata todo como legado", () => {
     assert.deepEqual(resolveTenantHost("donpolo.spei.link"), { kind: "legacy" })
     assert.deepEqual(resolveTenantHost("spei.link"), { kind: "legacy" })
+  })
+
+  check("con routing apagado, marketing y QR siguen resolviéndose (no son tenancy)", () => {
+    assert.deepEqual(resolveTenantHost("people-rewards.com"), { kind: "marketing" })
+    assert.deepEqual(resolveTenantHost("tvbox.recompensas.club"), {
+      kind: "rewards-tenant",
+      slug: "tvbox",
+    })
   })
 })
 

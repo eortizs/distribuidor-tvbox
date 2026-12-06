@@ -145,6 +145,69 @@ export async function answerInvitation(input: {
 }
 
 /**
+ * Alta VOLUNTARIA por QR de afiliación (`<negocio>.recompensas.club`): el
+ * cliente escaneó y envió la solicitud él mismo — eso ES el consentimiento.
+ * Un solo INSERT ... ON CONFLICT DO NOTHING cubre el alta nueva y deja la
+ * decisión del conflicto al llamador (que re-lee la fila y aplica las reglas
+ * por estado: invited → active, declined → reactiva, unsubscribed →
+ * reactiva SOLO por esta frase explícita, active → idempotente).
+ * REGLA del repo: todo valor por placeholder y RETURNING obligatorio.
+ */
+export async function insertarAfiliacionVoluntaria(input: {
+  phone: string
+  version: string
+  answerText: string
+  name: string | null
+}): Promise<LoyaltyMember | null> {
+  const result = await pool.query<Record<string, unknown>>(
+    `INSERT INTO loyalty_members
+       (phone, owner_user_id, invitation_order_id, invitation_version,
+        status, answered_at, answer_text, consent_at, name)
+     VALUES ($1, NULL, NULL, $2, 'active', now(), $3, now(), $4)
+     ON CONFLICT (tenant_id, phone) DO NOTHING
+     RETURNING ${SELECT_COLUMNS}`,
+    [input.phone, input.version, input.answerText.slice(0, 200), input.name]
+  )
+  return result.rows[0] ? mapMember(result.rows[0]) : null
+}
+
+/**
+ * Reactiva o confirma la afiliación de una fila que NO está activa
+ * (invited → active por iniciativa propia; declined → reactiva: lo pidió
+ * explícitamente escaneando el QR; unsubscribed → reactiva SOLO con esta
+ * frase explícita y queda en `answer_text`/log). 0 filas = carrera → el
+ * llamador re-lee. El nombre del perfil solo se rellena si estaba vacío.
+ */
+export async function reactivarAfiliacion(input: {
+  phone: string
+  version: string
+  answerText: string
+  name: string | null
+}): Promise<LoyaltyMember | null> {
+  const result = await pool.query<Record<string, unknown>>(
+    `UPDATE loyalty_members
+        SET status = 'active',
+            answered_at = now(),
+            answer_text = $2,
+            consent_at = COALESCE(consent_at, now()),
+            unsubscribed_at = NULL,
+            invitation_version = $3,
+            name = COALESCE(name, $4),
+            updated_at = now()
+      WHERE phone = ANY($1)
+        AND status IN ('invited','declined','unsubscribed')
+      RETURNING ${SELECT_COLUMNS}`,
+    [
+      phoneVariants(input.phone),
+      input.answerText.slice(0, 200),
+      input.version,
+      input.name,
+    ]
+  )
+  return result.rows[0] ? mapMember(result.rows[0]) : null
+}
+
+/**
  * BAJA (BAJA/STOP) desde 'invited' o 'active': cambio de estado (sin DELETE
  * en la tabla). 0 filas = ya estaba declined/unsubscribed → silencio.
  */

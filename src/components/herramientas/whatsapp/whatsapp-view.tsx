@@ -689,6 +689,21 @@ export function WhatsAppView({
         size: 110,
       },
       {
+        accessorKey: "invitationOrderId",
+        id: "invitationOrderId",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Origen" />
+        ),
+        cell: ({ row }) => (
+          // Afiliación voluntaria por QR (sin nota que invitó) vs captación
+          // por compra (la invitación nació al pagar una nota digital).
+          <span className="text-muted-foreground text-xs">
+            {row.original.invitationOrderId ? "Compra" : "Afiliación por QR"}
+          </span>
+        ),
+        size: 130,
+      },
+      {
         accessorKey: "invitedAt",
         id: "invitedAt",
         header: ({ column }) => (

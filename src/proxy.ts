@@ -19,7 +19,11 @@ import {
   type TenantModule,
 } from "@/lib/tenant-modules"
 import { findTenantBySlug } from "@/server/tenant/context"
-import { resolveTenantHost, type TenantHost } from "@/server/tenant/hosts"
+import {
+  isValidTenantSlug,
+  resolveTenantHost,
+  type TenantHost,
+} from "@/server/tenant/hosts"
 
 const SESSION_COOKIE = "reseller_session"
 const PUBLIC_PATHS = new Set(["/login", "/register", "/onboarding/continuar"])
@@ -172,6 +176,48 @@ export async function proxy(request: NextRequest) {
   }
 
   const resolvedHost = resolveTenantHost(host)
+
+  // Sitio de marketing de People Rewards (people-rewards.com): reescritura
+  // interna a /people-rewards ANTES del gate de sesión — el visitante es
+  // público y jamás debe ver /login. SOLO existen tres rutas (`/`,
+  // `/privacidad`, `/terminos`): cualquier otra devuelve 404 neutro, el
+  // panel nunca se sirve en este dominio.
+  if (resolvedHost.kind === "marketing") {
+    const { pathname } = request.nextUrl
+    if (pathname === "/" || pathname === "/privacidad" || pathname === "/terminos") {
+      const url = request.nextUrl.clone()
+      url.pathname = `/people-rewards${pathname === "/" ? "" : pathname}`
+      return NextResponse.rewrite(url)
+    }
+    return neutral404()
+  }
+
+  // QR de afiliación (recompensas.club): el apex sirve la página mínima
+  // (`/` → redirect a people-rewards.com, `/privacidad` → aviso del
+  // programa) y `<slug>.recompensas.club` reescribe a `/recompensas/<slug>`
+  // (el shortener de afiliación del negocio). La forma del slug ya la
+  // validó resolveTenantHost (fuente única); re-verificarla aquí es defensa
+  // en profundidad por el mismo motivo que los links: un segmento
+  // malformado lanzaría URIError → 500 en el handler. Rutas extra o
+  // basura ⇒ 404 neutro.
+  if (resolvedHost.kind === "rewards" || resolvedHost.kind === "rewards-tenant") {
+    const { pathname } = request.nextUrl
+    if (resolvedHost.kind === "rewards") {
+      if (pathname === "/" || pathname === "/privacidad") {
+        const url = request.nextUrl.clone()
+        url.pathname = `/recompensas${pathname === "/" ? "" : pathname}`
+        return NextResponse.rewrite(url)
+      }
+      return neutral404()
+    }
+    const slug = resolvedHost.slug
+    if (pathname === "/" && isValidTenantSlug(slug)) {
+      const url = request.nextUrl.clone()
+      url.pathname = `/recompensas/${slug}`
+      return NextResponse.rewrite(url)
+    }
+    return neutral404()
+  }
 
   // Fail-closed: host desconocido (o slug inexistente/reservado) en
   // producción ⇒ 404 neutro; jamás sirve el panel en un host ajeno.

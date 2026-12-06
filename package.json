@@ -23,7 +23,7 @@
     "@tanstack/react-table": "^9.3.1",
     "@tanstack/react-virtual": "^3.14.20",
     "@vercel/connect": "2.5.2",
-    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "@whiskeysockets/baileys": "^7.1.0",
     "ai": "^7.0.148",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",

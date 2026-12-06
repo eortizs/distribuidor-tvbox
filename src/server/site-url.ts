@@ -32,3 +32,25 @@ export function shortLinkHost(): string {
     return "spei.link"
   }
 }
+
+/**
+ * URL pública del sitio de marketing de People Rewards:
+ * `PEOPLE_REWARDS_BASE_URL` normalizada y, si no existe, el dominio de
+ * producción. La usan el sitio prerenderizado (metadataBase), la tarjeta OG
+ * del QR de afiliación y el apex de `recompensas.club`.
+ */
+export function peopleRewardsBaseUrl(): string {
+  return (
+    process.env.PEOPLE_REWARDS_BASE_URL?.trim() || "https://people-rewards.com"
+  ).replace(/\/+$/, "")
+}
+
+/**
+ * URL pública del dominio del QR de afiliación: `REWARDS_LINK_BASE_URL`
+ * normalizada y, si no existe, el dominio de producción.
+ */
+export function rewardsLinkBaseUrl(): string {
+  return (
+    process.env.REWARDS_LINK_BASE_URL?.trim() || "https://recompensas.club"
+  ).replace(/\/+$/, "")
+}

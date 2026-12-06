@@ -7,6 +7,9 @@
  * | `platform.spei.link`                        | `platform`          |
  * | `distribuidor-tvbox.people-ia.com` (legacy) | `legacy`            |
  * | `<slug>.spei.link`                          | `tenant:<slug>`     |
+ * | `people-rewards.com` (y `www.`)             | `marketing`         |
+ * | `recompensas.club` (y `www.`)               | `rewards`           |
+ * | `<slug>.recompensas.club`                   | `rewards-tenant`    |
  * | cualquier otro                              | producción: fail-closed (`unknown`); no-producción: `legacy` |
  *
  * En staging (`HOST_SLUG_PREFIX=dev-`) los tenants de prueba son
@@ -20,6 +23,9 @@ export type TenantHost =
   | { kind: "platform" }
   | { kind: "legacy" }
   | { kind: "tenant"; slug: string }
+  | { kind: "marketing" }
+  | { kind: "rewards" }
+  | { kind: "rewards-tenant"; slug: string }
   | { kind: "unknown" }
 
 /** Slugs que jamás pueden ser tenants (chocan con infraestructura real). */
@@ -90,6 +96,24 @@ export function shortHost(): string {
     .replace(/:\d+$/, "")
 }
 
+/** Host del sitio de marketing de People Rewards (`people-rewards.com`). */
+export function marketingHost(): string {
+  return (process.env.PEOPLE_REWARDS_BASE_URL || "https://people-rewards.com")
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+}
+
+/** Host apex del dominio del QR de afiliación (`recompensas.club`). */
+export function rewardsHost(): string {
+  return (process.env.REWARDS_LINK_BASE_URL || "https://recompensas.club")
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+}
+
 function stripPort(host: string): string {
   return host.trim().toLowerCase().split(":")[0] ?? ""
 }
@@ -101,6 +125,19 @@ function stripPort(host: string): string {
 export function resolveTenantHost(rawHost: string): TenantHost {
   const host = stripPort(rawHost)
   if (!host) return { kind: "unknown" }
+
+  // Sitio de marketing y QR de afiliación (People Rewards): INDEPENDIENTES
+  // de tenancy — funcionan aunque el interruptor de emergencia
+  // TENANT_HOST_ROUTING=off trate los demás hosts como legado. El `www.`
+  // de ambos apex cuenta como el apex; `<slug>.recompensas.club` solo con
+  // forma de slug válido (los reservados quedan fuera) y UN solo label.
+  const marketing = marketingHost()
+  const rewards = rewardsHost()
+  if (host === marketing || host === `www.${marketing}`) return { kind: "marketing" }
+  if (host === rewards || host === `www.${rewards}`) return { kind: "rewards" }
+  const slugAfiliacion = afiliacionSlugDeHost(host)
+  if (slugAfiliacion !== null) return { kind: "rewards-tenant", slug: slugAfiliacion }
+  if (host.endsWith(`.${rewards}`)) return { kind: "unknown" }
 
   if (!tenantRoutingEnabled()) return { kind: "legacy" }
   if (host === shortHost()) return { kind: "short" }
@@ -135,4 +172,37 @@ export function resolveTenantHost(rawHost: string): TenantHost {
 export function tenantHostForSlug(slug: string): string {
   const prefix = hostSlugPrefix()
   return `${prefix}${slug}.${tenantBaseHost()}`
+}
+
+/**
+ * Host del QR de afiliación de un slug (`<slug>.recompensas.club`). Respeta
+ * el prefijo de staging (`dev-<slug>.recompensas.club`) con la MISMA regla
+ * que resuelve el host de vuelta en `afiliacionSlugDeHost`: fuente única
+ * del link que codifica el QR, del enrutado del proxy y del canonical de la
+ * tarjeta OG (tres copias de esta regla discrepaban en staging).
+ */
+export function afiliacionHostForSlug(slug: string): string {
+  return `${hostSlugPrefix()}${slug}.${rewardsHost()}`
+}
+
+/**
+ * Inverso de `afiliacionHostForSlug`: el slug de un host de afiliación, ya
+ * sin el prefijo de staging. null si no es un host de afiliación válido
+ * (apex, multi-label, reservado o —en staging— escrito sin el prefijo).
+ */
+export function afiliacionSlugDeHost(rawHost: string): string | null {
+  const host = stripPort(rawHost)
+  const rewards = rewardsHost()
+  if (host === rewards || !host.endsWith(`.${rewards}`)) return null
+  const label = host.slice(0, -1 * (rewards.length + 1))
+  if (label.includes(".")) return null
+  const prefix = hostSlugPrefix()
+  // En staging un subdominio sin el prefijo no existe (misma regla que los
+  // tenants de spei.link); el prefijo se quita ANTES de validar el slug.
+  const slug = prefix
+    ? label.startsWith(prefix)
+      ? label.slice(prefix.length)
+      : ""
+    : label
+  return isValidTenantSlug(slug) ? slug : null
 }
