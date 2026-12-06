@@ -46,6 +46,7 @@ function ArticulosAccordionBase({
   onRestaurar,
   onAgregar,
   cantidadEnComanda,
+  etiquetaPromocion,
   sinDivideres = false,
 }: {
   articulos: Articulo[]
@@ -55,6 +56,8 @@ function ArticulosAccordionBase({
   onRestaurar?: (articulo: Articulo) => void
   onAgregar?: (articulo: Articulo) => void
   cantidadEnComanda?: (id: string) => number
+  /** Etiqueta de la promoción vigente del artículo («2x1») o null. */
+  etiquetaPromocion?: (id: string) => string | null
   sinDivideres?: boolean
 }) {
   // El catálogo completo puede tener hasta 5000 filas: se pintan por tandas
@@ -89,6 +92,7 @@ function ArticulosAccordionBase({
         <ul className="flex w-full flex-col">
           {visibles.map((articulo) => {
             const enComanda = cantidadEnComanda?.(articulo.id) ?? 0
+            const promocion = etiquetaPromocion?.(articulo.id) ?? null
             return (
               <li
                 key={articulo.id}
@@ -121,6 +125,15 @@ function ArticulosAccordionBase({
                       {articulo.sku} · {umEtiqueta(articulo.um)} ·{" "}
                       {paymentOrderMoney(articulo.precioUnitario)}
                     </span>
+                    {promocion ? (
+                      <Badge
+                        variant="info-light"
+                        size="sm"
+                        className="w-fit rounded-full px-2"
+                      >
+                        {promocion}
+                      </Badge>
+                    ) : null}
                   </div>
                   {enComanda > 0 ? (
                     // Contador compacto SIEMPRE visible (la barra de la orden

@@ -11,6 +11,7 @@
 import assert from "node:assert/strict"
 
 import {
+  ahorroDeLineas,
   calcularLinea,
   cantidadTexto,
   formatearNotaDigital,
@@ -241,6 +242,103 @@ check("sugiereConceptoDePago: solo el link sugiere concepto (el concepto es libr
   assert.equal(sugiereConceptoDePago({ origin: "link" }), true)
   assert.equal(sugiereConceptoDePago({ origin: "qr" }), false)
   assert.equal(sugiereConceptoDePago({ origin: "nota" }), false)
+})
+
+/* --------------------------- combos y promociones -------------------------- */
+
+check("carrito: un renglón puede ser un COMBO (comboId + cantidad)", () => {
+  const v = validarComanda({
+    items: [
+      { articuloId: ID_A, cantidad: 2 },
+      { comboId: ID_B, cantidad: 1 },
+    ],
+  })
+  assert.equal(v.ok, true)
+  assert.deepEqual(v.items[0], { articuloId: ID_A, cantidad: 2 })
+  assert.deepEqual(v.items[1], { comboId: ID_B, cantidad: 1 })
+})
+
+check("carrito: un renglón debe traer artículo XOR combo", () => {
+  assert.equal(validarComanda({ items: [{ cantidad: 1 }] }).code, "articulo_id_invalido")
+  assert.equal(
+    validarComanda({ items: [{ articuloId: ID_A, comboId: ID_B, cantidad: 1 }] }).code,
+    "articulo_id_invalido"
+  )
+  assert.equal(
+    validarComanda({ items: [{ comboId: "no-uuid", cantidad: 1 }] }).code,
+    "articulo_id_invalido"
+  )
+})
+
+check("carrito: no se puede repetir artículo ni combo", () => {
+  assert.equal(
+    validarComanda({
+      items: [
+        { articuloId: ID_A, cantidad: 1 },
+        { articuloId: ID_A, cantidad: 2 },
+      ],
+    }).code,
+    "renglon_repetido"
+  )
+  assert.equal(
+    validarComanda({
+      items: [
+        { comboId: ID_B, cantidad: 1 },
+        { comboId: ID_B, cantidad: 1 },
+      ],
+    }).code,
+    "renglon_repetido"
+  )
+  // El mismo artículo dentro de un combo NO choca con el renglón del catálogo.
+  assert.equal(
+    validarComanda({
+      items: [
+        { articuloId: ID_A, cantidad: 1 },
+        { comboId: ID_B, cantidad: 1 },
+      ],
+    }).ok,
+    true
+  )
+})
+
+check("nota: el renglón con promoción muestra su etiqueta y el ahorro", () => {
+  const lineas = [
+    {
+      sku: "COCA",
+      nombre: "Coca cola",
+      um: "pieza",
+      precioUnitario: 10,
+      cantidad: 4,
+      importeLinea: 20,
+      promocion: "2x1",
+      importeBruto: 40,
+      unidadesBonificadas: 2,
+    },
+    linea("PAPAS", "Papas", 25, 1),
+  ]
+  assert.equal(ahorroDeLineas(lineas), 20)
+  const texto = formatearNotaDigital({
+    code: "AB23",
+    fecha: "6 dic 2026",
+    negocio: "Miscelánea",
+    lineas,
+    total: 45,
+  })
+  assert.match(texto, /Coca cola \(2x1\)/)
+  assert.match(texto, /Ahorro por promoción: \$20\.00/)
+  assert.match(texto, /\*TOTAL: \$45\.00 MXN\*/)
+})
+
+check("nota: sin promociones no aparece la línea de ahorro", () => {
+  const texto = formatearNotaDigital({
+    code: "AB23",
+    fecha: "6 dic 2026",
+    negocio: "Miscelánea",
+    lineas: [linea("PAPAS", "Papas", 25, 1)],
+    total: 25,
+  })
+  assert.equal(ahorroDeLineas([linea("PAPAS", "Papas", 25, 1)]), 0)
+  assert.ok(!texto.includes("Ahorro por promoción"))
 })
 
 console.log(`\n${passed} pruebas de Nota Digital OK`)

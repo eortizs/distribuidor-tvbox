@@ -122,12 +122,21 @@ import {
   paymentOrderStatusLabel,
 } from "@/lib/links-pago"
 import {
+  ahorroDeLineas,
   calcularLinea,
   cantidadTexto,
   NOTA_MAX_RENGLONES,
   totalDeLineas,
+  type NotaDigitalLinea,
   type NotaDigitalListItem,
 } from "@/lib/nota-digital"
+import {
+  estadoPromocion,
+  lineaDeArticulo,
+  lineaDeCombo,
+  type Combo,
+  type PromocionArticulo,
+} from "@/lib/promociones"
 
 /*
  * Vista del módulo NOTA DIGITAL: el tendero arma una comanda desde el
@@ -154,10 +163,14 @@ const STATUS_BADGE: Record<
 }
 
 interface CartItem {
-  articulo: Pick<
-    Articulo,
-    "id" | "sku" | "nombre" | "um" | "precioUnitario"
-  >
+  /** Clave del renglón: `a:<id>` (artículo) o `c:<id>` (combo). */
+  key: string
+  articuloId: string | null
+  comboId: string | null
+  sku: string
+  nombre: string
+  um: string
+  precioUnitario: number
   cantidad: number
 }
 
@@ -165,6 +178,10 @@ interface NotaDigitalViewProps {
   initialNotas: NotaDigitalListItem[]
   /** Catálogo activo y disponible servido por la RSC; null = carga fallida. */
   initialArticulos: Articulo[] | null
+  /** Promociones 2x1/3x2 vigentes del negocio (RSC). */
+  initialPromociones: PromocionArticulo[]
+  /** Combos/paquetes del negocio (RSC). */
+  initialCombos: Combo[]
   isAdmin: boolean
   whatsappConfigured: boolean
   scanConfigured: boolean
@@ -213,7 +230,7 @@ function InfoHint({
 /** Fila optimista para que la nota creada aparezca antes del RSC. */
 function notaOptimista(
   order: CreatedPaymentOrder,
-  cart: CartItem[]
+  lineas: NotaDigitalLinea[]
 ): NotaDigitalListItem {
   return {
     id: order.orderId,
@@ -244,20 +261,15 @@ function notaOptimista(
     cardPaymentId: null,
     cardPaidAt: null,
     cardRequestedAt: null,
-    items: cart.map((item) => ({
-      sku: item.articulo.sku,
-      nombre: item.articulo.nombre,
-      um: item.articulo.um,
-      precioUnitario: item.articulo.precioUnitario,
-      cantidad: item.cantidad,
-      importeLinea: calcularLinea(item.articulo.precioUnitario, item.cantidad),
-    })),
+    items: lineas,
   }
 }
 
 export function NotaDigitalView({
   initialNotas,
   initialArticulos,
+  initialPromociones,
+  initialCombos,
   isAdmin,
   whatsappConfigured,
   scanConfigured,
@@ -288,6 +300,21 @@ export function NotaDigitalView({
     setArticulos(initialArticulos ?? [])
   }
 
+  // Promociones (2x1/3x2) y combos del negocio: llegan por la RSC y se
+  // adoptan en render cuando el provider refresca la ruta.
+  const [serverPromos, setServerPromos] = useState(initialPromociones)
+  const [promociones, setPromociones] = useState(initialPromociones)
+  const [serverCombos, setServerCombos] = useState(initialCombos)
+  const [combos, setCombos] = useState(initialCombos)
+  if (serverPromos !== initialPromociones) {
+    setServerPromos(initialPromociones)
+    setPromociones(initialPromociones)
+  }
+  if (serverCombos !== initialCombos) {
+    setServerCombos(initialCombos)
+    setCombos(initialCombos)
+  }
+
   const [busqueda, setBusqueda] = useState("")
   const terminoDiferido = useDeferredValue(busqueda)
   // Índice normalizado calculado UNA vez por catálogo: escribir no vuelve a
@@ -314,7 +341,12 @@ export function NotaDigitalView({
   // abre; cerrada por defecto para no tapar el catálogo.
   const [ordenAbierta, setOrdenAbierta] = useState(false)
   const cantidadesEnComanda = useMemo(
-    () => new Map(cart.map((item) => [item.articulo.id, item.cantidad])),
+    () =>
+      new Map(
+        cart
+          .filter((item) => item.articuloId !== null)
+          .map((item) => [item.articuloId as string, item.cantidad])
+      ),
     [cart]
   )
   const cantidadEnComanda = useCallback(
@@ -347,8 +379,9 @@ export function NotaDigitalView({
     setCart((prev) => {
       // El artículo agregado (o re-agregado) sube hasta arriba de la lista:
       // queda primero en la orden y a mano para editar su cantidad.
-      const existente = prev.find((item) => item.articulo.id === articulo.id)
-      const resto = prev.filter((item) => item.articulo.id !== articulo.id)
+      const key = `a:${articulo.id}`
+      const existente = prev.find((item) => item.key === key)
+      const resto = prev.filter((item) => item.key !== key)
       return [
         existente
           ? {
@@ -356,13 +389,13 @@ export function NotaDigitalView({
               cantidad: Math.min(9999.999, existente.cantidad + 1),
             }
           : {
-              articulo: {
-                id: articulo.id,
-                sku: articulo.sku,
-                nombre: articulo.nombre,
-                um: articulo.um,
-                precioUnitario: articulo.precioUnitario,
-              },
+              key,
+              articuloId: articulo.id,
+              comboId: null,
+              sku: articulo.sku,
+              nombre: articulo.nombre,
+              um: articulo.um,
+              precioUnitario: articulo.precioUnitario,
               cantidad: 1,
             },
         ...resto,
@@ -372,11 +405,39 @@ export function NotaDigitalView({
     setFormError(null)
   }, [cart])
 
-  function cambiarCantidad(id: string, delta: number) {
+  const agregarCombo = useCallback((combo: Combo) => {
+    if (cart.length >= NOTA_MAX_RENGLONES) {
+      toast.error(`Una comanda puede tener hasta ${NOTA_MAX_RENGLONES} renglones.`)
+      return
+    }
+    setCart((prev) => {
+      const key = `c:${combo.id}`
+      const existente = prev.find((item) => item.key === key)
+      const resto = prev.filter((item) => item.key !== key)
+      return [
+        existente
+          ? { ...existente, cantidad: Math.min(9999.999, existente.cantidad + 1) }
+          : {
+              key,
+              articuloId: null,
+              comboId: combo.id,
+              sku: "COMBO",
+              nombre: combo.nombre,
+              um: "paquete",
+              precioUnitario: combo.precio,
+              cantidad: 1,
+            },
+        ...resto,
+      ]
+    })
+    setFormError(null)
+  }, [cart])
+
+  function cambiarCantidad(key: string, delta: number) {
     setCart((prev) =>
       prev
         .map((item) =>
-          item.articulo.id === id
+          item.key === key
             ? {
                 ...item,
                 cantidad: Math.min(9999.999, Math.max(0, item.cantidad + delta)),
@@ -387,28 +448,87 @@ export function NotaDigitalView({
     )
   }
 
-  const lineas = useMemo(
+  /** Combos que hoy se pueden vender (vigentes, con cupo y artículos activos). */
+  const combosDisponibles = useMemo(
     () =>
-      cart.map((item) => ({
-        sku: item.articulo.sku,
-        nombre: item.articulo.nombre,
-        um: item.articulo.um,
-        precioUnitario: item.articulo.precioUnitario,
-        cantidad: item.cantidad,
-        importeLinea: calcularLinea(item.articulo.precioUnitario, item.cantidad),
-      })),
-    [cart]
+      combos.filter((combo) =>
+        estadoPromocion(
+          {
+            activa: combo.activo,
+            desde: combo.desde,
+            hasta: combo.hasta,
+            unidadesMax: combo.unidadesMax,
+            unidadesUsadas: combo.unidadesUsadas,
+          },
+          { articuloActivo: combo.items.every((item) => item.articuloActivo) }
+        ).disponible
+      ),
+    [combos]
   )
+
+  /** Etiqueta de la promoción vigente de un artículo («2x1») o null. */
+  const promocionPorArticulo = useMemo(
+    () => new Map(promociones.map((promo) => [promo.articuloId, promo])),
+    [promociones]
+  )
+  const etiquetaPromocion = useCallback(
+    (articuloId: string) => {
+      const promo = promocionPorArticulo.get(articuloId)
+      if (!promo) return null
+      const estado = estadoPromocion(promo, { articuloActivo: promo.articuloActivo })
+      return estado.disponible ? promo.etiqueta : null
+    },
+    [promocionPorArticulo]
+  )
+
+  // Renglones con la MISMA regla del servidor (src/lib/promociones): el
+  // total que ve el tendero es el que se cobra al crear el link.
+  const lineas = useMemo<NotaDigitalLinea[]>(
+    () =>
+      cart.map((item) => {
+        if (item.comboId) {
+          return lineaDeCombo({
+            nombre: item.nombre,
+            precio: item.precioUnitario,
+            cantidad: item.cantidad,
+          })
+        }
+        const promo = item.articuloId
+          ? promocionPorArticulo.get(item.articuloId)
+          : undefined
+        const estado = promo
+          ? estadoPromocion(promo, { articuloActivo: promo.articuloActivo })
+          : null
+        return lineaDeArticulo({
+          sku: item.sku,
+          nombre: item.nombre,
+          um: item.um,
+          precioUnitario: item.precioUnitario,
+          cantidad: item.cantidad,
+          promocion:
+            promo && estado?.disponible
+              ? {
+                  lleva: promo.lleva,
+                  paga: promo.paga,
+                  unidadesRestantes: estado.unidadesRestantes,
+                }
+              : null,
+        })
+      }),
+    [cart, promocionPorArticulo]
+  )
+  const ahorro = useMemo(() => ahorroDeLineas(lineas), [lineas])
   const total = useMemo(() => totalDeLineas(lineas), [lineas])
   const totalValido = Number.isFinite(total) && total >= 1 && total <= 50000
   const puedeCrear = cart.length > 0 && totalValido && whatsappConfigured
 
   function crearNota() {
     if (!puedeCrear) return
-    const items = cart.map((item) => ({
-      articuloId: item.articulo.id,
-      cantidad: item.cantidad,
-    }))
+    const items = cart.map((item) =>
+      item.comboId
+        ? { comboId: item.comboId, cantidad: item.cantidad }
+        : { articuloId: item.articuloId as string, cantidad: item.cantidad }
+    )
     startTransition(async () => {
       const resultado = await createNotaDigitalAction({ items })
       if (resultado.error || !resultado.order) {
@@ -417,7 +537,7 @@ export function NotaDigitalView({
         toast.error(mensaje)
         return
       }
-      setNotas((prev) => [notaOptimista(resultado.order!, cart), ...prev])
+      setNotas((prev) => [notaOptimista(resultado.order!, lineas), ...prev])
       setCreated(resultado.order)
       setCart([])
       setOrdenAbierta(false)
@@ -673,6 +793,55 @@ export function NotaDigitalView({
               </InputGroup>
             </div>
 
+            {combosDisponibles.length > 0 &&
+            busqueda.trim().length < ARTICULOS_BUSQUEDA_MIN ? (
+              <section className="flex flex-col gap-2">
+                <h3 className="text-sm font-semibold">Combos</h3>
+                <ul className="flex flex-col gap-2">
+                  {combosDisponibles.map((combo) => (
+                    <li key={combo.id}>
+                      <button
+                        type="button"
+                        onClick={() => agregarCombo(combo)}
+                        aria-label={`Agregar el combo ${combo.nombre} a la orden`}
+                        className="bg-card flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50"
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium break-words">
+                              {combo.nombre}
+                            </span>
+                            <Badge variant="info-light" size="sm">
+                              Combo
+                            </Badge>
+                          </span>
+                          <span className="text-muted-foreground line-clamp-2 text-xs">
+                            {combo.items
+                              .map(
+                                (item) =>
+                                  `${cantidadTexto(item.cantidad)}× ${item.nombre}`
+                              )
+                              .join(" + ")}
+                            {" · "}
+                            {paymentOrderMoney(combo.precio)}
+                            {combo.ahorro > 0
+                              ? ` (ahorra ${paymentOrderMoney(combo.ahorro)})`
+                              : ""}
+                          </span>
+                        </div>
+                        <span
+                          aria-hidden="true"
+                          className="bg-muted text-foreground flex size-9 shrink-0 items-center justify-center rounded-full"
+                        >
+                          <PlusIcon className="size-5" />
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
             {catalogoFallido ? (
               <Empty className="border-0 py-6">
                 <EmptyHeader>
@@ -717,6 +886,7 @@ export function NotaDigitalView({
                 modo="seleccion"
                 onAgregar={agregarAlCarrito}
                 cantidadEnComanda={cantidadEnComanda}
+                etiquetaPromocion={etiquetaPromocion}
                 sinDivideres
               />
             )}
@@ -838,94 +1008,110 @@ export function NotaDigitalView({
               </Empty>
             ) : (
               <ul className="flex flex-col gap-2">
-                {cart.map((item) => (
-                  <li
-                    key={item.articulo.id}
-                    className="bg-muted/50 flex flex-col gap-3 rounded-lg p-3 sm:flex-row sm:items-center sm:gap-4"
-                  >
-                    <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <span className="block text-sm font-medium leading-snug break-words">
-                          {item.articulo.nombre}
-                        </span>
-                        <span className="text-muted-foreground mt-0.5 block text-xs">
-                          {item.articulo.sku} ·{" "}
-                          {paymentOrderMoney(item.articulo.precioUnitario)} c/u
+                {cart.map((item, indice) => {
+                  const linea = lineas[indice]
+                  return (
+                    <li
+                      key={item.key}
+                      className="bg-muted/50 flex flex-col gap-3 rounded-lg p-3 sm:flex-row sm:items-center sm:gap-4"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium leading-snug break-words">
+                              {item.nombre}
+                            </span>
+                            {linea?.promocion ? (
+                              <Badge variant="info-light" size="sm">
+                                {linea.promocion}
+                              </Badge>
+                            ) : null}
+                          </span>
+                          <span className="text-muted-foreground mt-0.5 block text-xs">
+                            {item.sku} · {paymentOrderMoney(item.precioUnitario)}{" "}
+                            c/u
+                            {linea?.promocion &&
+                            (linea.unidadesBonificadas ?? 0) > 0
+                              ? ` · ${cantidadTexto(linea.unidadesBonificadas ?? 0)} de regalo`
+                              : ""}
+                          </span>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Quitar ${item.nombre} de la orden`}
+                          className="relative after:content-[''] after:absolute after:-inset-2 shrink-0"
+                          onClick={() =>
+                            setCart((prev) =>
+                              prev.filter((cartItem) => cartItem.key !== item.key)
+                            )
+                          }
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 sm:justify-end sm:gap-4">
+                        <InputGroup className="h-10 w-36 shrink-0">
+                          <InputGroupButton
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Quitar una unidad de ${item.nombre}`}
+                            className="relative after:content-[''] after:absolute after:-inset-2"
+                            onClick={() => cambiarCantidad(item.key, -1)}
+                          >
+                            <MinusIcon />
+                          </InputGroupButton>
+                          <InputGroupInput
+                            type="number"
+                            min="0.001"
+                            max="9999.999"
+                            step="0.1"
+                            value={String(item.cantidad)}
+                            aria-label={`Cantidad de ${item.nombre}`}
+                            className="text-center tabular-nums"
+                            onChange={(event) => {
+                              const valor = Number(event.target.value)
+                              if (!Number.isFinite(valor)) return
+                              const cantidad = Math.min(9999.999, Math.max(0, valor))
+                              setCart((prev) =>
+                                prev
+                                  .map((cartItem) =>
+                                    cartItem.key === item.key
+                                      ? { ...cartItem, cantidad }
+                                      : cartItem
+                                  )
+                                  .filter((cartItem) => cartItem.cantidad > 0)
+                              )
+                            }}
+                          />
+                          <InputGroupButton
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Agregar una unidad de ${item.nombre}`}
+                            className="relative after:content-[''] after:absolute after:-inset-2"
+                            onClick={() => cambiarCantidad(item.key, 1)}
+                          >
+                            <PlusIcon />
+                          </InputGroupButton>
+                        </InputGroup>
+                        <span className="shrink-0 text-right text-base font-semibold tabular-nums">
+                          {linea?.importeBruto != null &&
+                          linea.importeBruto > linea.importeLinea ? (
+                            <span className="text-muted-foreground mr-2 text-xs line-through">
+                              {paymentOrderMoney(linea.importeBruto)}
+                            </span>
+                          ) : null}
+                          {paymentOrderMoney(
+                            linea
+                              ? linea.importeLinea
+                              : calcularLinea(item.precioUnitario, item.cantidad)
+                          )}
                         </span>
                       </div>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Quitar ${item.articulo.nombre} de la orden`}
-                        className="relative after:content-[''] after:absolute after:-inset-2 shrink-0"
-                        onClick={() =>
-                          setCart((prev) =>
-                            prev.filter(
-                              (cartItem) =>
-                                cartItem.articulo.id !== item.articulo.id
-                            )
-                          )
-                        }
-                      >
-                        <Trash2Icon />
-                      </Button>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 sm:justify-end sm:gap-4">
-                      <InputGroup className="h-10 w-36 shrink-0">
-                        <InputGroupButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Quitar una unidad de ${item.articulo.nombre}`}
-                          className="relative after:content-[''] after:absolute after:-inset-2"
-                          onClick={() => cambiarCantidad(item.articulo.id, -1)}
-                        >
-                          <MinusIcon />
-                        </InputGroupButton>
-                        <InputGroupInput
-                          type="number"
-                          min="0.001"
-                          max="9999.999"
-                          step="0.1"
-                          value={String(item.cantidad)}
-                          aria-label={`Cantidad de ${item.articulo.nombre}`}
-                          className="text-center tabular-nums"
-                          onChange={(event) => {
-                            const valor = Number(event.target.value)
-                            if (!Number.isFinite(valor)) return
-                            const cantidad = Math.min(9999.999, Math.max(0, valor))
-                            setCart((prev) =>
-                              prev
-                                .map((cartItem) =>
-                                  cartItem.articulo.id === item.articulo.id
-                                    ? { ...cartItem, cantidad }
-                                    : cartItem
-                                )
-                                .filter((cartItem) => cartItem.cantidad > 0)
-                            )
-                          }}
-                        />
-                        <InputGroupButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Agregar una unidad de ${item.articulo.nombre}`}
-                          className="relative after:content-[''] after:absolute after:-inset-2"
-                          onClick={() => cambiarCantidad(item.articulo.id, 1)}
-                        >
-                          <PlusIcon />
-                        </InputGroupButton>
-                      </InputGroup>
-                      <span className="shrink-0 text-right text-base font-semibold tabular-nums">
-                        {paymentOrderMoney(
-                          calcularLinea(
-                            item.articulo.precioUnitario,
-                            item.cantidad
-                          )
-                        )}
-                      </span>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  )
+                })}
               </ul>
             )}
 
@@ -948,11 +1134,23 @@ export function NotaDigitalView({
           </div>
 
           <SheetFooter>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground text-sm">Total</span>
-              <span className="text-lg font-semibold tabular-nums">
-                {paymentOrderMoney(total)}
-              </span>
+            <div className="flex flex-col gap-1">
+              {ahorro > 0 ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground text-sm">
+                    Ahorro por promoción
+                  </span>
+                  <span className="text-success-foreground text-sm font-medium tabular-nums">
+                    −{paymentOrderMoney(ahorro)}
+                  </span>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground text-sm">Total</span>
+                <span className="text-lg font-semibold tabular-nums">
+                  {paymentOrderMoney(total)}
+                </span>
+              </div>
             </div>
             <Button
               size="lg"
@@ -1010,9 +1208,14 @@ export function NotaDigitalView({
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium leading-snug break-words">
                         {cantidadTexto(linea.cantidad)} {linea.um} × {linea.nombre}
+                        {linea.promocion ? ` (${linea.promocion})` : ""}
                       </p>
                       <p className="text-muted-foreground mt-0.5 text-xs">
                         {paymentOrderMoney(linea.precioUnitario)} c/u
+                        {linea.importeBruto != null &&
+                        linea.importeBruto > linea.importeLinea
+                          ? ` · antes ${paymentOrderMoney(linea.importeBruto)}`
+                          : ""}
                       </p>
                     </div>
                     <span className="shrink-0 text-sm font-semibold tabular-nums">

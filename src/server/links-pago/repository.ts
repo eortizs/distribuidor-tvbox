@@ -520,7 +520,10 @@ export const SELECT_NOTA_COLUMNS = `SELECT ${SELECT_COLUMN_LIST},
                   json_build_object(
                     'sku', i.sku, 'nombre', i.nombre, 'um', i.um,
                     'precio_unitario', i.precio_unitario, 'cantidad', i.cantidad,
-                    'importe_linea', i.importe_linea
+                    'importe_linea', i.importe_linea,
+                    'promocion', i.promocion,
+                    'importe_bruto', i.importe_bruto,
+                    'unidades_bonificadas', i.unidades_bonificadas
                   ) ORDER BY i.posicion ASC
                 ) AS json
            FROM nota_digital_items i
@@ -983,6 +986,27 @@ export async function resolvePaymentOrder(input: {
   if ((result.rowCount ?? 0) === 0) return null
   const resolved = await getPaymentOrder(input.orderId)
   if (resolved) notifyPaymentOrderChange(resolved.id)
+  // PROMOCIONES/COMBOS: una orden cancelada o rechazada DEVUELVE al cupo las
+  // unidades que reservó al crearse (el claim atómico de arriba garantiza que
+  // esto corre UNA sola vez por orden). Best-effort: un fallo aquí no puede
+  // impedir la resolución; el cupo queda del lado seguro (consumido).
+  if (input.decision !== "paid") {
+    try {
+      const { liberarCupoDeOrden } = await import(
+        "@/server/recompensas/promociones"
+      )
+      await liberarCupoDeOrden(input.orderId)
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          error: `promociones.liberar_cupo_error ${input.orderId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        })
+      )
+    }
+  }
   return resolved
 }
 

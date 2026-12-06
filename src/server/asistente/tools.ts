@@ -19,6 +19,14 @@ import {
 } from "@/lib/paquetes"
 import type { PaqueteMonths } from "@/lib/paquetes"
 import { POSTIT_DESTINATARIOS_MAX, validarPostItDatos } from "@/lib/postit"
+import {
+  esUuidPromocion,
+  estadoPromocion,
+  validarComboInput,
+  validarPromocionInput,
+  type Combo,
+  type PromocionArticulo,
+} from "@/lib/promociones"
 import { getAccountDistribuidorName } from "@/server/auth/accounts"
 import type { AuthUser, UserRole } from "@/server/auth/types"
 import {
@@ -62,6 +70,14 @@ import {
   listEnviosPostIt,
 } from "@/server/postit/repository"
 import { enviarPostIt } from "@/server/postit/service"
+import {
+  actualizarCombo,
+  actualizarPromocion,
+  crearCombo,
+  crearPromocion,
+  listarCombos,
+  listarPromociones,
+} from "@/server/recompensas/promociones"
 import { resolvePaymentOrderWhatsAppNumber } from "@/server/links-pago/wa-link"
 import { listarVista } from "@/server/tickets/service"
 import { AppError } from "@/server/umejson/types"
@@ -681,6 +697,189 @@ export const ASSISTANT_TOOLS = [
             description: "Cantidad máxima de envíos a devolver (por defecto 10).",
           },
         },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "consultar_promociones",
+      description:
+        "Lista las promociones por artículo del negocio (módulo Recompensas): 2x1, 3x2 u otro «lleva N, paga M», con el artículo, el cupo de unidades («los siguientes 100»), la vigencia y su estado real (activa, pausada, fuera de vigencia, cupo agotado). Úsala antes de configurar para saber qué ya existe.",
+      parameters: {
+        type: "object",
+        properties: {
+          solo_activas: {
+            type: "boolean",
+            description: "Devuelve solo las promociones que hoy se aplican (por defecto todas).",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "configurar_promocion",
+      description:
+        "Asigna o cambia la promoción de un artículo del catálogo (módulo Recompensas): tipo «2x1» o «3x2», cupo de unidades que entran a la promoción y vigencia. Si el artículo ya tiene promoción la EDITA (solo cambias lo que envías). Es real e inmediato: aplica a las comandas del módulo Pedidos. Ej. «los siguientes 100 artículos de Coca entran al 2x1» → articulo: SKU o id, tipo: \"2x1\", unidades_max: 100.",
+      parameters: {
+        type: "object",
+        properties: {
+          articulo: {
+            type: "string",
+            maxLength: 120,
+            description:
+              "Id (uuid), SKU exacto o nombre del artículo a promocional (si el nombre coincide con varios, la herramienta pide aclarar).",
+          },
+          tipo: {
+            type: "string",
+            maxLength: 10,
+            description:
+              "«2x1» o «3x2» (también «4x3» y formas «lleva N, paga M» con N de 2 a 10).",
+          },
+          unidades_max: {
+            type: ["number", "null"],
+            description:
+              "Cupo: cuántas unidades entran a la promoción (ej. 100 = «los siguientes 100 artículos»). null o vacío = sin límite.",
+          },
+          desde: {
+            type: ["string", "null"],
+            description: "Inicio de la vigencia en YYYY-MM-DD; null o vacío = sin fecha inicial.",
+          },
+          hasta: {
+            type: ["string", "null"],
+            description: "Fin de la vigencia en YYYY-MM-DD («vigencia hasta …»); null o vacío = sin fecha final.",
+          },
+          activa: {
+            type: "boolean",
+            description: "false pausa la promoción (no hay borrado: pausar es la forma de quitarla).",
+          },
+        },
+        required: ["articulo"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "consultar_combos",
+      description:
+        "Lista los combos/paquetes del negocio (módulo Recompensas): nombre, artículos con cantidad, precio del paquete, ahorro frente a comprar los artículos sueltos, cupo, vigencia y estado.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "crear_combo",
+      description:
+        "Crea un combo/paquete (módulo Recompensas): nombre, lista de artículos con cantidad y el precio fijo del paquete; opcionalmente cupo de unidades y vigencia. Es real e inmediato: el combo aparece en el módulo Pedidos para armarlo en la comanda. Nunca inventes precios ni artículos: resuelve cada artículo con consultar_articulos antes.",
+      parameters: {
+        type: "object",
+        properties: {
+          nombre: {
+            type: "string",
+            maxLength: 120,
+            description: "Nombre del combo (ej. «Combo familiar»).",
+          },
+          items: {
+            type: "array",
+            maxItems: 20,
+            description: "Artículos del combo con su cantidad.",
+            items: {
+              type: "object",
+              properties: {
+                articulo: {
+                  type: "string",
+                  maxLength: 120,
+                  description: "Id (uuid), SKU exacto o nombre del artículo.",
+                },
+                cantidad: {
+                  type: "number",
+                  description: "Cantidad de ese artículo dentro del combo (mayor a cero).",
+                },
+              },
+              required: ["articulo", "cantidad"],
+              additionalProperties: false,
+            },
+          },
+          precio: {
+            type: "number",
+            description: "Precio fijo del paquete en MXN (lo que paga el cliente).",
+          },
+          unidades_max: {
+            type: ["number", "null"],
+            description: "Cupo de combos que se pueden vender a ese precio; null = sin límite.",
+          },
+          desde: {
+            type: ["string", "null"],
+            description: "Inicio de la vigencia en YYYY-MM-DD.",
+          },
+          hasta: {
+            type: ["string", "null"],
+            description: "Fin de la vigencia en YYYY-MM-DD.",
+          },
+        },
+        required: ["nombre", "items", "precio"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "editar_combo",
+      description:
+        "Cambia un combo existente (módulo Recompensas): envía SOLO lo que cambia (nombre, descripción, artículos con cantidad, precio, cupo, vigencia o pausarlo con activo: false). Si envías `items`, la lista COMPLETA sustituye a la anterior.",
+      parameters: {
+        type: "object",
+        properties: {
+          combo: {
+            type: "string",
+            maxLength: 120,
+            description: "Id (uuid) o nombre EXACTO del combo a cambiar.",
+          },
+          nombre: { type: "string", maxLength: 120, description: "Nombre nuevo." },
+          descripcion: {
+            type: ["string", "null"],
+            maxLength: 500,
+            description: "Descripción nueva; null o vacío la quita.",
+          },
+          items: {
+            type: "array",
+            maxItems: 20,
+            description: "Lista COMPLETA de artículos del combo (sustituye la anterior).",
+            items: {
+              type: "object",
+              properties: {
+                articulo: { type: "string", maxLength: 120 },
+                cantidad: { type: "number" },
+              },
+              required: ["articulo", "cantidad"],
+              additionalProperties: false,
+            },
+          },
+          precio: { type: "number", description: "Precio fijo nuevo del paquete en MXN." },
+          unidades_max: {
+            type: ["number", "null"],
+            description: "Cupo nuevo de unidades; null = sin límite.",
+          },
+          desde: { type: ["string", "null"], description: "Inicio de vigencia YYYY-MM-DD." },
+          hasta: { type: ["string", "null"], description: "Fin de vigencia YYYY-MM-DD." },
+          activo: {
+            type: "boolean",
+            description: "false pausa el combo (no hay borrado).",
+          },
+        },
+        required: ["combo"],
         additionalProperties: false,
       },
     },
@@ -1665,6 +1864,381 @@ async function enviosPostIt(args: ToolCallArgs, userId: string) {
   }
 }
 
+/* ---------------- Recompensas: promociones (2x1/3x2) y combos ------------- */
+
+const RECOMPENSAS_MODULE_HREF = "/modulos/recompensas"
+
+/**
+ * Gate de promociones/combos con las MISMAS reglas de visibilidad del hub:
+ * cuentas sin negocio no tienen catálogo; la sucursal solo con el módulo
+ * visible (Usuarios → Módulos) y SOLO LECTURA; el propietario configura.
+ */
+async function assertAccesoRecompensas(userId: string): Promise<AuthUser> {
+  const user = await loadAuthUser(userId)
+  if (!user) {
+    throw new AppError(401, "unauthorized", "La cuenta ya no está disponible.")
+  }
+  if (!user.tenantId) {
+    throw new AppError(
+      403,
+      "sin_negocio",
+      "Tu cuenta no pertenece a un negocio con catálogo de artículos."
+    )
+  }
+  if (!isOwnerRole(user.role)) {
+    const ocultos = await getHiddenModules(userId)
+    if (ocultos.includes(RECOMPENSAS_MODULE_HREF)) {
+      throw new AppError(
+        403,
+        "modulo_oculto",
+        "El módulo Recompensas no está visible para tu cuenta: el propietario debe activarlo en Usuarios → Módulos para que puedas usarlo aquí."
+      )
+    }
+  }
+  return user
+}
+
+/** Configurar promociones y combos cambia PRECIOS: solo el propietario. */
+async function assertConfiguraRecompensas(userId: string): Promise<AuthUser> {
+  const user = await assertAccesoRecompensas(userId)
+  if (!isOwnerRole(user.role)) {
+    throw new AppError(
+      403,
+      "solo_propietario",
+      "Solo el propietario del negocio puede configurar promociones y combos."
+    )
+  }
+  return user
+}
+
+function promocionPayload(p: PromocionArticulo, hoyIso: string) {
+  const estado = estadoPromocion(p, {
+    hoyIso,
+    articuloActivo: p.articuloActivo,
+  })
+  return {
+    id: p.id,
+    articulo_id: p.articuloId,
+    sku: p.sku,
+    nombre: p.nombre,
+    precio_unitario: p.precioUnitario,
+    tipo: p.etiqueta,
+    lleva: p.lleva,
+    paga: p.paga,
+    unidades_max: p.unidadesMax,
+    unidades_usadas: p.unidadesUsadas,
+    unidades_restantes: estado.unidadesRestantes,
+    desde: p.desde,
+    hasta: p.hasta,
+    activa: p.activa,
+    disponible: estado.disponible,
+    estado: estado.motivo,
+    version: p.version,
+  }
+}
+
+function comboPayload(c: Combo, hoyIso: string) {
+  const estado = estadoPromocion(
+    {
+      activa: c.activo,
+      desde: c.desde,
+      hasta: c.hasta,
+      unidadesMax: c.unidadesMax,
+      unidadesUsadas: c.unidadesUsadas,
+    },
+    {
+      hoyIso,
+      articuloActivo: c.items.every((item) => item.articuloActivo),
+    }
+  )
+  return {
+    id: c.id,
+    nombre: c.nombre,
+    descripcion: c.descripcion,
+    precio: c.precio,
+    precio_lista: c.precioLista,
+    ahorro: c.ahorro,
+    items: c.items.map((item) => ({
+      articulo_id: item.articuloId,
+      sku: item.sku,
+      nombre: item.nombre,
+      cantidad: item.cantidad,
+      precio_unitario: item.precioUnitario,
+    })),
+    unidades_max: c.unidadesMax,
+    unidades_usadas: c.unidadesUsadas,
+    unidades_restantes: estado.unidadesRestantes,
+    desde: c.desde,
+    hasta: c.hasta,
+    activo: c.activo,
+    disponible: estado.disponible,
+    estado: estado.motivo,
+    version: c.version,
+  }
+}
+
+/**
+ * Resuelve un artículo por id, SKU exacto o —si no hay coincidencia exacta—
+ * por búsqueda: un único resultado se acepta; varios piden aclarar el SKU.
+ */
+async function resolverArticuloFlexible(ref: string): Promise<Articulo> {
+  if (esArticuloIdValido(ref)) return obtenerArticulo(ref)
+  const porSku = await obtenerArticuloPorSku(ref)
+  if (porSku) return porSku
+  const { articulos } = await listarArticulos({
+    q: ref,
+    status: "active",
+    page: 1,
+    pageSize: 30,
+  })
+  if (articulos.length === 1) return articulos[0]
+  if (articulos.length > 1) {
+    throw new AppError(
+      409,
+      "articulo_ambiguo",
+      `«${ref}» coincide con ${articulos.length} artículos (${articulos
+        .slice(0, 5)
+        .map((a) => `${a.nombre} — SKU ${a.sku}`)
+        .join("; ")}). Indica el SKU exacto.`
+    )
+  }
+  throw new AppError(
+    404,
+    "articulo_no_encontrado",
+    `No encontré «${ref}» en el catálogo: usa consultar_articulos para ver los SKU vigentes.`
+  )
+}
+
+async function consultarPromocionesTool(args: ToolCallArgs, userId: string) {
+  await assertAccesoRecompensas(userId)
+  const { items, hoyIso } = await listarPromociones()
+  const soloActivas = pickArg(args, "solo_activas") === true
+  const promociones = items.map((item) => promocionPayload(item, hoyIso))
+  return {
+    ok: true,
+    total: promociones.length,
+    promociones: soloActivas
+      ? promociones.filter((promocion) => promocion.disponible)
+      : promociones,
+  }
+}
+
+async function configurarPromocionTool(args: ToolCallArgs, userId: string) {
+  const user = await assertConfiguraRecompensas(userId)
+  const ref = textoDeArgs(args, "articulo", "id", "sku", "nombre")
+  if (!ref) {
+    throw new AppError(
+      422,
+      "validation_error",
+      "Falta `articulo`: el id, SKU o nombre del artículo a promocional."
+    )
+  }
+  const articulo = await resolverArticuloFlexible(ref)
+  const { items, hoyIso } = await listarPromociones()
+  const existente = items.find((item) => item.articuloId === articulo.id) ?? null
+
+  // Mezcla en el servidor: el modelo solo cambia lo que envía.
+  const cambios: Record<string, unknown> = {
+    articuloId: articulo.id,
+    tipo: existente ? existente.etiqueta : "2x1",
+    unidadesMax: existente ? existente.unidadesMax : null,
+    desde: existente ? existente.desde : null,
+    hasta: existente ? existente.hasta : null,
+    activa: existente ? existente.activa : true,
+  }
+  const tipo = pickArg(args, "tipo", "promocion")
+  if (tipo !== undefined) cambios.tipo = tipo
+  const cupo = pickArg(args, "unidades_max", "unidadesMax", "cupo")
+  if (cupo !== undefined) cambios.unidadesMax = cupo
+  const desde = pickArg(args, "desde")
+  if (desde !== undefined) cambios.desde = desde
+  const hasta = pickArg(args, "hasta")
+  if (hasta !== undefined) cambios.hasta = hasta
+  const activa = pickArg(args, "activa", "activo")
+  if (typeof activa === "boolean") cambios.activa = activa
+
+  const validacion = validarPromocionInput(cambios)
+  if (!validacion.ok) {
+    throw new AppError(422, validacion.code, validacion.error)
+  }
+
+  try {
+    const promocion = existente
+      ? await actualizarPromocion(
+          existente.id,
+          validacion.valor,
+          existente.version,
+          user.id
+        )
+      : await crearPromocion(validacion.valor, user.id)
+    return {
+      ok: true,
+      accion: existente ? "actualizada" : "creada",
+      promocion: promocionPayload(promocion, hoyIso),
+      nota: "La promoción aplica desde ya a las comandas del módulo Pedidos.",
+    }
+  } catch (error) {
+    if (error instanceof AppError && error.code === "version_conflict") {
+      throw new AppError(
+        409,
+        "version_conflict",
+        "La promoción acaba de cambiar en otro dispositivo o pestaña: consúltala de nuevo con consultar_promociones y repite el cambio."
+      )
+    }
+    throw error
+  }
+}
+
+async function consultarCombosTool(userId: string) {
+  await assertAccesoRecompensas(userId)
+  const { items, hoyIso } = await listarCombos()
+  return {
+    ok: true,
+    total: items.length,
+    combos: items.map((combo) => comboPayload(combo, hoyIso)),
+  }
+}
+
+/** Renglones del combo que envió el modelo, con cada artículo ya resuelto. */
+async function itemsDeComboDeArgs(
+  args: ToolCallArgs
+): Promise<{ articuloId: string; cantidad: unknown }[]> {
+  const raw = pickArg(args, "items", "articulos", "renglones")
+  if (!Array.isArray(raw)) return []
+  const items: { articuloId: string; cantidad: unknown }[] = []
+  for (const entrada of raw) {
+    if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) {
+      throw new AppError(
+        422,
+        "validation_error",
+        "Cada renglón del combo debe ser un objeto { articulo, cantidad }."
+      )
+    }
+    const item = entrada as Record<string, unknown>
+    const ref =
+      typeof item.articulo === "string"
+        ? item.articulo
+        : typeof item.articuloId === "string"
+          ? item.articuloId
+          : typeof item.sku === "string"
+            ? item.sku
+            : ""
+    if (!ref.trim()) {
+      throw new AppError(
+        422,
+        "validation_error",
+        "Cada renglón del combo debe traer `articulo` (id, SKU o nombre) y `cantidad`."
+      )
+    }
+    const articulo = await resolverArticuloFlexible(ref.trim())
+    items.push({ articuloId: articulo.id, cantidad: item.cantidad })
+  }
+  return items
+}
+
+async function crearComboTool(args: ToolCallArgs, userId: string) {
+  const user = await assertConfiguraRecompensas(userId)
+  const items = await itemsDeComboDeArgs(args)
+  const validacion = validarComboInput({
+    nombre: pickArg(args, "nombre"),
+    descripcion: pickArg(args, "descripcion"),
+    items,
+    precio: pickArg(args, "precio"),
+    unidadesMax: pickArg(args, "unidades_max", "unidadesMax", "cupo"),
+    desde: pickArg(args, "desde"),
+    hasta: pickArg(args, "hasta"),
+    activo: pickArg(args, "activo"),
+  })
+  if (!validacion.ok) {
+    throw new AppError(422, validacion.code, validacion.error)
+  }
+  const { hoyIso } = await listarCombos()
+  const combo = await crearCombo(validacion.valor, user.id)
+  return {
+    ok: true,
+    combo: comboPayload(combo, hoyIso),
+    nota: "El combo ya aparece en el módulo Pedidos para armarlo en la comanda.",
+  }
+}
+
+async function editarComboTool(args: ToolCallArgs, userId: string) {
+  const user = await assertConfiguraRecompensas(userId)
+  const ref = textoDeArgs(args, "combo", "id", "nombre")
+  if (!ref) {
+    throw new AppError(
+      422,
+      "validation_error",
+      "Falta `combo`: el id o el nombre exacto del combo a cambiar."
+    )
+  }
+  const { items: combos, hoyIso } = await listarCombos()
+  const actual = esUuidPromocion(ref)
+    ? combos.find((combo) => combo.id === ref)
+    : combos.find((combo) => combo.nombre === ref)
+  if (!actual) {
+    throw new AppError(
+      404,
+      "combo_no_encontrado",
+      `No encontré el combo «${ref}»: usa consultar_combos para ver los nombres exactos.`
+    )
+  }
+
+  // Mezcla en el servidor: solo cambia lo que el modelo envía.
+  const cambios: Record<string, unknown> = {
+    nombre: actual.nombre,
+    descripcion: actual.descripcion,
+    items: actual.items.map((item) => ({
+      articuloId: item.articuloId,
+      cantidad: item.cantidad,
+    })),
+    precio: actual.precio,
+    unidadesMax: actual.unidadesMax,
+    desde: actual.desde,
+    hasta: actual.hasta,
+    activo: actual.activo,
+  }
+  const nombre = pickArg(args, "nombre")
+  if (nombre !== undefined) cambios.nombre = nombre
+  const descripcion = pickArg(args, "descripcion")
+  if (descripcion !== undefined) cambios.descripcion = descripcion
+  if (pickArg(args, "items", "articulos", "renglones") !== undefined) {
+    cambios.items = await itemsDeComboDeArgs(args)
+  }
+  const precio = pickArg(args, "precio")
+  if (precio !== undefined) cambios.precio = precio
+  const cupo = pickArg(args, "unidades_max", "unidadesMax", "cupo")
+  if (cupo !== undefined) cambios.unidadesMax = cupo
+  const desde = pickArg(args, "desde")
+  if (desde !== undefined) cambios.desde = desde
+  const hasta = pickArg(args, "hasta")
+  if (hasta !== undefined) cambios.hasta = hasta
+  const activo = pickArg(args, "activo", "activa")
+  if (typeof activo === "boolean") cambios.activo = activo
+
+  const validacion = validarComboInput(cambios)
+  if (!validacion.ok) {
+    throw new AppError(422, validacion.code, validacion.error)
+  }
+  try {
+    const combo = await actualizarCombo(
+      actual.id,
+      validacion.valor,
+      actual.version,
+      user.id
+    )
+    return { ok: true, combo: comboPayload(combo, hoyIso) }
+  } catch (error) {
+    if (error instanceof AppError && error.code === "version_conflict") {
+      throw new AppError(
+        409,
+        "version_conflict",
+        "El combo acaba de cambiar en otro dispositivo o pestaña: consúltalo de nuevo con consultar_combos y repite el cambio."
+      )
+    }
+    throw error
+  }
+}
+
 const TOOL_TIMEOUT_MS = 20_000
 /** El envío de post-it captura el JPEG con Chrome headless: presupuesto mayor. */
 const POSTIT_TIMEOUT_MS = 45_000
@@ -1765,6 +2339,20 @@ export async function executeAssistantTool(
         )
       case "envios_postit":
         return JSON.stringify(await withTimeout(enviosPostIt(args, userId)))
+      case "consultar_promociones":
+        return JSON.stringify(
+          await withTimeout(consultarPromocionesTool(args, userId))
+        )
+      case "configurar_promocion":
+        return JSON.stringify(
+          await withTimeout(configurarPromocionTool(args, userId))
+        )
+      case "consultar_combos":
+        return JSON.stringify(await withTimeout(consultarCombosTool(userId)))
+      case "crear_combo":
+        return JSON.stringify(await withTimeout(crearComboTool(args, userId)))
+      case "editar_combo":
+        return JSON.stringify(await withTimeout(editarComboTool(args, userId)))
       default:
         return JSON.stringify({
           ok: false,

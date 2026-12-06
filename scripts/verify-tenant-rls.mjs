@@ -66,6 +66,9 @@ const TABLES = [
   "recompensas_catalogo",
   "recompensas_monedero",
   "recompensas_movimientos",
+  "recompensas_promociones",
+  "recompensas_combos",
+  "recompensas_combo_items",
   "tenants",
 ]
 

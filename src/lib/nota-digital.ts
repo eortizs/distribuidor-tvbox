@@ -23,10 +23,9 @@ export const NOTA_CANTIDAD_MAX = 9999.999
 export const NOTA_TEXTO_MAX = 2500
 
 /** Entrada del carrito: el cliente SOLO envía id + cantidad, nunca precios. */
-export interface NotaDigitalItemInput {
-  articuloId: string
-  cantidad: number
-}
+export type NotaDigitalItemInput =
+  | { articuloId: string; cantidad: number }
+  | { comboId: string; cantidad: number }
 
 /** Renglón ya congelado por el servidor (precio leído del catálogo). */
 export interface NotaDigitalLinea {
@@ -36,6 +35,12 @@ export interface NotaDigitalLinea {
   precioUnitario: number
   cantidad: number
   importeLinea: number
+  /** Etiqueta de la promoción aplicada («2x1») o null/ausente. */
+  promocion?: string | null
+  /** Importe a precio de lista cuando hubo promoción; null/ausente si no. */
+  importeBruto?: number | null
+  /** Unidades que el cliente NO paga por la promoción. */
+  unidadesBonificadas?: number
 }
 
 export type ValidacionComanda =
@@ -119,6 +124,7 @@ export function validarComanda(raw: unknown): ValidacionComanda {
   }
 
   const items: NotaDigitalItemInput[] = []
+  const vistos = new Set<string>()
   let sumaCantidades = 0
   for (const entrada of data.items) {
     if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) {
@@ -129,14 +135,30 @@ export function validarComanda(raw: unknown): ValidacionComanda {
       }
     }
     const item = entrada as Record<string, unknown>
-    if (typeof item.articuloId !== "string" || !UUID_RE.test(item.articuloId)) {
+    const esArticulo =
+      typeof item.articuloId === "string" && UUID_RE.test(item.articuloId)
+    const esCombo =
+      typeof item.comboId === "string" && UUID_RE.test(item.comboId)
+    // Exactamente UN origen por renglón: artículo del catálogo o combo.
+    if (esArticulo === esCombo) {
       return {
         ok: false,
         code: "articulo_id_invalido",
-        error: "Uno de los artículos no es válido. Vuelve a agregarlo desde la lista.",
+        error:
+          "Uno de los renglones no es válido: debe traer un artículo o un combo. Vuelve a agregarlo desde la lista.",
       }
     }
     const cantidadBruta = item.cantidad
+    const clave = esArticulo ? `a:${item.articuloId}` : `c:${item.comboId}`
+    if (vistos.has(clave)) {
+      return {
+        ok: false,
+        code: "renglon_repetido",
+        error:
+          "Un artículo o combo no puede repetirse en la comanda: suma su cantidad en un solo renglón.",
+      }
+    }
+    vistos.add(clave)
     const texto =
       typeof cantidadBruta === "number"
         ? String(cantidadBruta)
@@ -169,7 +191,11 @@ export function validarComanda(raw: unknown): ValidacionComanda {
       }
     }
     sumaCantidades += cantidad
-    items.push({ articuloId: item.articuloId, cantidad })
+    items.push(
+      esArticulo
+        ? { articuloId: item.articuloId as string, cantidad }
+        : { comboId: item.comboId as string, cantidad }
+    )
   }
   if (!Number.isFinite(sumaCantidades)) {
     return {
@@ -188,6 +214,19 @@ export function cantidadTexto(cantidad: number): string {
 
 function money(amount: number): string {
   return `$${amount.toFixed(2)}`
+}
+
+/** Ahorro total de una comanda por promociones (0 si no hubo). */
+export function ahorroDeLineas(lineas: NotaDigitalLinea[]): number {
+  const suma = lineas.reduce(
+    (total, linea) =>
+      total +
+      (linea.importeBruto != null
+        ? Math.max(0, linea.importeBruto - linea.importeLinea)
+        : 0),
+    0
+  )
+  return Number.isFinite(suma) ? redondearCentavos(suma) : 0
 }
 
 /**
@@ -211,12 +250,20 @@ export function formatearNotaDigital(input: {
     `Folio: *${input.code}* · ${input.fecha}`,
     "",
   ]
-  const pie = ["", separador, totalTexto, "", cierre]
+  const ahorro = ahorroDeLineas(input.lineas)
+  const pie = [
+    "",
+    separador,
+    ...(ahorro > 0 ? [`Ahorro por promoción: ${money(ahorro)}`] : []),
+    totalTexto,
+    "",
+    cierre,
+  ]
 
   const renglones = input.lineas.map(
     (linea) =>
-      `${cantidadTexto(linea.cantidad)} ${linea.um} × ${
-        linea.nombre
+      `${cantidadTexto(linea.cantidad)} ${linea.um} × ${linea.nombre}${
+        linea.promocion ? ` (${linea.promocion})` : ""
       } — ${money(linea.precioUnitario)} c/u — ${money(linea.importeLinea)}`
   )
 

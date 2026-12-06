@@ -1,12 +1,18 @@
 import {
-  calcularLinea,
   totalDeLineas,
   type NotaDigitalItemInput,
   type NotaDigitalLinea,
 } from "@/lib/nota-digital"
+import { lineaDeArticulo, lineaDeCombo } from "@/lib/promociones"
 import { PAYMENT_ORDER_MAX_MXN, PAYMENT_ORDER_MIN_MXN } from "@/lib/links-pago"
 import { pool, withTransaction, type PoolClientLike } from "@/server/db"
 import { AppError } from "@/server/umejson/types"
+import {
+  comboAplicableEnTx,
+  consumirCupoComboEnTx,
+  consumirCupoPromocionEnTx,
+  promocionesAplicablesEnTx,
+} from "@/server/recompensas/promociones"
 
 import {
   checkRateLimitPaymentOrderCreation,
@@ -40,6 +46,12 @@ function lineaDeRow(row: Record<string, unknown>): NotaDigitalLinea {
     precioUnitario: Number(row.precio_unitario ?? 0),
     cantidad: Number(row.cantidad ?? 0),
     importeLinea: Number(row.importe_linea ?? 0),
+    promocion:
+      typeof row.promocion === "string" && row.promocion !== ""
+        ? row.promocion
+        : null,
+    importeBruto: row.importe_bruto == null ? null : Number(row.importe_bruto),
+    unidadesBonificadas: Number(row.unidades_bonificadas ?? 0),
   }
 }
 
@@ -48,7 +60,8 @@ export async function itemsDeNota(
   orderId: string
 ): Promise<NotaDigitalLinea[]> {
   const result = await pool.query<Record<string, unknown>>(
-    `SELECT sku, nombre, um, precio_unitario, cantidad, importe_linea
+    `SELECT sku, nombre, um, precio_unitario, cantidad, importe_linea,
+            promocion, importe_bruto, unidades_bonificadas
        FROM nota_digital_items
       WHERE payment_order_id = $1::uuid
       ORDER BY posicion ASC`,
@@ -137,7 +150,9 @@ export async function crearNotaDigital(input: {
     }
   }
 
-  const ids = input.items.map((item) => item.articuloId)
+  const ids = input.items.flatMap((item) =>
+    "articuloId" in item ? [item.articuloId] : []
+  )
   const orderId = await withTransaction(async (client: PoolClientLike) => {
     const articulos = await client.query(
       `SELECT id::text, sku, nombre, um, precio_unitario
@@ -156,18 +171,73 @@ export async function crearNotaDigital(input: {
       )
     }
 
-    const lineas: NotaDigitalLinea[] = input.items.map((item) => {
+    // PROMOCIONES (2x1/3x2): se leen con las filas BLOQUEADAS para que dos
+    // ventas simultáneas sobre el mismo cupo se serialicen; las que no
+    // aplican (pausada, fuera de vigencia, sin cupo) simplemente no entran.
+    const promociones = await promocionesAplicablesEnTx(client, ids)
+
+    const lineas: NotaDigitalLinea[] = []
+    // Renglones de la orden con el origen y el cupo consumido (para el INSERT).
+    const origenes: {
+      articuloId: string | null
+      comboId: string | null
+      promocionId: string | null
+      unidadesCupo: number
+    }[] = []
+
+    for (const item of input.items) {
+      if ("comboId" in item) {
+        // COMBO: paquete a precio fijo. Sin cupo suficiente la venta se
+        // detiene (un combo no tiene precio de lista al que caer).
+        const combo = await comboAplicableEnTx(
+          client,
+          item.comboId,
+          item.cantidad
+        )
+        lineas.push(
+          lineaDeCombo({
+            nombre: combo.nombre,
+            precio: combo.precio,
+            cantidad: item.cantidad,
+          })
+        )
+        origenes.push({
+          articuloId: null,
+          comboId: combo.id,
+          promocionId: null,
+          unidadesCupo: item.cantidad,
+        })
+        await consumirCupoComboEnTx(client, combo.id, item.cantidad)
+        continue
+      }
+
       const row = porId.get(item.articuloId)!
       const precioUnitario = Number(row.precio_unitario)
-      return {
+      const promocion = promociones.get(item.articuloId) ?? null
+      const linea = lineaDeArticulo({
         sku: String(row.sku),
         nombre: String(row.nombre),
         um: String(row.um),
         precioUnitario,
         cantidad: item.cantidad,
-        importeLinea: calcularLinea(precioUnitario, item.cantidad),
+        promocion,
+      })
+      lineas.push(linea)
+      origenes.push({
+        articuloId: item.articuloId,
+        comboId: null,
+        promocionId: promocion ? promocion.id : null,
+        unidadesCupo: promocion ? linea.unidadesCubiertas : 0,
+      })
+      if (promocion) {
+        await consumirCupoPromocionEnTx(
+          client,
+          promocion.id,
+          linea.unidadesCubiertas
+        )
       }
-    })
+    }
+
     const total = totalDeLineas(lineas)
     if (!Number.isFinite(total)) {
       throw new AppError(
@@ -208,14 +278,19 @@ export async function crearNotaDigital(input: {
         const id = String(inserted.rows[0].id)
         for (let index = 0; index < lineas.length; index += 1) {
           const linea = lineas[index]
+          const origen = origenes[index]
           await client.query(
             `INSERT INTO nota_digital_items
-               (payment_order_id, articulo_id, sku, nombre, um,
-                precio_unitario, cantidad, importe_linea, posicion)
-             VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)`,
+               (payment_order_id, articulo_id, combo_id, sku, nombre, um,
+                precio_unitario, cantidad, importe_linea, posicion,
+                promocion, importe_bruto, unidades_bonificadas,
+                unidades_cupo, promocion_id)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10,
+                     $11, $12, $13, $14, $15::uuid)`,
             [
               id,
-              input.items[index].articuloId,
+              origen.articuloId,
+              origen.comboId,
               linea.sku,
               linea.nombre,
               linea.um,
@@ -223,6 +298,11 @@ export async function crearNotaDigital(input: {
               linea.cantidad,
               linea.importeLinea,
               index,
+              linea.promocion ?? null,
+              linea.importeBruto ?? null,
+              linea.unidadesBonificadas,
+              origen.unidadesCupo,
+              origen.promocionId,
             ]
           )
         }

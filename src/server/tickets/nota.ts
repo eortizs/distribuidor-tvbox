@@ -138,7 +138,9 @@ export function datosTicketEsmeralda(
     folio: order.code,
     items: lineas.map((linea) => ({
       cantidad: cantidadTexto(linea.cantidad),
-      nombre: linea.nombre,
+      // La promoción aplicada viaja en el nombre del renglón: el ticket es
+      // el comprobante y debe explicar por qué el importe es menor.
+      nombre: linea.promocion ? `${linea.nombre} (${linea.promocion})` : linea.nombre,
       precioUnitario: linea.precioUnitario,
       subtotal: linea.importeLinea,
     })),

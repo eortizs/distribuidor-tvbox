@@ -6,11 +6,16 @@ import type { ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 import {
+  CopyIcon,
+  DownloadIcon,
   GiftIcon,
   InfoIcon,
   PencilIcon,
+  PercentIcon,
   PlusIcon,
+  QrCodeIcon,
   SearchIcon,
+  ShareIcon,
   SlashIcon,
   StarIcon,
   TriangleAlertIcon,
@@ -76,6 +81,7 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs"
 import { ARTICULOS_PAGE_SIZE_MAX, normalizarTexto, type Articulo } from "@/lib/articulos"
+import type { Combo, PromocionArticulo } from "@/lib/promociones"
 import {
   costoSugeridoEnPuntos,
   dineroMxn,
@@ -90,6 +96,7 @@ import {
   type RecompensaCatalogo,
   type RecompensasConfig,
 } from "@/lib/recompensas"
+import { PromocionesPanel } from "@/components/herramientas/recompensas/promociones-panel"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 
 /*
@@ -117,12 +124,26 @@ export interface ExclusionView {
   nombre: string
 }
 
+/** Datos del QR de afiliación del negocio (solo propietario; RSC). */
+export interface AfiliacionQrView {
+  slug: string
+  negocio: string
+  shortUrl: string
+  qrDataUrl: string
+  numero: string | null
+  programaActivo: boolean
+}
+
 export interface SnapshotInicial {
   config: RecompensasConfig | null
   items: RecompensaCatalogo[]
   hoyIso: string | null
   exclusiones: ExclusionView[]
   clientes: ClienteRecompensasView[]
+  afiliacion: AfiliacionQrView | null
+  /** Promociones 2x1/3x2 por artículo y combos del negocio. */
+  promociones: PromocionArticulo[]
+  combos: Combo[]
 }
 
 interface RecompensaFila extends RecompensaCatalogo {
@@ -260,7 +281,9 @@ export function RecompensasView({
   const [cargaFallida, setCargaFallida] = React.useState(cargaFallidaInicial)
   const [aviso, setAviso] = React.useState<Aviso>(null)
 
-  const [tab, setTab] = React.useState<"catalogo" | "clientes">("catalogo")
+  const [tab, setTab] = React.useState<"catalogo" | "promociones" | "clientes">(
+    "catalogo"
+  )
 
   // Catálogo para los pickers: bajo demanda (hasta 5 000 artículos NO viajan
   // en props de la RSC). null = sin cargar; un evento `articulos` lo invalida.
@@ -942,10 +965,22 @@ export function RecompensasView({
             </div>
           </div>
 
-          <Tabs value={tab} onValueChange={(v) => setTab(v as "catalogo" | "clientes")}>
+          {esPropietario && inicial.afiliacion ? (
+            <AfiliacionQrCard afiliacion={inicial.afiliacion} />
+          ) : null}
+
+          <Tabs
+            value={tab}
+            onValueChange={(v) =>
+              setTab(v as "catalogo" | "promociones" | "clientes")
+            }
+          >
             <TabsList variant="line" className="w-full">
               <TabsTrigger value="catalogo">
                 <GiftIcon /> Catálogo
+              </TabsTrigger>
+              <TabsTrigger value="promociones">
+                <PercentIcon /> Promociones
               </TabsTrigger>
               <TabsTrigger value="clientes">
                 <UsersIcon /> Clientes
@@ -1188,6 +1223,17 @@ export function RecompensasView({
             </TabsContent>
 
             {/* ============================ CLIENTES ============================ */}
+            <TabsContent value="promociones">
+              <PromocionesPanel
+                promociones={inicial.promociones}
+                combos={inicial.combos}
+                hoyIso={hoyIso}
+                esPropietario={esPropietario}
+                catalogo={catalogo}
+                asegurarCatalogo={cargarCatalogo}
+              />
+            </TabsContent>
+
             <TabsContent value="clientes">
               <div className="flex flex-col gap-3">
                 <InputGroup className="h-12 min-w-0 max-w-xs rounded-full border-0 bg-muted">
@@ -1723,6 +1769,129 @@ export function RecompensasView({
           </div>
         </SheetContent>
       </Sheet>
+    </div>
+  )
+}
+
+/**
+ * Tarjeta «QR de afiliación» (solo propietario): el QR de
+ * `<slug>.recompensas.club` para el mostrador, el empaque o la mesa — el
+ * cliente lo escanea, envía la solicitud por WhatsApp y queda afiliado (su
+ * número es su folio). Copiar link / Compartir / Descargar y avisos
+ * honestos: sin número de WhatsApp declarado el QR nadie lo atiende, y con
+ * el programa apagado los puntos no se acreditan (la afiliación sí).
+ */
+function AfiliacionQrCard({ afiliacion }: { afiliacion: AfiliacionQrView }) {
+  const [ocupado, setOcupado] = React.useState(false)
+
+  const copiarLink = React.useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(afiliacion.shortUrl)
+      toast.success("El enlace de afiliación copiado")
+    } catch {
+      toast.error("No se pudo copiar el enlace")
+    }
+  }, [afiliacion.shortUrl])
+
+  const compartir = React.useCallback(async () => {
+    const datos: ShareData = {
+      title: `QR de afiliación de ${afiliacion.negocio}`,
+      text: `Únete al programa de recompensas de ${afiliacion.negocio}: escanea o abre este enlace y envía el mensaje listo.`,
+      url: afiliacion.shortUrl,
+    }
+    try {
+      if (typeof navigator.share === "function") {
+        await navigator.share(datos)
+        return
+      }
+      throw new Error("sin-soporte")
+    } catch (error) {
+      // El usuario canceló la hoja de compartir: no es un fallo.
+      if (error instanceof DOMException && error.name === "AbortError") return
+      await copiarLink()
+    }
+  }, [afiliacion.negocio, afiliacion.shortUrl, copiarLink])
+
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border bg-card px-4 py-3">
+      <div className="flex items-start gap-3">
+        <span
+          aria-hidden="true"
+          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted"
+        >
+          <QrCodeIcon className="size-4 text-foreground" />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="text-sm font-medium">QR de afiliación</span>
+          <span className="text-muted-foreground text-xs leading-snug">
+            Pónelo en tu mostrador, empaque o mesa: quien lo escanea se
+            escribe por WhatsApp y queda afiliado — su número es su folio.
+          </span>
+        </div>
+      </div>
+
+      <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-center">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={afiliacion.qrDataUrl}
+          alt={`Código QR de afiliación de ${afiliacion.negocio} (${afiliacion.shortUrl})`}
+          className="size-40 shrink-0 rounded-lg border bg-white"
+          width={160}
+          height={160}
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <code className="truncate rounded-md bg-muted px-2 py-1 text-xs">
+            {afiliacion.shortUrl}
+          </code>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => void copiarLink()}>
+              <CopyIcon aria-hidden="true" />
+              Copiar link
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={ocupado}
+              onClick={() => {
+                setOcupado(true)
+                void compartir().finally(() => setOcupado(false))
+              }}
+            >
+              <ShareIcon aria-hidden="true" />
+              Compartir
+            </Button>
+            <a
+              href={afiliacion.qrDataUrl}
+              download={`QR-afiliacion-${afiliacion.slug}.png`}
+              className="inline-flex h-8 items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium whitespace-nowrap transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <DownloadIcon aria-hidden="true" />
+              Descargar
+            </a>
+          </div>
+        </div>
+      </div>
+
+      {!afiliacion.numero ? (
+        <Alert variant="warning">
+          <TriangleAlertIcon aria-hidden="true" />
+          <AlertDescription>
+            Falta el WhatsApp de tu negocio: sin número declarado, este QR
+            abre un chat al que nadie responde. Decláralo en{" "}
+            <span className="font-medium">Onboarding → paso 3</span>.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {!afiliacion.programaActivo ? (
+        <Alert variant="info">
+          <InfoIcon aria-hidden="true" />
+          <AlertDescription>
+            El programa de puntos está apagado: tus clientes pueden afiliarse,
+            pero los puntos no se acreditan hasta que lo actives (regla de
+            arriba).
+          </AlertDescription>
+        </Alert>
+      ) : null}
     </div>
   )
 }

@@ -15,7 +15,7 @@ import {
   type PaymentOrder,
 } from "@/server/links-pago/repository"
 import { crearNotaDigital } from "@/server/nota-digital/repository"
-import { validarComanda } from "@/lib/nota-digital"
+import { validarComanda, type NotaDigitalItemInput } from "@/lib/nota-digital"
 import type {
   CreatedPaymentOrder,
   CreatePaymentOrderResult,
@@ -33,7 +33,7 @@ import type {
  * `LinkCreadoDialog` (se reutiliza tal cual).
  */
 export async function createNotaDigitalAction(input: {
-  items: { articuloId: string; cantidad: number }[]
+  items: NotaDigitalItemInput[]
 }): Promise<CreatePaymentOrderResult> {
   const user = await requireUser("core")
 

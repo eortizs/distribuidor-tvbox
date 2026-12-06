@@ -77,6 +77,14 @@ try {
 
   await owner.query("BEGIN")
   await owner.query("SELECT set_config('app.tenant_id', $1, true)", [LEGACY])
+  // Artículo fixture: desde la migración de promociones cada renglón exige
+  // artículo XOR combo (nota_digital_items_origen_chk).
+  const articuloFixture = await owner.query(
+    `INSERT INTO articulos (sku, nombre, um, precio_unitario, disponible)
+     VALUES ('ZZVERIFY-N-ART', 'Artículo probe', 'pieza', 55, true)
+     RETURNING id::text`
+  )
+  const articuloId = articuloFixture.rows[0].id
   await owner.query(
     `INSERT INTO payment_orders
        (id, code, creator_user_id, amount_mxn, note, bank_name, bank_account, bank_holder, origin)
@@ -85,10 +93,11 @@ try {
   )
   await owner.query(
     `INSERT INTO nota_digital_items
-       (id, payment_order_id, sku, nombre, um, precio_unitario, cantidad, importe_linea, posicion)
-     VALUES ($1::uuid, $2::uuid, 'ZZVERIFY-N-1', 'Artículo probe 1', 'pieza', 55, 1, 55, 0),
-            ($3::uuid, $2::uuid, 'ZZVERIFY-N-2', 'Artículo probe 2', 'pieza', 35, 2, 70, 1)`,
-    [itemId, orderId, crypto.randomUUID()]
+       (id, payment_order_id, articulo_id, sku, nombre, um, precio_unitario,
+        cantidad, importe_linea, posicion)
+     VALUES ($1::uuid, $2::uuid, $4::uuid, 'ZZVERIFY-N-1', 'Artículo probe 1', 'pieza', 55, 1, 55, 0),
+            ($3::uuid, $2::uuid, $4::uuid, 'ZZVERIFY-N-2', 'Artículo probe 2', 'pieza', 35, 2, 70, 1)`,
+    [itemId, orderId, crypto.randomUUID(), articuloId]
   )
   await owner.query("COMMIT")
 
@@ -128,9 +137,10 @@ try {
   // 2. WITH CHECK: INSERT con tenant ajeno explícito.
   const cross = await app.query(
     `INSERT INTO nota_digital_items
-       (tenant_id, payment_order_id, sku, nombre, um, precio_unitario, cantidad, importe_linea, posicion)
-     VALUES ($1::uuid, $2::uuid, 'ZZVERIFY-N-X', 'Intruso', 'pieza', 1, 1, 1, 9)`,
-    [AJENO, orderId]
+       (tenant_id, payment_order_id, articulo_id, sku, nombre, um, precio_unitario,
+        cantidad, importe_linea, posicion)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, 'ZZVERIFY-N-X', 'Intruso', 'pieza', 1, 1, 1, 9)`,
+    [AJENO, orderId, articuloId]
   ).then(() => null).catch((error) => error)
   if (!cross || cross.code !== "42501") {
     fail(`INSERT cross-tenant no rechazado (${cross?.code ?? "sin error"})`)
@@ -206,9 +216,10 @@ try {
   }
   const huérfano = await app.query(
     `INSERT INTO nota_digital_items
-       (payment_order_id, sku, nombre, um, precio_unitario, cantidad, importe_linea, posicion)
-     VALUES ($1::uuid, 'ZZVERIFY-N-H', 'Huérfano', 'pieza', 1, 1, 1, 9)`,
-    [crypto.randomUUID()]
+       (payment_order_id, articulo_id, sku, nombre, um, precio_unitario,
+        cantidad, importe_linea, posicion)
+     VALUES ($1::uuid, $2::uuid, 'ZZVERIFY-N-H', 'Huérfano', 'pieza', 1, 1, 1, 9)`,
+    [crypto.randomUUID(), articuloId]
   ).then(() => null).catch((error) => error)
   if (!huérfano || huérfano.code !== "23503") {
     fail(`un renglón sin orden no violó la FK (${huérfano?.code ?? "sin error"})`)
@@ -235,6 +246,7 @@ try {
       `DELETE FROM payment_orders WHERE code = ANY($1)`,
       [codigosCreados]
     )
+    await owner.query(`DELETE FROM articulos WHERE sku = 'ZZVERIFY-N-ART'`)
     await owner.query("COMMIT")
   } catch (cleanupError) {
     console.error(

@@ -8,6 +8,10 @@ import { isOwnerRole } from "@/server/auth/types"
 import { requireUser } from "@/server/auth/guards"
 import { listarArticulos } from "@/server/articulos/repository"
 import { listNotaOrders } from "@/server/nota-digital/repository"
+import {
+  listarCombos,
+  listarPromociones,
+} from "@/server/recompensas/promociones"
 import { resolvePaymentOrderWhatsAppNumber } from "@/server/links-pago/wa-link"
 import { receiptScanConfigured } from "@/server/transferencias/scan"
 
@@ -20,7 +24,7 @@ export default async function PedidosPage() {
 
   // Degrada a estado de error en la vista sin romper el render (misma
   // estrategia que /modulos/reporte-spei).
-  const [loaded, catalogo] = await Promise.all([
+  const [loaded, catalogo, promociones, combos] = await Promise.all([
     listNotaOrders({
       creatorUserId: isOwnerRole(user.role) ? undefined : user.id,
     }).catch(() => null),
@@ -29,6 +33,10 @@ export default async function PedidosPage() {
       disponible: true,
       pageSize: ARTICULOS_MAX_POR_TENANT,
     }).catch(() => null),
+    // Promociones y combos: si fallan, la comanda se arma sin descuentos
+    // (el servidor igual los aplica si existen al crear el link).
+    listarPromociones().catch(() => ({ items: [], hoyIso: null })),
+    listarCombos().catch(() => ({ items: [], hoyIso: null })),
   ])
 
   const notas: NotaDigitalListItem[] = (loaded ?? []).map((nota) => ({
@@ -42,6 +50,8 @@ export default async function PedidosPage() {
       <NotaDigitalView
         initialNotas={notas}
         initialArticulos={catalogo ? catalogo.articulos : null}
+        initialPromociones={promociones.items}
+        initialCombos={combos.items}
         isAdmin={isOwnerRole(user.role)}
         whatsappConfigured={
           (await resolvePaymentOrderWhatsAppNumber(user.tenantId ?? null)) !== null
