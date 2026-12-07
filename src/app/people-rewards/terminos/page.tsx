@@ -16,8 +16,8 @@ export const metadata: Metadata = {
 }
 
 /**
- * Términos para DUEÑOS DE NEGOCIO (clientes de la renta), adaptados del
- * texto legal del dueño (assets/legaales.md) con el plan $299 MXN/mes + IVA
+ * Términos para DUEÑOS DE NEGOCIO (clientes de la mensualidad), adaptados
+ * del texto legal del dueño (assets/legaales.md) con el plan $249 MXN/mes
  * y la nota de tarifas de Mercado Pago para pagos con tarjeta.
  */
 export default function PeopleRewardsTerminosPage() {
@@ -66,7 +66,7 @@ export default function PeopleRewardsTerminosPage() {
       <SeccionLegal title="4. Renta mensual, tarifas y comisiones" />
       <ListaLegal
         items={[
-          "Renta mensual: el acceso a la plataforma se ofrece por $299 MXN al mes más IVA, todo incluido (programa de recompensas, QR de afiliación, punto de venta digital, links de pago, tickets por WhatsApp, transferencias y tarjeta).",
+          "Mensualidad: el acceso a la plataforma se ofrece por $249 MXN al mes, todo incluido (programa de recompensas, QR de afiliación, punto de venta digital, links de pago, tickets por WhatsApp, transferencias y tarjeta).",
           "Sin comisiones de nuestra parte: People Rewards no cobra porcentajes por venta ni cargos por cobro. Los pagos con tarjeta están sujetos a las tarifas de Mercado Pago, el procesador de pagos; las transferencias bancarias no tienen costo.",
           "People Rewards se reserva el derecho de modificar los precios de la renta mensual previa notificación al Usuario con al menos 15 días naturales de anticipación.",
           "Sin contratos forzosos: el Usuario puede cancelar su renta en cualquier momento.",

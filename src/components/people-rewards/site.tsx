@@ -27,11 +27,7 @@ import {
 import { FloatingCta } from "@/components/people-rewards/floating-cta"
 import { Globo, PUNTOS_DEMO, TelefonoWhatsapp } from "@/components/people-rewards/phone"
 import { WhatsappDemoRecompensas } from "@/components/people-rewards/whatsapp-demo"
-import {
-  MICROTEXTO_CIERRE,
-  MICROTEXTO_CTA,
-  salesWaUrl,
-} from "@/lib/people-rewards-site"
+import { MICROTEXTO_CIERRE, salesWaUrl } from "@/lib/people-rewards-site"
 
 /**
  * Cuerpo del sitio de ventas de People Rewards (people-rewards.com): copy
@@ -85,17 +81,17 @@ const PASOS: ReadonlyArray<{ icon: typeof QrCodeIcon; titulo: string; cuerpo: st
   },
 ]
 
-const CONVIVENCIA_CUERPO =
-  "People Rewards convive con el programa que ya usas. Tú sigues decidiendo qué se gana y qué se canjea; nosotros ponemos el canal: el WhatsApp de tu cliente, que es donde sí te va a leer."
+const ASISTENTE_CUERPO =
+  "People Rewards incluye un asistente al que le hablas con tus palabras, como le hablarías a una persona. Le pides lo que necesitas —«ponme un punto por cada $10 de compra», «pon el 2x1 en los refrescos», «¿cómo va mi programa esta semana?»— y él lo deja listo en tu panel. Sin manuales, sin menús y sin aprender a usar nada: el asistente se encarga."
 
-const CONVIVENCIA_PUNTOS = [
-  "No tienes que migrar nada ni cancelar a tu proveedor actual.",
-  "Tu regla de puntos la defines tú (por ejemplo: por cada $10 de compra, 1 punto).",
-  "Lo que cambia es que ahora tienes el contacto de cada cliente y un canal para volver a venderle.",
+const ASISTENTE_PUNTOS = [
+  "Le hablas en lenguaje natural: escribes lo que quieres y él lo hace.",
+  "Te ayuda a configurar tu programa: regla de puntos, catálogo de recompensas, promociones y combos.",
+  "Y a darle seguimiento: te dice cómo va tu programa y quién está acumulando puntos.",
 ]
 
-const CONVIVENCIA_NOTA =
-  "Los puntos de tu programa actual y los de People Rewards se llevan por separado: no importamos saldos de otros programas."
+const ASISTENTE_NOTA =
+  "No tienes que aprender a usar nada: el asistente se encarga de todo y te confirma cada cambio."
 
 const CAPACIDADES: ReadonlyArray<{
   icon: typeof StarIcon
@@ -170,11 +166,11 @@ const INCLUIDOS = [
   "Links de pago",
   "Tickets por WhatsApp",
   "Transferencias",
-  "Tarjeta",
+  "Asistente",
 ]
 
 const PRECIO_CUERPO =
-  "Sin comisiones de nuestra parte: no te cobramos porcentaje por venta ni cargo por cobro."
+  "Tu mensualidad lo cubre todo: no sumamos porcentaje por venta ni cargo por cobro."
 
 const PRECIO_NOTA =
   "Los pagos con tarjeta están sujetos a las tarifas de Mercado Pago, el procesador de pagos. Las transferencias bancarias no tienen costo."
@@ -209,7 +205,7 @@ const FAQ: ReadonlyArray<{ pregunta: string; respuesta: string }> = [
   {
     pregunta: "¿Cuánto cuesta y qué incluye?",
     respuesta:
-      "$299 MXN al mes + IVA, todo incluido y sin comisiones de nuestra parte.",
+      "$249 MXN al mes. Todo incluido: programa de recompensas, QR de afiliación, punto de venta digital, links de pago, tickets por WhatsApp, transferencias y tarjeta.",
   },
   {
     pregunta: "¿Necesito comprar una terminal o algún equipo?",
@@ -344,7 +340,7 @@ export function PeopleRewardsSite() {
       <style dangerouslySetInnerHTML={{ __html: ESTILOS_MOVIMIENTO }} />
 
       {/* ============================ Cabecera ============================ */}
-      <header className="fixed inset-x-0 top-0 z-40 px-3 pt-3">
+      <header className="px-3 pt-3 pb-3">
         <div className="mx-auto flex h-14 w-full max-w-5xl items-center justify-between gap-2 rounded-full bg-white/95 py-2 pr-1.5 pl-5 shadow-[0_10px_30px_-14px_rgba(8,34,47,0.45)] ring-1 ring-[#08222F]/5 backdrop-blur-md">
           <Link
             href="/"
@@ -365,8 +361,16 @@ export function PeopleRewardsSite() {
       </header>
 
       <main>
+        {/* ============ Píldora pegajosa: único elemento fijo ============ */}
+        <div className="pointer-events-none sticky top-3 z-40 flex justify-center px-3 pt-3">
+          <span className="pointer-events-auto inline-flex min-h-8 items-center gap-2 rounded-full bg-[#08222F]/95 pr-3.5 pl-2.5 text-xs font-semibold text-[#C9ECFB] shadow-[0_10px_24px_-14px_rgba(8,34,47,0.65)] ring-1 ring-[#4CB8E6]/25 ring-inset backdrop-blur-md">
+            <Globo className="size-3.5 text-[#4CB8E6]" />
+            Programa de recompensas por WhatsApp
+          </span>
+        </div>
+
         {/* ============================== Hero ============================= */}
-        <section className="relative isolate overflow-hidden rounded-b-[2.5rem] bg-[#08222F] text-white">
+        <section className="relative isolate -mt-11 overflow-hidden rounded-b-[2.5rem] bg-[#08222F] text-white">
           <div aria-hidden="true" className="absolute inset-0 -z-10">
             <div className="absolute inset-0 bg-[linear-gradient(180deg,#08222F_0%,#0B2E42_58%,#0F3D57_100%)]" />
             <div className="absolute -top-[300px] left-1/2 h-[620px] w-[860px] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(76,184,230,0.32),transparent)]" />
@@ -374,28 +378,23 @@ export function PeopleRewardsSite() {
             <Globo className="absolute -bottom-10 -left-16 h-[260px] w-[278px] text-[#4CB8E6]/[0.05]" />
           </div>
 
-          <div className="mx-auto w-full max-w-5xl px-5 pt-28 text-center sm:px-8 lg:grid lg:grid-cols-[1.05fr_0.95fr] lg:items-end lg:gap-10 lg:pt-36 lg:text-left">
+          <div className="mx-auto w-full max-w-5xl px-5 pt-24 text-center sm:px-8 lg:grid lg:grid-cols-[1.05fr_0.95fr] lg:items-end lg:gap-10 lg:pt-32 lg:text-left">
             <div className="lg:pb-16">
-              <span className="inline-flex min-h-8 items-center gap-2 rounded-full bg-[#4CB8E6]/15 pr-3.5 pl-2.5 text-xs font-semibold text-[#C9ECFB] ring-1 ring-[#4CB8E6]/25 ring-inset">
-                <Globo className="size-3.5 text-[#4CB8E6]" />
-                Programa de recompensas por WhatsApp
-              </span>
-              <h1 className="mt-5 text-[2.25rem] leading-[1.1] font-extrabold tracking-[-0.03em] text-balance sm:text-5xl sm:leading-[1.06]">
-                Tus clientes{" "}
+              <h1 className="text-[2.25rem] leading-[1.1] font-extrabold tracking-[-0.03em] text-balance sm:text-5xl sm:leading-[1.06]">
+                Que tu próximo cliente{" "}
                 <span className="bg-[linear-gradient(100deg,#8FD9F7_0%,#4CB8E6_100%)] bg-clip-text text-transparent">
-                  vuelven
-                </span>
-                . Y te llevas su WhatsApp.
+                  no se vaya
+                </span>{" "}
+                sin dejarte su WhatsApp.
               </h1>
               <p className="mt-5 text-base leading-relaxed text-pretty text-white/85 sm:text-lg">
                 People Rewards es el programa de recompensas que vive en el
-                WhatsApp de tu cliente. Escanea tu QR, se afilia en segundos y
-                acumula puntos con cada compra. Sin app, sin tarjetas, sin
-                plástico.
+                WhatsApp de tu cliente, porque al escanear tu QR se afilia en
+                automático y gana puntos con cada compra. Sin app, sin
+                tarjetas, sin plástico.
               </p>
-              <div className="mt-7 flex flex-col items-center gap-3 lg:items-start">
+              <div className="mt-7 flex flex-col items-center lg:items-start">
                 <CtaPrincipal waUrl={waUrl} variante="marca" bloque />
-                <p className="text-xs leading-relaxed text-white/80">{MICROTEXTO_CTA}</p>
               </div>
             </div>
 
@@ -430,12 +429,11 @@ export function PeopleRewardsSite() {
           <div className="grid gap-8 lg:grid-cols-[1.1fr_0.9fr] lg:items-center lg:gap-14">
             <div>
               <Ceja>El problema</Ceja>
-              <Titulo className="mt-3">Hoy cobras, y el cliente se va.</Titulo>
+              <Titulo className="mt-3">Hoy cobras, y no sabes quiénes son tus clientes.</Titulo>
               <p className={`mt-4 ${CLASE_CUERPO}`}>
                 Con efectivo o con punto de venta digital tu cliente paga y
                 desaparece: no te deja su nombre, no te deja su teléfono y no
-                hay forma de volver a tocarlo. Los programas de recompensas
-                de app suenan bien, pero casi nadie los descarga.
+                hay forma de volver a contactarle.
               </p>
             </div>
             <ul className="flex flex-col gap-3">
@@ -505,19 +503,19 @@ export function PeopleRewardsSite() {
           </p>
         </Seccion>
 
-        {/* ========================== Convivencia ========================== */}
+        {/* =========================== Asistente ========================== */}
         <Seccion>
           <div className="grid gap-8 lg:grid-cols-2 lg:items-start lg:gap-14">
             <div>
-              <Ceja>Convivencia con tu programa actual</Ceja>
+              <Ceja>Tu asistente</Ceja>
               <Titulo className="mt-3">
-                Si ya tienes un programa de recompensas, no lo canceles.
+                No aprendes a usar nada: habla con tu asistente y él se encarga.
               </Titulo>
-              <p className={`mt-4 ${CLASE_CUERPO}`}>{CONVIVENCIA_CUERPO}</p>
+              <p className={`mt-4 ${CLASE_CUERPO}`}>{ASISTENTE_CUERPO}</p>
             </div>
             <div className="rounded-3xl bg-[#F3F8FC] p-5 ring-1 ring-[#E3EEF5] sm:p-6">
               <ul className="flex flex-col gap-4">
-                {CONVIVENCIA_PUNTOS.map((punto) => (
+                {ASISTENTE_PUNTOS.map((punto) => (
                   <li key={punto} className="flex items-start gap-3">
                     <span
                       aria-hidden="true"
@@ -536,7 +534,7 @@ export function PeopleRewardsSite() {
                   className="mt-0.5 size-4 shrink-0 text-[#14618F]"
                   aria-hidden="true"
                 />
-                <span>{CONVIVENCIA_NOTA}</span>
+                <span>{ASISTENTE_NOTA}</span>
               </p>
             </div>
           </div>
@@ -547,7 +545,7 @@ export function PeopleRewardsSite() {
           <div className="mx-auto max-w-2xl text-center">
             <Ceja>Lo que incluye</Ceja>
             <Titulo className="mt-3">
-              Todo lo que necesitas para cobrar y fidelizar, en una sola renta
+              Todo lo que necesitas para cobrar y fidelizar
             </Titulo>
           </div>
           <ul className="mt-10 overflow-hidden rounded-3xl bg-white ring-1 ring-[#E3EEF5] sm:grid sm:grid-cols-2 sm:gap-3 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:ring-0 lg:grid-cols-3">
@@ -597,8 +595,7 @@ export function PeopleRewardsSite() {
           <div className="mx-auto max-w-2xl text-center">
             <Ceja>Para quién es</Ceja>
             <Titulo className="mt-3">
-              Hecho para negocios que venden de a poco y quieren que les
-              compren otra vez
+              Hecho para negocios que adoran las ventas recurrentes
             </Titulo>
           </div>
           <ul className="mt-8 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -638,14 +635,14 @@ export function PeopleRewardsSite() {
             <div className="text-center">
               <Ceja tono="oscuro">Precio</Ceja>
               <Titulo tono="oscuro" className="mt-3">
-                Una sola renta. Sin comisiones.
+                Mensualidad
               </Titulo>
               <p className="mt-7 flex flex-wrap items-end justify-center gap-x-2.5 gap-y-1">
                 <span className="text-6xl leading-none font-extrabold tracking-[-0.04em] tabular-nums sm:text-7xl">
-                  $299
+                  $249
                 </span>
                 <span className="pb-1.5 text-base font-semibold text-white/85">
-                  MXN al mes + IVA
+                  MXN
                 </span>
               </p>
             </div>
@@ -730,7 +727,7 @@ export function PeopleRewardsSite() {
           </div>
           <div className="mx-auto w-full max-w-5xl px-5 py-16 sm:px-8 sm:py-24">
             <Titulo tono="oscuro" className="mx-auto max-w-2xl">
-              Que tu próximo cliente no se vaya sin dejarte su WhatsApp.
+              Dale a tu negocio un programa de recompensas en WhatsApp.
             </Titulo>
             <div className="mt-7 flex flex-col items-center gap-3">
               <CtaPrincipal waUrl={waUrl} variante="marca" bloque />

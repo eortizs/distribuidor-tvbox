@@ -5,7 +5,7 @@ import { PeopleRewardsSite } from "@/components/people-rewards/site"
 const TITLE =
   "People Rewards — Programa de recompensas por WhatsApp para tu negocio"
 const DESCRIPTION =
-  "Tus clientes se afilian escaneando tu QR, acumulan puntos con cada compra y los canjean en tu mostrador. $299 MXN al mes + IVA, todo incluido."
+  "Tus clientes se afilian escaneando tu QR, acumulan puntos con cada compra y los canjean en tu mostrador. $249 MXN al mes, todo incluido."
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -23,7 +23,7 @@ export const metadata: Metadata = {
     type: "website",
     images: [
       {
-        url: "/people-rewards-og.png",
+        url: "/people-rewards-og.png?v=2",
         width: 1200,
         height: 630,
         alt: "People Rewards — Programa de recompensas por WhatsApp",

@@ -24,10 +24,6 @@ export function salesWaUrl(): string | null {
   return `https://wa.me/${number}?text=${encodeURIComponent(SALES_WA_TEXT)}`
 }
 
-/** Microtexto bajo el CTA (verbatim del plan). */
-export const MICROTEXTO_CTA =
-  "$299 MXN al mes + IVA · Todo incluido · Sin comisiones de nuestra parte"
-
 /** Microtexto del cierre (verbatim del plan). */
 export const MICROTEXTO_CIERRE =
-  "Sin contratos forzosos · Todo incluido · $299 MXN al mes + IVA"
+  "Sin contratos forzosos · Todo incluido · $249 MXN"
