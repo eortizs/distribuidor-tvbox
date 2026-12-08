@@ -213,3 +213,20 @@ export async function fixRates(days: string[]): Promise<{
   for (const day of unique) rates.set(day, lookup(day))
   return { rates, latest: cache ? cache.lastPublished : null }
 }
+
+/*
+ * USD → MXN con el FIX de hoy (forward-filled) y respaldo de la última tasa
+ * publicada; null sin tasa disponible: el llamador degrada, jamás inventa
+ * conversión. Mecanismo compartido de costos (Imagenes lo congela por
+ * imagen, Videos por turno y para mostrar el presupuesto en pesos).
+ */
+export async function usdAMxn(usd: number): Promise<number | null> {
+  const day = mxDayKey(new Date())
+  const { rates, latest } = await fixRates([day]).catch(() => ({
+    rates: new Map<string, number | null>(),
+    latest: null as FixRateInfo | null,
+  }))
+  const rate = rates.get(day) ?? latest?.rate ?? null
+  if (rate === null || !Number.isFinite(rate) || rate <= 0) return null
+  return Math.round(usd * rate * 100) / 100
+}

@@ -20,7 +20,7 @@
 
 import { readFile } from "node:fs/promises"
 
-import { mxDayKey, fixRates } from "@/server/banxico"
+import { mxDayKey, usdAMxn } from "@/server/banxico"
 import { runWithTenant } from "@/server/tenant/context"
 import { runTickPerTenant } from "@/server/tenant/scheduler"
 import { createSystemVideoExpense } from "@/server/finanzas/gastos"
@@ -105,20 +105,9 @@ function logEvent(event: string, data: Record<string, unknown>): void {
   )
 }
 
-function round2(value: number): number {
-  return Math.round(value * 100) / 100
-}
-
 /** USD → MXN con el FIX del día (respaldo: última tasa publicada). */
-async function costoMxn(costUsd: number): Promise<number | null> {
-  const day = mxDayKey(new Date())
-  const { rates, latest } = await fixRates([day]).catch(() => ({
-    rates: new Map<string, number>(),
-    latest: null as { rate: number } | null,
-  }))
-  const rate = rates.get(day) ?? latest?.rate ?? null
-  if (!rate || !Number.isFinite(rate) || rate <= 0) return null
-  return round2(costUsd * rate)
+function costoMxn(costUsd: number): Promise<number | null> {
+  return usdAMxn(costUsd)
 }
 
 /* ── Finalización: gasto + copia local de artefactos ─────────────────── */

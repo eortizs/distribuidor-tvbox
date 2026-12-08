@@ -431,6 +431,25 @@ export async function gastoUltimos30Dias(userId: string): Promise<number> {
   return Number(result.rows[0]?.total ?? 0)
 }
 
+/**
+ * SUM(cost_mxn) de los últimos 30 días: cada turno congela su conversión al
+ * TC FIX de su día (mismo mecanismo de Imagenes). null cuando NINGÚN turno
+ * tiene conversión (sin tasa disponible al cerrar) — la UI degrada a USD.
+ */
+export async function gastoUltimos30DiasMxn(
+  userId: string
+): Promise<number | null> {
+  const result = await pool.query(
+    `SELECT SUM(cost_mxn)::float8 AS total
+       FROM video_agent_turns
+      WHERE user_id = $1
+        AND created_at > now() - interval '30 days'
+        AND cost_mxn IS NOT NULL`,
+    [userId]
+  )
+  return numOrNull(result.rows[0]?.total)
+}
+
 /** Bytes de las copias locales vivas del usuario (cuota de almacenamiento). */
 export async function bytesAlmacenados(userId: string): Promise<number> {
   const result = await pool.query(

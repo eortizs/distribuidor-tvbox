@@ -79,8 +79,22 @@ interface Usage {
   turnosUltimaHora: number
   limiteTurnos: number
   gasto30dUsd: number
+  /** Suma de las conversiones congeladas por turno al TC FIX de su día. */
+  gasto30dMxn: number | null
   presupuestoUsd: number
+  /** Presupuesto en pesos al TC FIX actual; null sin tasa disponible. */
+  presupuestoMxn: number | null
   exento: boolean
+}
+
+/* Pesos al estilo de Imagenes (misma conversión al TC FIX del día). */
+const mxnFormatter = new Intl.NumberFormat("es-MX", {
+  style: "currency",
+  currency: "MXN",
+})
+
+function mxn(value: number): string {
+  return `${mxnFormatter.format(value)} MXN`
 }
 
 /**
@@ -710,15 +724,21 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
           <div className="ms-auto flex items-center gap-1">
             <Badge variant="outline" className="tabular-nums">
               <span className="hidden sm:inline">Gasto 30 días: </span>
-              US${usage.gasto30dUsd.toFixed(4)}
+              {usage.gasto30dMxn !== null || usage.gasto30dUsd === 0
+                ? mxn(usage.gasto30dMxn ?? 0)
+                : `US$${usage.gasto30dUsd.toFixed(4)}`}
             </Badge>
             <InfoHint
               label="Sobre el gasto de los últimos 30 días"
               titulo="Gasto de los últimos 30 días"
             >
               {usage.exento
-                ? "Tu cuenta paga el servicio: no tiene presupuesto. Este monto es lo gastado en fal.ai en los últimos 30 días."
-                : `Gasto en fal.ai de los últimos 30 días, con un presupuesto de US$${usage.presupuestoUsd} por 30 días móviles. Cada turno que genera medios registra su costo en Finanzas (categoría «Videos»).`}
+                ? usage.presupuestoMxn !== null
+                  ? "Tu cuenta paga el servicio: no tiene presupuesto. Es lo gastado en fal.ai en los últimos 30 días, convertido a pesos al TC FIX de cada día."
+                  : "Tu cuenta paga el servicio: no tiene presupuesto. Es lo gastado en fal.ai en los últimos 30 días; hoy no hay tipo de cambio disponible para convertirlo a pesos."
+                : usage.presupuestoMxn !== null
+                  ? `Gasto en fal.ai de los últimos 30 días (US$${usage.gasto30dUsd.toFixed(4)}); cada turno se convierte al TC FIX de su día. Presupuesto: US$${usage.presupuestoUsd} ≈ ${mxn(usage.presupuestoMxn)}. El costo de cada turno que genera medios queda en Finanzas (categoría «Videos»).`
+                  : `Gasto en fal.ai de los últimos 30 días (US$${usage.gasto30dUsd.toFixed(4)}), con un presupuesto de US$${usage.presupuestoUsd} por 30 días móviles; hoy no hay tipo de cambio para mostrarlo en pesos. El costo de cada turno que genera medios queda en Finanzas (categoría «Videos»).`}
             </InfoHint>
           </div>
         ) : null}
