@@ -391,6 +391,27 @@ export async function buscarTurnoPorRequestId(
   return result.rowCount ? mapTurn(result.rows[0]) : null
 }
 
+/**
+ * fal conversation id CANÓNICO de la conversación: es con el que el runner
+ * CONTINÚA el hilo (la memoria del agente vive en fal, no en la app). La
+ * fila del turno guarda el id REAL que devolvió fal en ese turno — nace NULL
+ * y por eso NO sirve para continuar; la conversación se queda con el del
+ * turno aceptado más reciente (ver `persistirSnapshot`).
+ */
+export async function obtenerFalConversationId(
+  userId: string,
+  conversationId: string
+): Promise<string | null> {
+  if (!UUID_RE.test(conversationId)) return null
+  const result = await pool.query(
+    `SELECT fal_conversation_id
+       FROM video_agent_conversations
+      WHERE id = $1 AND user_id = $2`,
+    [conversationId, userId]
+  )
+  return (result.rows[0]?.fal_conversation_id as string | null) ?? null
+}
+
 /** El único turno activo permitido por usuario (1 a la vez). */
 export async function turnoActivoDe(
   userId: string
@@ -507,6 +528,12 @@ export async function listarArtefactosDeTurno(
  * garantiza que las escrituras JAMÁS pisan un turno cancelado por el
  * usuario. Upsert de artefactos por (turn_id, fal_artifact_id, file_index);
  * `file_id`/`file_name`/`size_bytes` solo los toca la descarga.
+ *
+ * La conversación adopta el fal conversation id del turno aceptado MÁS
+ * RECIENTE (subquery, no el del patch): así el valor es independiente de
+ * qué runner escriba al final y el siguiente turno siempre continúa desde
+ * el contexto más nuevo. Si fal no honrara la conversación solicitada y
+ * abriera una nueva, la conversación se auto-repara con el id real.
  */
 export async function persistirSnapshot(
   turno: Pick<VideoTurnRow, "id" | "conversationId">,
@@ -581,11 +608,18 @@ export async function persistirSnapshot(
     )
   }
   await pool.query(
-    `UPDATE video_agent_conversations
-        SET fal_conversation_id = COALESCE(fal_conversation_id, $2),
+    `UPDATE video_agent_conversations c
+        SET fal_conversation_id = COALESCE(
+              (SELECT t.fal_conversation_id
+                 FROM video_agent_turns t
+                WHERE t.conversation_id = c.id
+                  AND t.fal_conversation_id IS NOT NULL
+                ORDER BY t.created_at DESC, t.id DESC
+                LIMIT 1),
+              c.fal_conversation_id),
             updated_at = now()
-      WHERE id = $1`,
-    [turno.conversationId, patch.fal_conversation_id]
+      WHERE c.id = $1`,
+    [turno.conversationId]
   )
   return true
 }
@@ -618,11 +652,14 @@ export async function limpiarNeedsRefresh(
 }
 
 /**
- * Persiste la respuesta del usuario a una pregunta/aprobación y re-encola
- * la observación (el tick la retoma: waiting_for_input). Idempotente: el
- * guardia es la EXISTENCIA del pending id en `pending_inputs` (guardar
- * respuesta lo retira), así que un reenvío del mismo id no vuelve a
- * escribir. El primer `answered_at` se conserva (COALESCE).
+ * Persiste la respuesta del usuario a una pregunta/aprobación. Idempotente
+ * por pending id: `guardarRespuesta` lo RETIRA de `pending_inputs`, así que
+ * un reenvío del mismo id no vuelve a escribir (0 filas). NO exige
+ * `status = 'waiting_for_input'`: fal puede PRE-REGISTRAR las aprobaciones
+ * de un plan completo mientras su fase sigue en `running`, y la tarjeta debe
+ * poder responderse igual (si no, la UI muestra la tarjeta y el POST
+ * responde 409). El primer `answered_at` se conserva (COALESCE) y `answer`
+ * guarda la ÚLTIMA respuesta (el tick la entrega a fal).
  */
 export async function guardarRespuesta(
   userId: string,
@@ -632,14 +669,14 @@ export async function guardarRespuesta(
 ): Promise<VideoTurnRow | null> {
   const result = await pool.query(
     `UPDATE video_agent_turns SET
-       answer = CASE WHEN answered_at IS NULL THEN $3::jsonb ELSE answer END,
+       answer = $3::jsonb,
        answered_at = COALESCE(answered_at, now()),
        pending_inputs = (
          SELECT COALESCE(jsonb_agg(p), '[]'::jsonb)
            FROM jsonb_array_elements(pending_inputs) p
           WHERE p->>'id' <> $4
        )
-     WHERE id = $1 AND user_id = $2 AND status = 'waiting_for_input'
+     WHERE id = $1 AND user_id = $2
        AND EXISTS (
          SELECT 1 FROM jsonb_array_elements(pending_inputs) p
           WHERE p->>'id' = $4
@@ -648,6 +685,98 @@ export async function guardarRespuesta(
     [turnId, userId, JSON.stringify(answer), inputRequestId]
   )
   return result.rowCount ? mapTurn(result.rows[0]) : null
+}
+
+/**
+ * Marca la respuesta almacenada como ENTREGADA a fal (idempotente). El tick
+ * solo reintenta las que siguen sin `delivered_at`.
+ */
+export async function marcarRespuestaEntregada(
+  turnId: string,
+  inputRequestId: string
+): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE video_agent_turns
+        SET answer = answer || jsonb_build_object('delivered_at', now())
+      WHERE id = $1
+        AND answer->>'inputRequestId' = $2
+        AND answer->>'delivered_at' IS NULL
+      RETURNING id`,
+    [turnId, inputRequestId]
+  )
+  return (result.rowCount ?? 0) > 0
+}
+
+/**
+ * Respuestas almacenadas que AÚN no llegaron a fal (fal estaba caído o el
+ * proceso murió entre el POST y la entrega). El tick las entrega; se ignoran
+ * los turnos terminales, las de más de `minutos` (no reintentar por siempre)
+ * y las que fal ya rechazó para siempre (`delivery_error`).
+ */
+export interface RespuestaSinEntregar {
+  id: string
+  userId: string
+  falResponseId: string
+  inputRequestId: string
+  answer: unknown
+}
+
+export async function listarRespuestasSinEntregar(
+  tenantId: string,
+  minutos: number
+): Promise<RespuestaSinEntregar[]> {
+  const result = await pool.query(
+    `SELECT id, user_id, fal_response_id, answer
+       FROM video_agent_turns
+      WHERE tenant_id = $1
+        AND answered_at IS NOT NULL
+        AND fal_response_id IS NOT NULL
+        AND answer->>'delivered_at' IS NULL
+        AND answer->>'delivery_error' IS NULL
+        AND status IN ('queued','running','waiting_for_input')
+        AND answered_at > now() - ($2::text || ' minutes')::interval
+      ORDER BY answered_at
+      LIMIT 20`,
+    [tenantId, String(minutos)]
+  )
+  return result.rows.map((row) => {
+    const wrapper = (row.answer ?? {}) as {
+      inputRequestId?: unknown
+      answer?: unknown
+    }
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      falResponseId: String(row.fal_response_id),
+      inputRequestId:
+        typeof wrapper.inputRequestId === "string" ? wrapper.inputRequestId : "",
+      answer: wrapper.answer ?? null,
+    }
+  })
+}
+
+/**
+ * fal rechazó la respuesta para siempre (4xx que no es límite de cuenta):
+ * se registra el motivo y la respuesta SALE de la cola de entrega. Si la
+ * solicitud sigue pendiente en fal, el siguiente snapshot vuelve a mostrar
+ * la tarjeta y el usuario puede responder de nuevo.
+ */
+export async function marcarRespuestaFallida(
+  turnId: string,
+  inputRequestId: string,
+  motivo: string
+): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE video_agent_turns
+        SET answer = answer || jsonb_build_object(
+              'delivery_error', left($3, 300))
+      WHERE id = $1
+        AND answer->>'inputRequestId' = $2
+        AND answer->>'delivered_at' IS NULL
+      RETURNING id`,
+    [turnId, inputRequestId, motivo]
+  )
+  return (result.rowCount ?? 0) > 0
 }
 
 export async function incrementarAutoAprobaciones(

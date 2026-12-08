@@ -12,6 +12,14 @@
  * - Idempotencia: Idempotency-Key = turn.id en responses.create; snapshots
  *   monotónicos por fal_sequence_number; las escrituras jamás pisan un turno
  *   cancelado por el usuario.
+ * - Continuidad: cada turno continúa el hilo con el fal conversation id
+ *   CANÓNICO de la conversación (`obtenerFalConversationId`), no con el de
+ *   la fila del turno (que nace NULL): sin `conversation` en el request fal
+ *   abre una conversación nueva y el agente olvida todo lo anterior.
+ * - Respuestas del usuario: las entrega `videos/answers.ts` — la ruta las
+ *   dispara en cuanto las guarda y el tick las retoma como red de seguridad.
+ *   Nunca `runTurn`: un turno ya observado no vuelve a pasar por ahí y su
+ *   respuesta se quedaría sin entregar.
  * - Nunca se reporta fallo por pérdida de observación: se marca
  *   needs_refresh (el trabajo sigue en fal) y `POST refresh` re-adjunta.
  *
@@ -39,6 +47,7 @@ import {
   subirArchivo,
 } from "@/server/videos/fal"
 import { copiarArtefactosDeTurno } from "@/server/videos/media"
+import { entregarRespuestas } from "@/server/videos/answers"
 import {
   buscarTurno,
   incrementarAutoAprobaciones,
@@ -48,6 +57,7 @@ import {
   marcarCopiaPurgada,
   marcarFalloDeEnvio,
   marcarNeedsRefresh,
+  obtenerFalConversationId,
   persistirSnapshot,
   type VideoTurnRow,
 } from "@/server/videos/repository"
@@ -344,27 +354,9 @@ async function runTurn(item: ColaItem): Promise<void> {
     try {
       let responseId = turno.falResponseId
 
-      // 1. Respuesta del usuario pendiente de entregar a fal (el API la
-      //    persistió; el envío real corre aquí, desacoplado).
-      const wrapper = turno.answer as
-        | { inputRequestId?: string; answer?: AgentAnswer }
-        | null
-      if (
-        responseId &&
-        turno.answeredAt &&
-        wrapper?.inputRequestId &&
-        wrapper.answer
-      ) {
-        try {
-          await responder({
-            responseId,
-            inputRequestId: wrapper.inputRequestId,
-            answer: wrapper.answer,
-          })
-        } catch {
-          // Ya contestada o fal caído: la observación reconcilia.
-        }
-      }
+      // 1. La respuesta del usuario la entrega el TICK (`entregarRespuestas`),
+      //    no este arranque: un turno que ya está siendo observado no vuelve
+      //    a pasar por aquí y su respuesta se quedaría sin entregar.
 
       // 2. Envío inicial: adjuntos a fal Storage + responses.create con
       //    Idempotency-Key = turn.id (reenvío tras reinicio devuelve la
@@ -378,8 +370,18 @@ async function runTurn(item: ColaItem): Promise<void> {
           const url = await subirArchivo(new Uint8Array(bytes), file.mimeType)
           archivos.push({ url, mimeType: file.mimeType })
         }
+        // Continuidad del hilo: se continúa con el fal conversation id
+        // CANÓNICO de la conversación. La fila del turno nace con
+        // fal_conversation_id NULL, así que sin esta lectura el request
+        // saldría SIN `conversation` y fal abriría una conversación NUEVA
+        // en cada turno (el agente olvida todo lo anterior).
+        const conversacionFal =
+          (await obtenerFalConversationId(
+            turno.userId,
+            turno.conversationId
+          )) ?? turno.falConversationId
         const aceptada = await crearRespuesta({
-          conversacionFal: turno.falConversationId,
+          conversacionFal,
           texto: turno.inputText,
           archivos,
           confirmarAntesDeGenerar: turno.confirmBeforeGenerating,
@@ -392,7 +394,21 @@ async function runTurn(item: ColaItem): Promise<void> {
           turn_id: turno.id,
           response_id: responseId,
           conversation: primerPatch.fal_conversation_id,
+          conversation_requested: conversacionFal ?? null,
+          continued: Boolean(conversacionFal),
         })
+        if (
+          conversacionFal &&
+          primerPatch.fal_conversation_id !== conversacionFal
+        ) {
+          // fal no honró la conversación solicitada: `persistirSnapshot` ya
+          // adoptó el id real, así que el próximo turno continúa desde ahí.
+          logEvent("videos.conversation_mismatch", {
+            turn_id: turno.id,
+            requested: conversacionFal,
+            actual: primerPatch.fal_conversation_id,
+          })
+        }
 
         // El usuario pudo cancelar mientras fal aceptaba: abortar en fal.
         turno = (await buscarTurno(turno.userId, turno.id)) ?? turno
@@ -443,13 +459,21 @@ async function runTurn(item: ColaItem): Promise<void> {
       }
       // Error de envío (fallo de la llamada create, antes de aceptar):
       // la fila queda 'failed' con motivo en español, salvo cancelación.
+      const motivo =
+        falError?.message ??
+        (error instanceof Error ? error.message : String(error))
       await marcarFalloDeEnvio(
         turno.id,
         falError?.code ?? "agente_error",
-        falError?.message ??
-          (error instanceof Error ? error.message : String(error))
+        motivo
       )
-      logEvent("videos.turn_failed", { turn_id: turno.id })
+      // El motivo viaja al log: sin él un fallo de envío solo se ve en la
+      // fila (que el usuario puede borrar) y no se puede diagnosticar.
+      logEvent("videos.turn_failed", {
+        turn_id: turno.id,
+        code: falError?.code ?? "agente_error",
+        message: motivo.slice(0, 300),
+      })
     }
   })
 }
@@ -511,6 +535,9 @@ async function tick(): Promise<void> {
     await runTickPerTenant(
       "general",
       async (tenantId) => {
+        // Primero las respuestas: el turno puede estar siendo observado y
+        // no volvería a pasar por `runTurn`.
+        await entregarRespuestas(tenantId)
         const turnos = await listarTurnosParaConciliacion(tenantId)
         for (const turno of turnos) {
           if (state.activos.has(turno.userId)) continue

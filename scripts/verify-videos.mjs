@@ -13,7 +13,14 @@
  *      ON CONFLICT SÍ funciona (no lanza y conserva file_id).
  *   5. UPDATE monotónico: con fal_sequence_number menor el UPDATE toca 0
  *      filas; con mayor persiste; jamás pisa un turno 'cancelled'.
- *   6. Ancla del gasto: UNIQUE parcial de expenses.source_video_turn_id →
+ *   6. Continuidad del hilo: la conversación adopta el fal conversation id
+ *      del turno aceptado MÁS RECIENTE (el que el runner usa para continuar)
+ *      y el turno nuevo nace SIN id (por eso no sirve para continuar).
+ *   7. Respuestas a pendientes: se registran aunque el turno siga `running`
+ *      (fal pre-registra aprobaciones), son idempotentes por pending id, la
+ *      marca `delivered_at` saca la respuesta de la cola de entrega y un
+ *      rechazo permanente de fal (`delivery_error`) también la saca.
+ *   8. Ancla del gasto: UNIQUE parcial de expenses.source_video_turn_id →
  *      ON CONFLICT DO NOTHING (idempotente).
  *
  * El tenant temporal (`zzverify-v-*`) lo crea el dueño (DATABASE_URL_ADMIN)
@@ -258,6 +265,189 @@ async function main() {
     assertOk(
       "snapshot: jamás pisa un turno cancelado por el usuario",
       (pisaCancelado.rowCount ?? 0) === 0
+    )
+
+    /* ---------------- Continuidad del hilo (fal conversation) ----------- */
+    // El turno 2 se crea con clock_timestamp() para que created_at sea
+    // POSTERIOR al del turno 1 (now() es fijo dentro de la transacción).
+    const turno2 = await app.query(
+      `INSERT INTO video_agent_turns
+         (user_id, conversation_id, input_text, confirm_before_generating, status, created_at)
+       VALUES ($1, $2, 'segundo turno', true, 'queued', clock_timestamp())
+       RETURNING id, fal_conversation_id`,
+      [userIdA, conversacionId]
+    )
+    const turno2Id = String(turno2.rows[0].id)
+    assertOk(
+      "continuidad: el turno nuevo nace SIN fal conversation id (no sirve para continuar)",
+      turno2.rows[0].fal_conversation_id === null
+    )
+
+    // SQL ESPEJO de persistirSnapshot: la conversación adopta el id del
+    // turno aceptado más reciente (independiente de quién escriba al final).
+    const recomputar = `
+      UPDATE video_agent_conversations c
+          SET fal_conversation_id = COALESCE(
+                (SELECT t.fal_conversation_id
+                   FROM video_agent_turns t
+                  WHERE t.conversation_id = c.id
+                    AND t.fal_conversation_id IS NOT NULL
+                  ORDER BY t.created_at DESC, t.id DESC
+                  LIMIT 1),
+                c.fal_conversation_id),
+              updated_at = now()
+        WHERE c.id = $1`
+    // SQL ESPEJO de obtenerFalConversationId (lo que lee el runner).
+    const canonico = `SELECT fal_conversation_id FROM video_agent_conversations
+                       WHERE id = $1 AND user_id = $2`
+
+    await app.query(
+      `UPDATE video_agent_turns SET fal_conversation_id = 'conv_1' WHERE id = $1`,
+      [turnoId]
+    )
+    await app.query(recomputar, [conversacionId])
+    const trasPrimero = await app.query(canonico, [conversacionId, userIdA])
+    assertOk(
+      "continuidad: la conversación adopta el id del primer turno aceptado",
+      trasPrimero.rows[0]?.fal_conversation_id === "conv_1"
+    )
+
+    await app.query(
+      `UPDATE video_agent_turns SET fal_conversation_id = 'conv_2' WHERE id = $1`,
+      [turno2Id]
+    )
+    await app.query(recomputar, [conversacionId])
+    const trasSegundo = await app.query(canonico, [conversacionId, userIdA])
+    assertOk(
+      "continuidad: la conversación adopta el id del turno aceptado MÁS reciente",
+      trasSegundo.rows[0]?.fal_conversation_id === "conv_2"
+    )
+
+    const ajeno = await app.query(canonico, [conversacionId, crypto.randomUUID()])
+    assertOk(
+      "continuidad: otro usuario no lee el id canónico",
+      ajeno.rowCount === 0
+    )
+
+    /* ------------- Respuestas a pendientes (answer + pump) ------------- */
+    const pendientes = [
+      { id: "req_a", kind: "approval", status: "pending", prompt: "A", expires_at: null, questions: [], accepted_answers: ["approve", "reject"] },
+      { id: "req_b", kind: "approval", status: "pending", prompt: "B", expires_at: null, questions: [], accepted_answers: ["approve", "reject"] },
+    ]
+    await app.query(
+      `UPDATE video_agent_turns
+          SET status = 'running', fal_response_id = 'resp_x', pending_inputs = $2::jsonb
+        WHERE id = $1`,
+      [turno2Id, JSON.stringify(pendientes)]
+    )
+    // SQL ESPEJO de guardarRespuesta (sin exigir waiting_for_input).
+    const guardar = `
+      UPDATE video_agent_turns SET
+         answer = $3::jsonb,
+         answered_at = COALESCE(answered_at, now()),
+         pending_inputs = (
+           SELECT COALESCE(jsonb_agg(p), '[]'::jsonb)
+             FROM jsonb_array_elements(pending_inputs) p
+            WHERE p->>'id' <> $4
+         )
+       WHERE id = $1 AND user_id = $2
+         AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(pending_inputs) p
+            WHERE p->>'id' = $4
+         )
+       RETURNING id`
+    const respuestaA = JSON.stringify({
+      inputRequestId: "req_a",
+      answer: { kind: "approval", decision: "approve" },
+    })
+    const guardada = await app.query(guardar, [turno2Id, userIdA, respuestaA, "req_a"])
+    assertOk(
+      "respuesta: se registra en un turno RUNNING con pendiente (sin exigir waiting_for_input)",
+      (guardada.rowCount ?? 0) === 1
+    )
+    const trasRespuesta = await app.query(
+      `SELECT pending_inputs, answered_at, answer FROM video_agent_turns WHERE id = $1`,
+      [turno2Id]
+    )
+    assertOk(
+      "respuesta: el pending id sale de pending_inputs y answered_at queda fijado",
+      JSON.stringify(trasRespuesta.rows[0].pending_inputs.map((p) => p.id)) ===
+        JSON.stringify(["req_b"]) && trasRespuesta.rows[0].answered_at !== null
+    )
+    const repetida = await app.query(guardar, [turno2Id, userIdA, respuestaA, "req_a"])
+    assertOk(
+      "respuesta: reenviar el MISMO pending id no vuelve a escribir (0 filas)",
+      (repetida.rowCount ?? 0) === 0
+    )
+    const inexistente = await app.query(guardar, [turno2Id, userIdA, respuestaA, "req_zzz"])
+    assertOk(
+      "respuesta: un pending id que no existe no escribe (0 filas)",
+      (inexistente.rowCount ?? 0) === 0
+    )
+
+    // SQL ESPEJO de listarRespuestasSinEntregar / marcarRespuestaEntregada /
+    // marcarRespuestaFallida.
+    const sinEntregar = `
+      SELECT id FROM video_agent_turns
+       WHERE tenant_id = $1
+         AND answered_at IS NOT NULL
+         AND fal_response_id IS NOT NULL
+         AND answer->>'delivered_at' IS NULL
+         AND answer->>'delivery_error' IS NULL
+         AND status IN ('queued','running','waiting_for_input')
+         AND answered_at > now() - ($2::text || ' minutes')::interval`
+    const marcar = `
+      UPDATE video_agent_turns
+         SET answer = answer || jsonb_build_object('delivered_at', now())
+       WHERE id = $1 AND answer->>'inputRequestId' = $2
+         AND answer->>'delivered_at' IS NULL
+       RETURNING id`
+    const cola1 = await app.query(sinEntregar, [tenantA, "30"])
+    assertOk(
+      "respuesta: el tick encuentra la respuesta sin entregar",
+      cola1.rows.some((r) => r.id === turno2Id)
+    )
+
+    // Rechazo permanente de fal: la respuesta sale de la cola y libera el
+    // turno para una respuesta nueva.
+    await app.query(
+      `UPDATE video_agent_turns SET answer = $2::jsonb WHERE id = $1`,
+      [
+        turno2Id,
+        JSON.stringify({
+          inputRequestId: "req_b",
+          answer: { kind: "approval", decision: "reject" },
+          delivery_error: "fal: 409 input request is not pending",
+        }),
+      ]
+    )
+    const colaRechazo = await app.query(sinEntregar, [tenantA, "30"])
+    assertOk(
+      "respuesta: un rechazo permanente de fal sale de la cola (no se reintenta)",
+      !colaRechazo.rows.some((r) => r.id === turno2Id)
+    )
+    await app.query(
+      `UPDATE video_agent_turns SET answer = $2::jsonb WHERE id = $1`,
+      [turno2Id, JSON.stringify({ inputRequestId: "req_a", answer: { kind: "approval", decision: "approve" } })]
+    )
+
+    const marcada = await app.query(marcar, [turno2Id, "req_a"])
+    assertOk("respuesta: marcar entregada escribe delivered_at", (marcada.rowCount ?? 0) === 1)
+    const marcada2 = await app.query(marcar, [turno2Id, "req_a"])
+    assertOk(
+      "respuesta: marcar entregada es idempotente (0 filas la segunda vez)",
+      (marcada2.rowCount ?? 0) === 0
+    )
+    const cola2 = await app.query(sinEntregar, [tenantA, "30"])
+    assertOk(
+      "respuesta: una respuesta entregada ya no aparece en la cola del tick",
+      !cola2.rows.some((r) => r.id === turno2Id)
+    )
+    await app.query(`UPDATE video_agent_turns SET status = 'cancelled' WHERE id = $1`, [turno2Id])
+    const cola3 = await app.query(sinEntregar, [tenantA, "30"])
+    assertOk(
+      "respuesta: un turno terminal no se reintenta",
+      !cola3.rows.some((r) => r.id === turno2Id)
     )
 
     /* ---------------------- Ancla del gasto ---------------------------- */

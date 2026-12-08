@@ -31,7 +31,7 @@ interface TurnoBurbujaProps {
   onResponder: (
     inputRequestId: string,
     answer: AgentAnswer
-  ) => Promise<boolean>
+  ) => Promise<string | null>
   onCancelar: () => void
   onRefrescar: () => void
   ocupado: boolean

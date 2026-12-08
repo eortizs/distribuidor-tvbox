@@ -548,32 +548,53 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
   }
 
   const responder = useCallback(
-    async (inputRequestId: string, answer: AgentAnswer): Promise<boolean> => {
-      if (!turnoActivo) return false
+    async (
+      inputRequestId: string,
+      answer: AgentAnswer
+    ): Promise<string | null> => {
+      if (!turnoActivo) return "No hay un turno esperando tu respuesta."
       setRespuestaEnCurso(inputRequestId)
       try {
-        const response = await fetch(
-          `/api/videos/turns/${turnoActivo.id}/answer`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ inputRequestId, answer }),
-          }
-        )
-        const body = (await response.json()) as {
-          ok: boolean
-          data?: { turno: TurnoUi }
-        }
-        if (!response.ok || !body.ok || !body.data) return false
-        const actualizado = body.data
-        setTurnos((current) =>
-          current.map((t) =>
-            t.id === actualizado.turno.id ? actualizado.turno : t
+        // «Respuesta en camino» (la fila guarda UNA respuesta y la anterior
+        // sigue entregándose) NO es un error para el usuario: se espera y se
+        // reintenta — con varios pendientes se aprueba una tras otra.
+        const maxEsperas = 8
+        for (let esperas = 0; ; esperas += 1) {
+          const response = await fetch(
+            `/api/videos/turns/${turnoActivo.id}/answer`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ inputRequestId, answer }),
+            }
           )
-        )
-        return true
+          const body = (await response.json()) as {
+            ok: boolean
+            data?: { turno: TurnoUi }
+            error?: { code?: string; message?: string }
+          }
+          if (response.ok && body.ok && body.data) {
+            const actualizado = body.data
+            setTurnos((current) =>
+              current.map((t) =>
+                t.id === actualizado.turno.id ? actualizado.turno : t
+              )
+            )
+            return null
+          }
+          if (body.error?.code === "respuesta_en_camino" && esperas < maxEsperas) {
+            await new Promise((resolve) => setTimeout(resolve, 1500))
+            continue
+          }
+          // El motivo real del servidor (pendiente vencida…) es más útil
+          // que un «intenta de nuevo» genérico.
+          return (
+            body.error?.message ??
+            "No se pudo enviar la respuesta; intenta de nuevo."
+          )
+        }
       } catch {
-        return false
+        return "No se pudo enviar la respuesta; revisa tu conexión."
       } finally {
         setRespuestaEnCurso(null)
       }

@@ -1,6 +1,7 @@
 import { requireApiUser, unauthorizedResponse } from "@/server/auth/api"
 import { errorResponse, readJsonBody } from "@/server/http"
 import { AppError } from "@/server/umejson/types"
+import { entregarRespuestasAhora } from "@/server/videos/answers"
 import {
   buscarTurno,
   guardarRespuesta,
@@ -17,8 +18,13 @@ interface CuerpoAnswer {
 
 /**
  * Entrega la respuesta del usuario a una pregunta/aprobación pendiente.
- * Persiste la respuesta (idempotente por answered_at) y RE-ENCOLA la
- * observación: el runner del proceso es quien la envía a fal (202).
+ * Persiste la respuesta (idempotente por pending id), responde 202 y dispara
+ * su envío a fal en cuanto queda guardada (`videos/answers.ts`); el tick del
+ * runner es la red de seguridad.
+ *
+ * NO se exige `status = 'waiting_for_input'`: fal puede PRE-REGISTRAR las
+ * aprobaciones de un plan completo mientras su fase sigue en `running` (la
+ * UI muestra las tarjetas igual). La validez la decide el pending id.
  */
 export async function POST(request: Request, ctx: RouteContext) {
   try {
@@ -37,13 +43,6 @@ export async function POST(request: Request, ctx: RouteContext) {
         "El turno aún no llegó al agente; espera un momento."
       )
     }
-    if (turno.status !== "waiting_for_input") {
-      throw new AppError(
-        409,
-        "turno_no_espera",
-        "El turno no está esperando una respuesta."
-      )
-    }
 
     // Idempotencia: si ESA solicitud ya fue respondida, devolver el turno.
     const body = await readJsonBody(request)
@@ -52,12 +51,30 @@ export async function POST(request: Request, ctx: RouteContext) {
     const inputRequestId =
       typeof raw.inputRequestId === "string" ? raw.inputRequestId : ""
     const wrapper = turno.answer as
-      | { inputRequestId?: string }
+      | {
+          inputRequestId?: string
+          delivered_at?: string | null
+          delivery_error?: string | null
+        }
       | null
     if (turno.answeredAt && wrapper?.inputRequestId === inputRequestId) {
       return Response.json(
         { ok: true, data: { turno: turnoParaUi(turno, []) } },
         { status: 200, headers: { "Cache-Control": "no-store" } }
+      )
+    }
+    // La fila guarda UNA respuesta: si otra sigue en camino, no se pisa.
+    if (
+      turno.answeredAt &&
+      wrapper?.inputRequestId &&
+      wrapper.inputRequestId !== inputRequestId &&
+      !wrapper.delivered_at &&
+      !wrapper.delivery_error
+    ) {
+      throw new AppError(
+        409,
+        "respuesta_en_camino",
+        "Tu respuesta anterior aún se está entregando al agente; espera unos segundos e intenta de nuevo."
       )
     }
 
@@ -78,9 +95,16 @@ export async function POST(request: Request, ctx: RouteContext) {
     if (!guardado) {
       throw new AppError(
         409,
-        "turno_no_espera",
-        "La respuesta ya fue registrada o el turno ya no la espera."
+        "respuesta_no_registrada",
+        "La respuesta ya fue registrada o la solicitud ya no está pendiente."
       )
+    }
+
+    // Entrega INMEDIATA y desacoplada: con varios pendientes el usuario
+    // aprueba una tarjeta tras otra sin esperar el siguiente tick (5 s).
+    // Si falla, el tick del runner la retoma.
+    if (user.tenantId) {
+      entregarRespuestasAhora(user.tenantId)
     }
 
     // La observación queda re-encolada: el tick del runner la retoma y es

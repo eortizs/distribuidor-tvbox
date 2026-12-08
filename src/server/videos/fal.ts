@@ -42,12 +42,34 @@ function cliente(): FalClient {
 export class FalError extends Error {
   readonly code: string
   readonly status: number
+  /**
+   * Estado HTTP que devolvió fal (null si no llegó a responder): un 4xx
+   * distinto de 429 es un rechazo PERMANENTE que no debe reintentarse.
+   */
+  readonly upstreamStatus: number | null
 
-  constructor(code: string, message: string, status = 502) {
+  constructor(
+    code: string,
+    message: string,
+    status = 502,
+    upstreamStatus: number | null = null
+  ) {
     super(message)
     this.code = code
     this.status = status
+    this.upstreamStatus = upstreamStatus
   }
+}
+
+/** ¿fal rechazó la solicitud para siempre (4xx que no es límite de cuenta)? */
+export function esRechazoPermanente(error: unknown): boolean {
+  return (
+    error instanceof FalError &&
+    error.upstreamStatus !== null &&
+    error.upstreamStatus >= 400 &&
+    error.upstreamStatus < 500 &&
+    error.upstreamStatus !== 429
+  )
 }
 
 /** Traduce un error del SDK a FalError con mensaje en español. */
@@ -59,31 +81,35 @@ export function falErrorDe(error: unknown): FalError {
       : error instanceof ApiError
         ? error.status
         : undefined
+  const upstream = typeof status === "number" ? status : null
   if (status === 401 || status === 403) {
     return new FalError(
       "agente_sin_permiso",
       "La clave de fal no tiene permiso AGENT o ya no es válida.",
-      502
+      502,
+      upstream
     )
   }
   if (status === 429) {
     return new FalError(
       "agente_limite_cuenta",
       "Se alcanzó el límite de la cuenta de fal; intenta más tarde.",
-      429
+      429,
+      upstream
     )
   }
   if (error instanceof AgentProtocolError) {
     return new FalError("agente_protocolo", "El agente devolvió una respuesta inesperada.")
   }
   if (error instanceof AgentRequestError) {
-    return new FalError("agente_red", "No se pudo comunicar con el agente de fal.")
+    return new FalError("agente_red", "No se pudo comunicar con el agente de fal.", 502, upstream)
   }
   if (error instanceof ApiError) {
     return new FalError(
       "agente_api",
       "El servicio de fal rechazó la solicitud.",
-      502
+      502,
+      upstream
     )
   }
   return new FalError(

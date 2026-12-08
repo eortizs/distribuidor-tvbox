@@ -28,7 +28,7 @@ export const VIDEO_AUTO_APROBACIONES_MAX = 5
 /** Actividades visibles conservadas por turno (últimas N). */
 export const VIDEO_ACTIVIDADES_MAX = 12
 /** Preguntas visibles conservadas por turno (fal no las acota). */
-export const VIDEO_PENDIENTES_MAX = 6
+export const VIDEO_PENDIENTES_MAX = 12
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

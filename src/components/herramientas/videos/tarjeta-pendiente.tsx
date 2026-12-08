@@ -15,11 +15,11 @@ import { Textarea } from "@/components/ui/textarea"
 
 interface TarjetaPendienteProps {
   pendiente: PendienteResumen
-  /** Envía la respuesta; devuelve true si el servidor la aceptó. */
+  /** Envía la respuesta; devuelve null si el servidor la aceptó o el motivo. */
   onResponder: (
     inputRequestId: string,
     answer: AgentAnswer
-  ) => Promise<boolean>
+  ) => Promise<string | null>
   onCancelar: () => void
   ocupado: boolean
 }
@@ -74,12 +74,12 @@ export function TarjetaPendiente({
     if (enviando || ocupado) return
     setEnviando(true)
     setError(null)
-    const ok = await onResponder(pendiente.id, {
+    const motivo = await onResponder(pendiente.id, {
       kind: "approval",
       decision,
     })
     setEnviando(false)
-    if (!ok) setError("No se pudo enviar la respuesta; intenta de nuevo.")
+    if (motivo) setError(motivo)
   }
 
   async function enviarRespuestas() {
@@ -93,7 +93,7 @@ export function TarjetaPendiente({
     }
     setEnviando(true)
     setError(null)
-    const ok = await onResponder(pendiente.id, {
+    const motivo = await onResponder(pendiente.id, {
       kind: "answers",
       answers: pendiente.questions.map((q) => {
         const texto = (textos[q.id] ?? "").trim()
@@ -105,7 +105,7 @@ export function TarjetaPendiente({
       }),
     })
     setEnviando(false)
-    if (!ok) setError("No se pudo enviar la respuesta; intenta de nuevo.")
+    if (motivo) setError(motivo)
   }
 
   return (
