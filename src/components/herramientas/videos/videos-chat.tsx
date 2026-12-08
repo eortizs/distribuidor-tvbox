@@ -221,11 +221,25 @@ function dictationCopy(supported: boolean, listening: boolean) {
 
 interface VideosChatProps {
   configurado: boolean
+  /** Switch compartido con el Storyboard: pedir confirmación antes de generar. */
+  confirmarAntes: boolean
+  onConfirmarChange: (valor: boolean) => void
+  /**
+   * Conversación que otra pestaña acaba de crear (el Storyboard): al cambiar
+   * `seq` se abre aquí. El id puede repetirse con seq distinto.
+   */
+  conversacionPedida: { id: string; seq: number } | null
   /** La galería se refresca cuando un turno termina (cambio de pestaña). */
   onTurnoTerminado: () => void
 }
 
-export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
+export function VideosChat({
+  configurado,
+  confirmarAntes,
+  onConfirmarChange,
+  conversacionPedida,
+  onTurnoTerminado,
+}: VideosChatProps) {
   const [cargando, setCargando] = useState(true)
   const [errorCarga, setErrorCarga] = useState(false)
   const [conversaciones, setConversaciones] = useState<ConversacionUi[]>([])
@@ -239,7 +253,6 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
   const [turnos, setTurnos] = useState<TurnoUi[]>([])
   const [draft, setDraft] = useState("")
   const [errorEnvio, setErrorEnvio] = useState<string | null>(null)
-  const [confirmarAntes, setConfirmarAntes] = useState(true)
   const [historialAbierto, setHistorialAbierto] = useState(false)
   const [historialBorrar, setHistorialBorrar] = useState<string | null>(null)
   const [respuestaEnCurso, setRespuestaEnCurso] = useState<string | null>(null)
@@ -509,6 +522,34 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
     }
   }, [cargarConversaciones, cargarConversacion])
 
+  // El Storyboard creó una conversación: se abre aquí (seq distinto = abrir
+  // de nuevo, aunque sea la misma). La guarda de secuencia de
+  // `cargarConversacion` descarta cualquier carga anterior en vuelo.
+  const idPedido = conversacionPedida?.id
+  const seqPedido = conversacionPedida?.seq ?? 0
+  useEffect(() => {
+    if (!idPedido || seqPedido === 0) return
+    let cancelado = false
+    void cargarConversacion(idPedido).then((cargados) => {
+      if (cancelado || cargados === null) return
+      setConversationId(idPedido)
+      setTurnos(cargados)
+      setErrorEnvio(null)
+      setCargando(false)
+      setErrorCarga(false)
+      // La conversación nueva encabeza el historial.
+      void cargarConversaciones().then((data) => {
+        if (data) {
+          setConversaciones(data.conversaciones)
+          setUsage(data.usage)
+        }
+      })
+    })
+    return () => {
+      cancelado = true
+    }
+  }, [idPedido, seqPedido, cargarConversacion, cargarConversaciones])
+
   // Sondeo cada 2 s SOLO con turno activo; refetch al volver a la pestaña.
   const turnoActivoId = turnoActivo?.id ?? null
 
@@ -601,6 +642,7 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
           mimeType: a.mimeType,
           sizeBytes: a.sizeBytes ?? 0,
         })),
+        storyboard: null,
         confirmBeforeGenerating: confirmarAntes,
         outputText: "",
         activities: [],
@@ -1222,7 +1264,7 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
                 id="videos-confirmar"
                 size="sm"
                 checked={confirmarAntes}
-                onCheckedChange={(checked) => setConfirmarAntes(checked === true)}
+                onCheckedChange={(checked) => onConfirmarChange(checked === true)}
               />
             </div>
             {dictating ? (

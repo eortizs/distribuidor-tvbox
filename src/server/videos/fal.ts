@@ -17,13 +17,14 @@ import {
 
 import type {
   AgentAnswer,
+  AgentModelCapabilities,
   AgentRequest,
   AgentResponseView,
   AgentStreamOptions,
   FalClient,
 } from "@fal-ai/client"
 
-import { construirPeticion, type ArchivoPet } from "@/lib/videos"
+import { construirPeticion, type AjustesGeneracion, type ArchivoPet } from "@/lib/videos"
 
 const globalForFal = globalThis as typeof globalThis & {
   __videosFalClient?: FalClient
@@ -125,6 +126,8 @@ export async function crearRespuesta(args: {
   texto: string
   archivos?: ArchivoPet[]
   confirmarAntesDeGenerar: boolean
+  /** Overrides de generación del turno (formato y modelos fijados). */
+  ajustes?: AjustesGeneracion | null
   /** Idempotencia del envío: = turn.id (reenvío devuelve la misma respuesta). */
   idempotencyKey: string
 }): Promise<AgentResponseView> {
@@ -271,6 +274,38 @@ export async function borrarConversacion(
   try {
     await cliente().agent.conversations.delete(falConversationId, {
       timeoutMs: 30_000,
+    })
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/* ── Catálogo de modelos del agente (solo lectura) ───────────────────── */
+
+/**
+ * Lista los modelos de la categoría `text-to-speech` del agente: la única
+ * cuya tarea acepta fal al fijar un modelo de voz (la música usa la lista
+ * verificada MODELOS_MUSICA_VERIFICADOS de src/lib/video-storyboard.ts).
+ */
+export async function listarModelosDeVoz(): Promise<unknown> {
+  try {
+    // `limit` máximo que acepta el endpoint: 100 (200 responde 400).
+    return await cliente().agent.models.list(
+      { categories: ["text-to-speech"], limit: 100 },
+      { timeoutMs: 15_000 }
+    )
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/** Campos de un endpoint (su esquema) tal como los ve el agente. */
+export async function capabilidadesDeModelo(
+  endpointId: string
+): Promise<AgentModelCapabilities> {
+  try {
+    return await cliente().agent.models.capabilities(endpointId, {
+      timeoutMs: 15_000,
     })
   } catch (error) {
     throw falErrorDe(error)

@@ -9,12 +9,19 @@ import type {
   AgentAnswer,
   AgentRequest,
   AgentResponseView,
+  AgentGenerationSettingsOverrides,
 } from "@fal-ai/client"
 
 import { MAX_VIDEO_AGENT_ATTACHMENT_FILES } from "@/lib/attachments"
 
-/** Tope de caracteres del prompt por turno. */
-export const VIDEO_PROMPT_MAX = 4000
+/**
+ * Tope de caracteres del prompt por turno. Un storyboard completo (hasta 12
+ * escenas con sus diálogos) no cabe en 4000: el CHECK de
+ * `video_agent_turns.input_text` usa este mismo valor.
+ */
+export const VIDEO_PROMPT_MAX = 16000
+/** Tope del texto libre de una respuesta a una pregunta del agente. */
+export const VIDEO_RESPUESTA_TEXTO_MAX = 4000
 /** Tope de caracteres del título de una conversación. */
 export const VIDEO_TITULO_MAX = 60
 /** Tope por archivo de artefacto al copiarlo a user_files (200 MB). */
@@ -167,6 +174,108 @@ export function validarTurnoInput(
   return { ok: true, input: { texto, adjuntos } }
 }
 
+/* ── Ajustes de generación (overrides por turno) ─────────────────────── */
+
+/** Ratios que acepta la preferencia `aspect_ratio` del agente (unión cerrada del SDK). */
+export type AspectRatioAgente = NonNullable<
+  NonNullable<AgentGenerationSettingsOverrides["preferences"]>["aspect_ratio"]
+>
+
+/** Los ocho ratios del agente; `satisfies` los valida contra el SDK al compilar. */
+export const RATIOS_AGENTE = [
+  "1:1",
+  "16:9",
+  "9:16",
+  "4:3",
+  "3:4",
+  "3:2",
+  "2:3",
+  "21:9",
+] as const satisfies readonly AspectRatioAgente[]
+
+type CampoDeModelo = {
+  value: string | number | boolean
+  sourceEndpointId: string
+  label: string
+}
+
+/**
+ * Overrides de generación que un turno puede llevar (subconjunto propio de
+ * `AgentGenerationSettingsOverrides` del SDK): el formato como preferencia y
+ * los modelos fijados por tarea. Los escribe el servidor al crear un turno
+ * de Storyboard (`video_agent_turns.input_settings.ajustes`) y los lee el
+ * runner con `normalizarAjustes`.
+ */
+export interface AjustesGeneracion {
+  preferences: { aspect_ratio: AspectRatioAgente }
+  preferredModels: { "text-to-speech": string; music: string }
+  groups: {
+    "text-to-speech"?: { model: string; fields?: Record<string, CampoDeModelo> }
+    music?: { model: string }
+  }
+}
+
+function esRatioAgente(valor: unknown): valor is AspectRatioAgente {
+  return typeof valor === "string" && (RATIOS_AGENTE as readonly string[]).includes(valor)
+}
+
+/**
+ * Valida la forma de los ajustes guardados: cualquier desviación (JSON viejo
+ * o corrupto) devuelve null y el turno se envía sin overrides — nunca con un
+ * payload que fal pueda rechazar.
+ */
+export function normalizarAjustes(raw: unknown): AjustesGeneracion | null {
+  if (!raw || typeof raw !== "object") return null
+  const cuerpo = raw as Record<string, unknown>
+  const preferencias = cuerpo.preferences
+  const ratio =
+    preferencias && typeof preferencias === "object"
+      ? (preferencias as Record<string, unknown>).aspect_ratio
+      : null
+  if (!esRatioAgente(ratio)) return null
+  const preferidos = cuerpo.preferredModels as Record<string, unknown> | undefined
+  const voz = preferidos?.["text-to-speech"]
+  const musica = preferidos?.music
+  if (typeof voz !== "string" || typeof musica !== "string") return null
+
+  const grupos: AjustesGeneracion["groups"] = {}
+  const crudos = (cuerpo.groups ?? {}) as Record<string, unknown>
+  const grupoVoz = crudos["text-to-speech"] as Record<string, unknown> | undefined
+  if (grupoVoz && typeof grupoVoz === "object" && typeof grupoVoz.model === "string") {
+    const campos: Record<string, CampoDeModelo> = {}
+    const fields = grupoVoz.fields
+    if (fields && typeof fields === "object") {
+      for (const [nombre, campo] of Object.entries(
+        fields as Record<string, Record<string, unknown> | null>
+      )) {
+        if (
+          nombre.length <= 60 &&
+          campo &&
+          ["string", "number", "boolean"].includes(typeof campo.value) &&
+          typeof campo.sourceEndpointId === "string" &&
+          typeof campo.label === "string"
+        ) {
+          campos[nombre] = {
+            value: campo.value as string | number | boolean,
+            sourceEndpointId: campo.sourceEndpointId,
+            label: campo.label,
+          }
+        }
+      }
+    }
+    grupos["text-to-speech"] = { model: grupoVoz.model, ...(Object.keys(campos).length > 0 ? { fields: campos } : {}) }
+  }
+  const grupoMusica = crudos.music as Record<string, unknown> | undefined
+  if (grupoMusica && typeof grupoMusica === "object" && typeof grupoMusica.model === "string") {
+    grupos.music = { model: grupoMusica.model }
+  }
+  return {
+    preferences: { aspect_ratio: ratio },
+    preferredModels: { "text-to-speech": voz, music: musica },
+    groups: grupos,
+  }
+}
+
 /* ── Petición al agente ───────────────────────────────────────────────── */
 
 export interface ArchivoPet {
@@ -178,15 +287,18 @@ export interface ArchivoPet {
 /**
  * Arma el `AgentRequest` de un turno. Con `conversacionFal` el input
  * continúa la conversación (memoria del agente); los adjuntos viajan como
- * contenido multimodal (imagen o archivo según su mime).
+ * contenido multimodal (imagen o archivo según su mime). `ajustes` son los
+ * overrides de generación del turno (formato y modelos fijados); el switch
+ * de confirmación siempre manda al final.
  */
 export function construirPeticion(args: {
   conversacionFal?: string | null
   texto: string
   archivos?: ArchivoPet[]
   confirmarAntesDeGenerar: boolean
+  ajustes?: AjustesGeneracion | null
 }): AgentRequest {
-  const { conversacionFal, texto, archivos = [], confirmarAntesDeGenerar } = args
+  const { conversacionFal, texto, archivos = [], confirmarAntesDeGenerar, ajustes } = args
   let input: AgentRequest["input"]
   if (archivos.length === 0) {
     input = texto
@@ -213,6 +325,7 @@ export function construirPeticion(args: {
     ...(conversacionFal ? { conversation: conversacionFal } : {}),
     fal: {
       generation_settings_overrides: {
+        ...(ajustes ?? {}),
         reviewBeforeGenerating: confirmarAntesDeGenerar,
       },
     },
@@ -566,7 +679,7 @@ export function validarRespuestaPendiente(
         error: "Esta pregunta no acepta texto libre.",
       }
     }
-    if (texto.length > VIDEO_PROMPT_MAX) {
+    if (texto.length > VIDEO_RESPUESTA_TEXTO_MAX) {
       return { ok: false, error: "El texto no puede exceder 4000 caracteres." }
     }
     answers.push({

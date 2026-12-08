@@ -36,6 +36,8 @@ export interface VideoTurnRow {
   requestId: string | null
   inputText: string
   inputAttachments: AttachmentMeta[]
+  /** Ajustes de generación del turno (storyboard) o null en el chat libre. */
+  inputSettings: { ajustes?: unknown; storyboard?: unknown } | null
   confirmBeforeGenerating: boolean
   status: TurnoStatus
   needsRefresh: boolean
@@ -117,6 +119,10 @@ function mapTurn(row: Record<string, unknown>): VideoTurnRow {
     inputAttachments: Array.isArray(row.input_attachments)
       ? (row.input_attachments as AttachmentMeta[])
       : [],
+    inputSettings:
+      row.input_settings && typeof row.input_settings === "object"
+        ? (row.input_settings as VideoTurnRow["inputSettings"])
+        : null,
     confirmBeforeGenerating: row.confirm_before_generating === true,
     status: row.status as TurnoStatus,
     needsRefresh: row.needs_refresh === true,
@@ -163,11 +169,11 @@ function mapArtifact(row: Record<string, unknown>): VideoArtifactRow {
 }
 
 const TURN_COLUMNS = `id, user_id, conversation_id, request_id, input_text,
-  input_attachments, confirm_before_generating, status, needs_refresh,
-  fal_response_id, fal_conversation_id, fal_phase, fal_sequence_number,
-  output_text, activities, pending_inputs, answer, answered_at, error,
-  input_tokens, output_tokens, cost_usd, cost_mxn, cost_source,
-  auto_approvals, created_at, finished_at`
+  input_attachments, input_settings, confirm_before_generating, status,
+  needs_refresh, fal_response_id, fal_conversation_id, fal_phase,
+  fal_sequence_number, output_text, activities, pending_inputs, answer,
+  answered_at, error, input_tokens, output_tokens, cost_usd, cost_mxn,
+  cost_source, auto_approvals, created_at, finished_at`
 
 const ARTIFACT_COLUMNS = `id, turn_id, fal_artifact_id, file_index, kind,
   media_type, file_role, mime_type, file_id, file_name, size_bytes,
@@ -267,6 +273,8 @@ export interface CrearTurnoInput {
   titulo: string
   texto: string
   adjuntos: AttachmentMeta[]
+  /** Ajustes de generación del turno (storyboard); null en el chat libre. */
+  ajustes?: unknown | null
   confirmarAntesDeGenerar: boolean
   requestId: string
   conversationId: string | null
@@ -327,11 +335,11 @@ export async function crearConversacionConTurno(
 
     const turnInsert = await client.query(
       `INSERT INTO video_agent_turns
-         (id, user_id, conversation_id, request_id, input_text,
-          input_attachments, confirm_before_generating, status)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'queued')
-       ON CONFLICT (user_id, request_id) WHERE request_id IS NOT NULL DO NOTHING
-       RETURNING ${TURN_COLUMNS}`,
+          (id, user_id, conversation_id, request_id, input_text,
+           input_attachments, input_settings, confirm_before_generating, status)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, 'queued')
+        ON CONFLICT (user_id, request_id) WHERE request_id IS NOT NULL DO NOTHING
+        RETURNING ${TURN_COLUMNS}`,
       [
         randomUUID(),
         input.userId,
@@ -339,6 +347,7 @@ export async function crearConversacionConTurno(
         input.requestId,
         input.texto,
         JSON.stringify(input.adjuntos),
+        input.ajustes ? JSON.stringify(input.ajustes) : null,
         input.confirmarAntesDeGenerar,
       ]
     )

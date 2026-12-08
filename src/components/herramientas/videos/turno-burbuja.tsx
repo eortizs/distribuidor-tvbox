@@ -99,7 +99,35 @@ export function TurnoBurbuja({
         ) : null}
         {turno.inputText ? (
           <div className="bg-muted max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2.5">
-            <p className="text-sm whitespace-pre-wrap">{turno.inputText}</p>
+            {turno.storyboard ? (
+              // El guion completo son miles de caracteres: se muestra el
+              // resumen y el brief queda plegado.
+              <div className="flex flex-col gap-1">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="primary-light" size="sm">
+                    Storyboard
+                  </Badge>
+                  <span className="text-sm font-semibold">
+                    {turno.storyboard.titulo}
+                  </span>
+                </span>
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {turno.storyboard.escenas}{" "}
+                  {turno.storyboard.escenas === 1 ? "escena" : "escenas"} ·{" "}
+                  {turno.storyboard.duracion} s · {turno.storyboard.formato}
+                </span>
+                <details className="text-xs">
+                  <summary className="text-foreground/80 relative cursor-pointer rounded-sm leading-6 transition-colors after:absolute after:inset-x-0 after:-inset-y-3 after:content-[''] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+                    Ver guion enviado
+                  </summary>
+                  <p className="text-muted-foreground mt-2 text-sm whitespace-pre-wrap">
+                    {turno.inputText}
+                  </p>
+                </details>
+              </div>
+            ) : (
+              <p className="text-sm whitespace-pre-wrap">{turno.inputText}</p>
+            )}
           </div>
         ) : null}
       </div>

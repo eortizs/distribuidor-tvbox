@@ -68,6 +68,7 @@ import {
 import {
   debePersistir,
   esTerminal,
+  normalizarAjustes,
   resumirSnapshot,
   retencionDias,
   sonAprobaciones,
@@ -419,6 +420,32 @@ async function observarTurno(
 
 /* ── Ejecución de un turno ───────────────────────────────────────────── */
 
+type PeticionDeTurno = Parameters<typeof crearRespuesta>[0]
+
+/**
+ * Envía el turno a fal. Si fal rechaza los overrides de generación (422/400:
+ * un modelo fijado por el Storyboard dejó de aceptar la tarea), reintenta UNA
+ * vez sin overrides: el brief sigue nombrando los modelos y el turno no se
+ * pierde. Sin ajustes no hay nada que retirar y el error sigue su curso.
+ */
+async function crearRespuestaConRespaldo(
+  peticion: PeticionDeTurno
+): Promise<AgentResponseView> {
+  try {
+    return await crearRespuesta(peticion)
+  } catch (error) {
+    const rechazoDeValidacion =
+      error instanceof FalError &&
+      (error.upstreamStatus === 422 || error.upstreamStatus === 400)
+    if (!rechazoDeValidacion || !peticion.ajustes) throw error
+    logEvent("videos.overrides_rejected", {
+      turn_id: peticion.idempotencyKey,
+      code: error.code,
+    })
+    return crearRespuesta({ ...peticion, ajustes: null })
+  }
+}
+
 async function runTurn(item: ColaItem): Promise<void> {
   await runWithTenant(item.tenantId, async () => {
     let turno = await buscarTurno(item.userId, item.turnId)
@@ -458,11 +485,15 @@ async function runTurn(item: ColaItem): Promise<void> {
             turno.userId,
             turno.conversationId
           )) ?? turno.falConversationId
-        const aceptada = await crearRespuesta({
+        // Ajustes del turno (formato y modelos fijados por el Storyboard);
+        // un JSON viejo o corrupto se envía sin overrides, nunca roto.
+        const ajustes = normalizarAjustes(turno.inputSettings?.ajustes)
+        const aceptada = await crearRespuestaConRespaldo({
           conversacionFal,
           texto: turno.inputText,
           archivos,
           confirmarAntesDeGenerar: turno.confirmBeforeGenerating,
+          ajustes,
           idempotencyKey: turno.id,
         })
         responseId = aceptada.id

@@ -30,6 +30,36 @@ export interface ArtefactoUi {
   createdAt: string
 }
 
+/** Resumen del storyboard que originó el turno (null en el chat libre). */
+export interface StoryboardTurnoUi {
+  titulo: string
+  escenas: number
+  duracion: number
+  formato: string
+}
+
+function storyboardDelTurno(
+  settings: VideoTurnRow["inputSettings"]
+): StoryboardTurnoUi | null {
+  const crudo = settings?.storyboard as Record<string, unknown> | undefined
+  if (!crudo || typeof crudo !== "object") return null
+  const { titulo, escenas, duracion, formato } = crudo
+  if (
+    typeof titulo !== "string" ||
+    !Number.isInteger(escenas) ||
+    !Number.isInteger(duracion) ||
+    typeof formato !== "string"
+  ) {
+    return null
+  }
+  return {
+    titulo,
+    escenas: escenas as number,
+    duracion: duracion as number,
+    formato,
+  }
+}
+
 export interface TurnoUi {
   id: string
   conversationId: string
@@ -37,6 +67,8 @@ export interface TurnoUi {
   needsRefresh: boolean
   inputText: string
   attachments: AttachmentMeta[]
+  /** Presente cuando el turno nació del formulario Storyboard. */
+  storyboard: StoryboardTurnoUi | null
   confirmBeforeGenerating: boolean
   outputText: string
   activities: unknown[]
@@ -94,6 +126,7 @@ export function turnoParaUi(
     needsRefresh: turno.needsRefresh,
     inputText: turno.inputText,
     attachments: turno.inputAttachments,
+    storyboard: storyboardDelTurno(turno.inputSettings),
     confirmBeforeGenerating: turno.confirmBeforeGenerating,
     outputText: turno.outputText,
     activities: turno.activities,

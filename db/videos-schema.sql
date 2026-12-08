@@ -17,6 +17,11 @@
 --   idempotente del gasto espejo en el control de gastos (categoría
 --   «Videos»).
 --
+--   Storyboard (2026-12-08): `video_agent_turns.input_settings` guarda los
+--   overrides de generación del turno (formato y modelos de voz/música
+--   fijados) y el resumen del guion; NULL en el chat libre. El tope de
+--   `input_text` sube a 16000 (un guion de 12 escenas no cabía en 4000).
+--
 --   Aditiva e idempotente. AL FINAL de la cadena de despliegue: DESPUÉS de
 --   apply-promociones.mjs y ANTES de scripts/verify-tenant-rls.mjs.
 
@@ -41,8 +46,11 @@ CREATE TABLE IF NOT EXISTS video_agent_turns (
   user_id                    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   conversation_id            uuid NOT NULL REFERENCES video_agent_conversations(id) ON DELETE CASCADE,
   request_id                 uuid,
-  input_text                 text NOT NULL DEFAULT '' CHECK (char_length(input_text) <= 4000),
+  input_text                 text NOT NULL DEFAULT '' CHECK (char_length(input_text) <= 16000),
   input_attachments          jsonb NOT NULL DEFAULT '[]'::jsonb,
+  -- Ajustes de generación del turno (storyboard): { ajustes, storyboard }.
+  -- NULL en los turnos del chat libre.
+  input_settings             jsonb,
   confirm_before_generating  boolean NOT NULL DEFAULT true,
   status                     text NOT NULL DEFAULT 'queued' CHECK (status IN
     ('queued','running','waiting_for_input','completed','incomplete','failed','cancelled')),
@@ -111,6 +119,17 @@ CREATE INDEX IF NOT EXISTS video_agent_artifacts_user_idx
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS source_video_turn_id uuid;
 CREATE UNIQUE INDEX IF NOT EXISTS expenses_by_source_video_turn
   ON expenses (source_video_turn_id) WHERE source_video_turn_id IS NOT NULL;
+
+-- Storyboard: el brief completo de un turno no cabía en 4000 caracteres
+-- (hasta 12 escenas con sus diálogos). El CHECK nació inline en la tabla
+-- con el nombre automático de Postgres; se recrea con el nuevo tope, que
+-- es el mismo de VIDEO_PROMPT_MAX (src/lib/videos.ts).
+ALTER TABLE video_agent_turns ADD COLUMN IF NOT EXISTS input_settings jsonb;
+ALTER TABLE video_agent_turns
+  DROP CONSTRAINT IF EXISTS video_agent_turns_input_text_check;
+ALTER TABLE video_agent_turns
+  ADD CONSTRAINT video_agent_turns_input_text_check
+  CHECK (char_length(input_text) <= 16000);
 
 -- Trigger + RLS por tabla (patrón promociones/lealtad/artículos).
 DROP TRIGGER IF EXISTS set_tenant_id ON video_agent_conversations;

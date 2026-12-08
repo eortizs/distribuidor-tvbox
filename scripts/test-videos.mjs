@@ -62,7 +62,9 @@ const UUID_OK2 = "22222222-2222-4222-8222-222222222222"
 /* ── Constantes ─────────────────────────────────────────────────────────── */
 
 check("constantes del módulo con los valores del plan", () => {
-  assert.equal(VIDEO_PROMPT_MAX, 4000)
+  // El tope del prompt subió de 4000 a 16000 con el Storyboard: un guion de
+  // 12 escenas no cabía. Es el mismo del CHECK de input_text.
+  assert.equal(VIDEO_PROMPT_MAX, 16000)
   assert.equal(VIDEO_TITULO_MAX, 60)
   assert.equal(VIDEO_ARCHIVO_MAX_BYTES, 200 * 1024 * 1024)
   assert.equal(VIDEO_SNAPSHOT_MIN_MS, 1500)
@@ -123,8 +125,12 @@ check("validarTurnoInput: rechaza vacío, largos, duplicados y UUIDs raros", () 
   assert.equal(validarTurnoInput({ texto: "", adjuntos: [] }).ok, false)
   assert.equal(validarTurnoInput({}).ok, false)
   assert.equal(
-    validarTurnoInput({ texto: "x".repeat(4001), adjuntos: [] }).ok,
+    validarTurnoInput({ texto: "x".repeat(VIDEO_PROMPT_MAX + 1), adjuntos: [] }).ok,
     false
+  )
+  assert.equal(
+    validarTurnoInput({ texto: "x".repeat(VIDEO_PROMPT_MAX), adjuntos: [] }).ok,
+    true
   )
   assert.equal(
     validarTurnoInput({ texto: "", adjuntos: [UUID_OK, UUID_OK] }).ok,
