@@ -262,9 +262,16 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
     stop: stopDictation,
   } = useSpeechRecognition({
     lang: "es-MX",
+    // Dictado: SIEMPRE se junta contra la base congelada al iniciar la
+    // sesión (`dictationBaseRef.current`), jamás contra el borrador en
+    // vivo. El reconocedor móvil entrega en cada evento la transcripción
+    // COMPLETA provisional (crece con cada evento): juntarla contra el
+    // borrador que ya contiene el provisional anterior replica la frase
+    // («hola», «hola hola cómo», …). El borrador vivo nunca participa:
+    // teclear mientras dicta cancela la sesión (onChange del textarea).
     onTranscript: (text) => {
       if (dictationCancelledRef.current || !text.trim()) return
-      setDraft((current) => joinDraft(dictationBaseRef.current || current, text))
+      setDraft(joinDraft(dictationBaseRef.current, text))
     },
     onEnd: (text) => {
       const base = dictationBaseRef.current
@@ -274,7 +281,7 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
         return
       }
       if (text.trim()) {
-        setDraft((current) => joinDraft(base || current, text))
+        setDraft(joinDraft(base, text))
       }
       textareaRef.current?.focus()
     },
@@ -952,6 +959,10 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
                   if (dictating) {
                     dictationCancelledRef.current = true
                     stopDictation()
+                    // Misma regla del Asistente y de Notas: al teclear, lo
+                    // escrito manda. La base se vacía para que un evento
+                    // tardío del reconocedor no vuelva a escribir.
+                    dictationBaseRef.current = ""
                   }
                   setDraft(event.target.value)
                 }}
