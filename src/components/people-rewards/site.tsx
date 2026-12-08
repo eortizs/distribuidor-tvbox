@@ -25,6 +25,7 @@ import {
 } from "lucide-react"
 
 import { FloatingCta } from "@/components/people-rewards/floating-cta"
+import { VideoExplicativo } from "@/components/people-rewards/explainer-video"
 import { Globo, PUNTOS_DEMO, TelefonoWhatsapp } from "@/components/people-rewards/phone"
 import { WhatsappDemoRecompensas } from "@/components/people-rewards/whatsapp-demo"
 import { MICROTEXTO_CIERRE, salesWaUrl } from "@/lib/people-rewards-site"
@@ -80,6 +81,15 @@ const PASOS: ReadonlyArray<{ icon: typeof QrCodeIcon; titulo: string; cuerpo: st
       "Al pagar recibe su ticket de compra por WhatsApp con los puntos ganados. Consulta su saldo escribiendo PUNTOS y las recompensas con RECOMPENSAS; canjea en tu mostrador.",
   },
 ]
+
+/**
+ * Video explicativo (48 s, vertical 1080×1920, live-action de una tendurera
+ * con subtítulos incrustados): va después de los tres pasos, donde el lector
+ * ya entiende el mecanismo y quiere verlo funcionando. La sección es la ceja
+ * «VIDEO» y el reproductor —sin título ni párrafo— en una tarjeta naval
+ * compacta: el póster ya dice de qué trata y el único trabajo de la sección
+ * es lograr el toque.
+ */
 
 const ASISTENTE_CUERPO =
   "People Rewards incluye un asistente al que le hablas con tus palabras, como le hablarías a una persona. Le pides lo que necesitas —«ponme un punto por cada $10 de compra», «pon el 2x1 en los refrescos», «¿cómo va mi programa esta semana?»— y él lo deja listo en tu panel. Sin manuales, sin menús y sin aprender a usar nada: el asistente se encarga."
@@ -501,6 +511,26 @@ export function PeopleRewardsSite() {
             El cliente decide: si no quiere unirse, su compra queda igual y
             nunca le escribimos.
           </p>
+        </Seccion>
+
+        {/* ====================== Video explicativo ====================== */}
+        <Seccion>
+          <div className="relative isolate mx-auto w-full max-w-[380px] overflow-hidden rounded-[2.5rem] bg-[#08222F] p-4 text-white shadow-[0_30px_60px_-30px_rgba(8,34,47,0.6)] ring-1 ring-white/10 sm:p-5">
+            <div aria-hidden="true" className="absolute inset-0 -z-10">
+              <div className="absolute -top-32 -left-24 h-72 w-72 rounded-full bg-[radial-gradient(closest-side,rgba(76,184,230,0.28),transparent)]" />
+              <Globo className="absolute -right-10 -bottom-8 h-56 w-60 text-white/[0.04]" />
+            </div>
+
+            <h2 className="sr-only">Video explicativo de People Rewards</h2>
+
+            <div className="mb-3 flex justify-center">
+              <Ceja tono="oscuro">Video</Ceja>
+            </div>
+
+            <div className="mx-auto w-full max-w-[320px] overflow-hidden rounded-[2rem] bg-[#0B141A] p-2 shadow-[0_40px_70px_-28px_rgba(8,34,47,0.6)] ring-1 ring-white/10">
+              <VideoExplicativo />
+            </div>
+          </div>
         </Seccion>
 
         {/* =========================== Asistente ========================== */}

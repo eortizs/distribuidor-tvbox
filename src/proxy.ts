@@ -314,6 +314,10 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!api|eve/|\\.well-known|_next/static|_next/image|favicon.ico|manifest.webmanifest|sw\\.js|.*\\.(?:svg|png|jpg|jpeg|webp|ico|woff2?)$).*)",
+    // Los medios estáticos de `public/` quedan FUERA del gate (igual que las
+    // imágenes): el video explicativo del sitio de marketing se sirve en
+    // people-rewards.com, donde el proxy solo reescribe `/`, `/privacidad` y
+    // `/terminos` y responde 404 neutro a cualquier otra ruta.
+    "/((?!api|eve/|\\.well-known|_next/static|_next/image|favicon.ico|manifest.webmanifest|sw\\.js|.*\\.(?:svg|png|jpg|jpeg|webp|ico|woff2?|mp4)$).*)",
   ],
 }
