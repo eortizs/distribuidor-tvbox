@@ -44,12 +44,15 @@ import {
   leer,
   observar,
   responder,
+  resumenDeGeneraciones,
   subirArchivo,
 } from "@/server/videos/fal"
 import { copiarArtefactosDeTurno } from "@/server/videos/media"
 import { entregarRespuestas } from "@/server/videos/answers"
 import {
+  actualizarCostoDeTurno,
   buscarTurno,
+  costoDeConversacionExceptoTurno,
   incrementarAutoAprobaciones,
   listarArtefactosDeTurno,
   listarCopiasExpiradas,
@@ -122,12 +125,85 @@ function costoMxn(costUsd: number): Promise<number | null> {
 
 /* ── Finalización: gasto + copia local de artefactos ─────────────────── */
 
+interface CierreTurno {
+  costUsd: number | null
+  costMxn: number | null
+  costSource: string | null
+}
+
+/**
+ * Costo facturado del turno cuando el snapshot final NO trae `usage.cost`
+ * (fal lo deja en null aunque haya generaciones reales: por eso el gasto
+ * de los últimos 30 días se quedaba siempre en $0.00). fal expone el costo
+ * facturado ACUMULADO por conversación (`generationSummary`), así que el
+ * turno se lleva el delta contra lo ya registrado en sus hermanos. Si fal
+ * aún está liquidando el precio se deja en null: el siguiente turno de la
+ * conversación absorbe la diferencia y el total sigue cuadrando.
+ */
+async function costoFacturadoDelTurno(
+  turno: Pick<VideoTurnRow, "id" | "userId" | "conversationId">
+): Promise<number | null> {
+  try {
+    const conversacionFal = await obtenerFalConversationId(
+      turno.userId,
+      turno.conversationId
+    )
+    if (!conversacionFal) return null
+    const { totalUsd, liquidando } =
+      await resumenDeGeneraciones(conversacionFal)
+    if (liquidando) {
+      logEvent("videos.cost_settling", { turn_id: turno.id })
+      return null
+    }
+    const previo = await costoDeConversacionExceptoTurno(
+      turno.conversationId,
+      turno.id
+    )
+    const delta = Math.round((totalUsd - previo) * 1e6) / 1e6
+    return delta > 0 ? delta : null
+  } catch (error) {
+    logEvent("videos.cost_summary_failed", {
+      turn_id: turno.id,
+      code: error instanceof FalError ? error.code : "desconocido",
+    })
+    return null
+  }
+}
+
 async function finalizarTurno(
   turno: Pick<VideoTurnRow, "id" | "userId" | "conversationId" | "inputText">,
   patch: SnapshotPatch,
   costMxn: number | null
-): Promise<void> {
-  const costUsd = patch.cost_usd
+): Promise<CierreTurno> {
+  let costUsd = patch.cost_usd
+  let costMxnFinal = costMxn
+  let costSource: string | null = patch.cost_source
+  if (costUsd === null) {
+    // La contabilidad del costo NUNCA puede frenar el cierre del turno ni
+    // la copia de artefactos: cualquier fallo se registra y se sigue.
+    try {
+      const facturado = await costoFacturadoDelTurno(turno)
+      if (facturado !== null) {
+        costUsd = facturado
+        costSource = "fal_summary"
+        costMxnFinal = await costoMxn(facturado)
+        await actualizarCostoDeTurno(
+          turno.id,
+          facturado,
+          costMxnFinal,
+          costSource
+        )
+      }
+    } catch (error) {
+      costUsd = null
+      costMxnFinal = null
+      costSource = null
+      logEvent("videos.cost_register_failed", {
+        turn_id: turno.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
   if (costUsd !== null && costUsd > 0) {
     await createSystemVideoExpense({
       userId: turno.userId,
@@ -137,7 +213,7 @@ async function finalizarTurno(
       amount: costUsd,
       spentOn: mxDayKey(new Date()),
       exchangeRate: null,
-      mxnEquivalent: costMxn,
+      mxnEquivalent: costMxnFinal,
     }).catch((error: unknown) => {
       logEvent("videos.expense_failed", {
         turn_id: turno.id,
@@ -146,6 +222,7 @@ async function finalizarTurno(
     })
   }
   await copiarArtefactosDeTurno(turno, patch.artifacts)
+  return { costUsd, costMxn: costMxnFinal, costSource }
 }
 
 /* ── Espera de usuario / auto-aprobación / pending_submission ────────── */
@@ -269,12 +346,13 @@ async function observarTurno(
     ultimoMs = Date.now()
     if (!persistio) return "sigue"
     if (esTerminal(patch.status)) {
-      await finalizarTurno(turno, patch, costMxn)
+      const cierre = await finalizarTurno(turno, patch, costMxn)
       logEvent("videos.turn_settled", {
         turn_id: turno.id,
         status: patch.status,
-        cost_usd: patch.cost_usd,
-        cost_mxn: costMxn,
+        cost_usd: cierre.costUsd,
+        cost_mxn: cierre.costMxn,
+        cost_source: cierre.costSource,
       })
       return "settled"
     }

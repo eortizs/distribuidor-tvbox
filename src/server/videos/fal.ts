@@ -237,6 +237,33 @@ export async function subirArchivo(
   }
 }
 
+/**
+ * Costo FACTURADO y acumulado de la conversación (nano USD → USD). Es la
+ * fuente alterna del costo por turno: el snapshot final de fal no siempre
+ * llena `usage.cost` y el módulo se quedaba en $0.00 con generaciones
+ * reales. `liquidando` = fal aún está calculando el precio.
+ */
+export async function resumenDeGeneraciones(
+  falConversationId: string
+): Promise<{ totalUsd: number; liquidando: boolean }> {
+  try {
+    const resumen = await cliente().agent.conversations.generationSummary(
+      falConversationId,
+      { timeoutMs: 15_000 }
+    )
+    const nano = resumen.totalCostNanoUsd
+    const totalUsd =
+      typeof nano === "number" && Number.isFinite(nano) && nano > 0
+        ? nano / 1e9
+        : 0
+    const liquidando =
+      (resumen as { pricingSettling?: unknown }).pricingSettling === true
+    return { totalUsd, liquidando }
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
 /** Borra la conversación en fal (best-effort al eliminar la conversación). */
 export async function borrarConversacion(
   falConversationId: string
@@ -247,5 +274,76 @@ export async function borrarConversacion(
     })
   } catch (error) {
     throw falErrorDe(error)
+  }
+}
+
+/* ── Saldo de la cuenta (API de plataforma, sin SDK) ─────────────────── */
+
+const FAL_BILLING_URL = "https://api.fal.ai/v1/account/billing?expand=credits"
+
+/**
+ * Clave para leer el saldo: la de facturación si está configurada; si no,
+ * la del agente (que NO tiene permiso de facturación y responde 403 — el
+ * servicio lo degrada a «sin permiso»).
+ */
+function claveSaldo(): string | null {
+  const billing = process.env.FAL_BILLING?.trim()
+  if (billing) return billing
+  return process.env.FAL_AGENT?.trim() || null
+}
+
+/**
+ * Lee el saldo de créditos de la cuenta de fal (`credits.current_balance`).
+ * Requiere una clave con el permiso `billing:usage:read` (preset BILLING,
+ * READONLY o FULL). Devuelve el JSON crudo: la interpretación vive en
+ * `interpretarSaldoFal` (dominio puro). Nunca loguea la clave.
+ */
+export async function leerSaldoCuenta(): Promise<unknown> {
+  const key = claveSaldo()
+  if (!key) {
+    throw new FalError(
+      "saldo_no_configurado",
+      "No hay clave de fal para consultar el saldo.",
+      503
+    )
+  }
+  let response: Response
+  try {
+    response = await fetch(FAL_BILLING_URL, {
+      headers: { Authorization: `Key ${key}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    })
+  } catch {
+    throw new FalError(
+      "saldo_red",
+      "No se pudo consultar el saldo en fal.",
+      502
+    )
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new FalError(
+      "saldo_sin_permiso",
+      "La clave de fal no tiene permiso de facturación.",
+      502,
+      response.status
+    )
+  }
+  if (!response.ok) {
+    throw new FalError(
+      "saldo_api",
+      "fal rechazó la consulta del saldo.",
+      502,
+      response.status
+    )
+  }
+  try {
+    return (await response.json()) as unknown
+  } catch {
+    throw new FalError(
+      "saldo_api",
+      "fal devolvió una respuesta inesperada al consultar el saldo.",
+      502
+    )
   }
 }

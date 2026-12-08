@@ -72,6 +72,48 @@ export function videosConfigurado(): boolean {
   return Boolean(process.env.FAL_AGENT?.trim())
 }
 
+/* ── Saldo de la cuenta de fal ─────────────────────────────────────────── */
+
+/** Vigencia de la lectura del saldo de la cuenta (ms): evita golpear fal. */
+export const VIDEO_SALDO_CACHE_MS = 60_000
+/** Lecturas forzadas («Actualizar») permitidas por usuario y minuto. */
+export const VIDEO_SALDO_FORZADO_MAX = 6
+
+export interface SaldoFal {
+  saldoUsd: number
+  moneda: string
+  username: string | null
+}
+
+/**
+ * Interpreta la respuesta de `GET /v1/account/billing?expand=credits` de
+ * fal: `{ username, credits: { current_balance, currency } }`. Devuelve
+ * null si no trae un saldo numérico finito ≥ 0 — jamás se inventa un saldo
+ * (fail-closed: la UI muestra «no disponible»).
+ */
+export function interpretarSaldoFal(payload: unknown): SaldoFal | null {
+  if (!payload || typeof payload !== "object") return null
+  const credits = (payload as { credits?: unknown }).credits
+  if (!credits || typeof credits !== "object") return null
+  const { current_balance: saldo, currency } = credits as {
+    current_balance?: unknown
+    currency?: unknown
+  }
+  if (typeof saldo !== "number" || !Number.isFinite(saldo) || saldo < 0) {
+    return null
+  }
+  const username = (payload as { username?: unknown }).username
+  return {
+    saldoUsd: saldo,
+    moneda:
+      typeof currency === "string" && currency.trim()
+        ? currency.trim().toUpperCase()
+        : "USD",
+    username:
+      typeof username === "string" && username.trim() ? username.trim() : null,
+  }
+}
+
 /* ── Títulos e input ──────────────────────────────────────────────────── */
 
 /** Primera línea del prompt, recortada a 60 sin partir pares sustitutos. */

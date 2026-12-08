@@ -42,6 +42,9 @@ const {
   almacenamientoMb,
   retencionDias,
   turnoMaxMinutos,
+  interpretarSaldoFal,
+  VIDEO_SALDO_CACHE_MS,
+  VIDEO_SALDO_FORZADO_MAX,
 } = await import("../src/lib/videos.ts")
 
 const { parsearRange } = await import("../src/lib/http-range.ts")
@@ -615,6 +618,40 @@ check("parsearRange: tramos válidos, sufijo, abierto y acotado", () => {
   assert.equal(parsearRange("chunks=0-4", 100).kind, "invalida")
   assert.equal(parsearRange("bytes=5-2", 100).kind, "invalida")
   assert.equal(parsearRange("bytes=-0", 100).kind, "invalida")
+})
+
+/* ── Saldo de la cuenta de fal ──────────────────────────────────────── */
+
+check("interpretarSaldoFal: respuesta válida de /v1/account/billing", () => {
+  assert.deepEqual(
+    interpretarSaldoFal({
+      username: "mi-negocio",
+      credits: { current_balance: 24.5, currency: "USD" },
+    }),
+    { saldoUsd: 24.5, moneda: "USD", username: "mi-negocio" }
+  )
+  // Sin `currency` ni `username` el saldo sigue siendo legible.
+  assert.deepEqual(interpretarSaldoFal({ credits: { current_balance: 0 } }), {
+    saldoUsd: 0,
+    moneda: "USD",
+    username: null,
+  })
+  assert.equal(interpretarSaldoFal({ credits: { current_balance: 3, currency: " usd " } }).moneda, "USD")
+  assert.equal(VIDEO_SALDO_CACHE_MS, 60_000)
+  assert.equal(VIDEO_SALDO_FORZADO_MAX, 6)
+})
+
+check("interpretarSaldoFal: fail-closed ante payloads ilegibles", () => {
+  assert.equal(interpretarSaldoFal(null), null)
+  assert.equal(interpretarSaldoFal("texto"), null)
+  assert.equal(interpretarSaldoFal({}), null)
+  assert.equal(interpretarSaldoFal({ username: "x" }), null)
+  assert.equal(interpretarSaldoFal({ credits: null }), null)
+  assert.equal(interpretarSaldoFal({ credits: {} }), null)
+  assert.equal(interpretarSaldoFal({ credits: { current_balance: "24.5" } }), null)
+  assert.equal(interpretarSaldoFal({ credits: { current_balance: -1 } }), null)
+  assert.equal(interpretarSaldoFal({ credits: { current_balance: Number.NaN } }), null)
+  assert.equal(interpretarSaldoFal({ credits: { current_balance: Infinity } }), null)
 })
 
 console.log(`\nOK: ${passed} pruebas de videos`)

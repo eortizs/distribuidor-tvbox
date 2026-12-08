@@ -8,6 +8,7 @@ import {
   MessageSquarePlusIcon,
   MicIcon,
   PlusIcon,
+  RefreshCwIcon,
   SquareIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -73,6 +74,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { TurnoBurbuja } from "@/components/herramientas/videos/turno-burbuja"
 import type { ConversacionUi, TurnoUi } from "@/server/videos/ui"
+import type { SaldoEstado } from "@/server/videos/saldo"
 import type { AgentAnswer } from "@fal-ai/client"
 
 interface Usage {
@@ -87,6 +89,17 @@ interface Usage {
   exento: boolean
 }
 
+/** Saldo de la cuenta de fal (solo el propietario lo ve). */
+interface SaldoUi {
+  visible: boolean
+  estado: SaldoEstado
+  saldoUsd: number | null
+  saldoMxn: number | null
+  moneda: string | null
+  username: string | null
+  consultadoAt: string | null
+}
+
 /* Pesos al estilo de Imagenes (misma conversión al TC FIX del día). */
 const mxnFormatter = new Intl.NumberFormat("es-MX", {
   style: "currency",
@@ -95,6 +108,41 @@ const mxnFormatter = new Intl.NumberFormat("es-MX", {
 
 function mxn(value: number): string {
   return `${mxnFormatter.format(value)} MXN`
+}
+
+function usd(value: number): string {
+  return `US$${value.toFixed(2)}`
+}
+
+const horaFormatter = new Intl.DateTimeFormat("es-MX", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "America/Mexico_City",
+})
+
+function horaCdmx(iso: string | null): string {
+  if (!iso) return ""
+  const fecha = new Date(iso)
+  return Number.isNaN(fecha.getTime()) ? "" : horaFormatter.format(fecha)
+}
+
+/** Texto del saldo: cifra vigente o el motivo por el que no se puede leer. */
+function saldoMensaje(saldo: SaldoUi): string {
+  if (saldo.estado === "ok" && saldo.saldoUsd !== null) {
+    const pesos =
+      saldo.saldoMxn !== null ? ` (≈ ${mxn(saldo.saldoMxn)} al TC FIX de hoy)` : ""
+    return `Créditos disponibles: ${usd(saldo.saldoUsd)}${pesos}.`
+  }
+  if (saldo.saldoUsd !== null) {
+    return "No se pudo actualizar el saldo; se muestra el último leído."
+  }
+  if (saldo.estado === "sin_permiso") {
+    return "No podemos leer el saldo: la clave de fal del servidor no tiene permiso de facturación. Agrega una clave con el preset BILLING (o READONLY) en la variable FAL_BILLING y recarga la aplicación."
+  }
+  if (saldo.estado === "no_configurado") {
+    return "No hay clave de fal configurada para consultar el saldo (variable FAL_BILLING)."
+  }
+  return "No se pudo consultar el saldo en fal.ai."
 }
 
 /**
@@ -182,6 +230,11 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
   const [errorCarga, setErrorCarga] = useState(false)
   const [conversaciones, setConversaciones] = useState<ConversacionUi[]>([])
   const [usage, setUsage] = useState<Usage | null>(null)
+  const [saldo, setSaldo] = useState<SaldoUi | null>(null)
+  const [saldoCargando, setSaldoCargando] = useState(false)
+  /** Primera respuesta (o primer fallo) del saldo: hasta entonces no se
+   *  pinta la cifra vieja de gasto, que el propietario vería como $0.00. */
+  const [saldoListo, setSaldoListo] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [turnos, setTurnos] = useState<TurnoUi[]>([])
   const [draft, setDraft] = useState("")
@@ -193,6 +246,7 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
   const [ocupadoCancelacion, setOcupadoCancelacion] = useState(false)
 
   const seqRef = useRef(0)
+  const saldoSeqRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const dictationBaseRef = useRef("")
   const dictationCancelledRef = useRef(false)
@@ -325,6 +379,65 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
 
   /* ── Carga y sondeo ────────────────────────────────────────────────── */
 
+  /**
+   * Saldo real de la cuenta de fal. Se relee al montar, al volver a la
+   * pestaña, cada 30 s con un turno activo y —forzado— al terminar un
+   * turno o con el botón «Actualizar»: así la cifra baja con cada
+   * generación en vez de quedarse congelada.
+   */
+  const cargarSaldo = useCallback(async (forzar = false) => {
+    const seq = ++saldoSeqRef.current
+    if (forzar) setSaldoCargando(true)
+    try {
+      const response = await fetch(
+        forzar ? "/api/videos/saldo?forzar=1" : "/api/videos/saldo",
+        { cache: "no-store" }
+      )
+      const body = (await response.json()) as {
+        ok: boolean
+        data?: SaldoUi
+        error?: { message?: string }
+      }
+      if (seq !== saldoSeqRef.current) return
+      if (!response.ok || !body.ok || !body.data) {
+        setSaldoListo(true)
+        if (forzar) {
+          toast.error(
+            body.error?.message ?? "No se pudo actualizar el saldo."
+          )
+        }
+        return
+      }
+      const nuevo = body.data
+      setSaldoListo(true)
+      setSaldo((prev) =>
+        nuevo.estado === "ok" || !prev || prev.estado !== "ok"
+          ? nuevo
+          : // Falló la lectura: se conserva la última cifra buena.
+            { ...prev, estado: nuevo.estado }
+      )
+    } catch {
+      if (seq === saldoSeqRef.current) {
+        setSaldoListo(true)
+        if (forzar) toast.error("No se pudo actualizar el saldo.")
+      }
+    } finally {
+      if (seq === saldoSeqRef.current && forzar) setSaldoCargando(false)
+    }
+  }, [])
+
+  // Montaje y regreso a la pestaña: el saldo puede haber cambiado fuera.
+  useEffect(() => {
+    void (async () => {
+      await cargarSaldo()
+    })()
+    const onVisible = () => {
+      if (!document.hidden) void cargarSaldo()
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => document.removeEventListener("visibilitychange", onVisible)
+  }, [cargarSaldo])
+
   const cargarConversaciones = useCallback(async () => {
     const seq = ++seqRef.current
     try {
@@ -426,6 +539,8 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
               setUsage(data.usage)
             }
           })
+          // El turno pudo generar medios: el saldo de fal ya cambió.
+          void cargarSaldo(true)
           onTurnoTerminado()
         }
         if (fusion.some(esTurnoActivo)) terminoRef.current = false
@@ -434,15 +549,17 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
     }
 
     const timer = setInterval(() => void sondear(), VIDEO_SONDEO_MS)
+    const saldoTimer = setInterval(() => void cargarSaldo(), 30_000)
     const onVisible = () => {
       if (!document.hidden) void sondear()
     }
     document.addEventListener("visibilitychange", onVisible)
     return () => {
       clearInterval(timer)
+      clearInterval(saldoTimer)
       document.removeEventListener("visibilitychange", onVisible)
     }
-  }, [turnoActivoId, conversationId, cargarConversacion, cargarConversaciones, onTurnoTerminado])
+  }, [turnoActivoId, conversationId, cargarConversacion, cargarConversaciones, cargarSaldo, onTurnoTerminado])
 
   /* ── Acciones ──────────────────────────────────────────────────────── */
 
@@ -748,7 +865,62 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
             <span className="hidden sm:inline">Nueva conversación</span>
           </Button>
         ) : null}
-        {usage ? (
+        {!saldoListo ? null : saldo?.visible ? (
+          <div className="ms-auto flex items-center gap-1">
+            <Badge variant="outline" className="tabular-nums">
+              <span className="hidden sm:inline">Saldo fal.ai: </span>
+              {saldo.saldoUsd !== null
+                ? saldo.saldoMxn !== null
+                  ? mxn(saldo.saldoMxn)
+                  : usd(saldo.saldoUsd)
+                : "no disponible"}
+            </Badge>
+            <InfoHint
+              label="Sobre el saldo de la cuenta de fal.ai"
+              titulo="Saldo de la cuenta de fal.ai"
+            >
+              <span className="block">{saldoMensaje(saldo)}</span>
+              {saldo.username ? (
+                <span className="block">Cuenta de fal: {saldo.username}</span>
+              ) : null}
+              {usage ? (
+                <span className="block">
+                  {`Gasto registrado en los últimos 30 días: ${usd(usage.gasto30dUsd)}${
+                    usage.gasto30dMxn !== null
+                      ? ` (≈ ${mxn(usage.gasto30dMxn)})`
+                      : ""
+                  }. Tu cuenta paga el servicio: no tiene presupuesto.`}
+                </span>
+              ) : null}
+              {saldo.consultadoAt ? (
+                <span className="block">
+                  {`${
+                    saldo.estado === "ok" ? "Actualizado" : "Última lectura"
+                  }: ${horaCdmx(saldo.consultadoAt)}`}
+                </span>
+              ) : null}
+              <span className="mt-1 block">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void cargarSaldo(true)}
+                  disabled={saldoCargando}
+                >
+                  {saldoCargando ? (
+                    <Spinner className="size-4" />
+                  ) : (
+                    <RefreshCwIcon
+                      data-icon="inline-start"
+                      aria-hidden="true"
+                      className="size-4"
+                    />
+                  )}
+                  Actualizar
+                </Button>
+              </span>
+            </InfoHint>
+          </div>
+        ) : usage ? (
           <div className="ms-auto flex items-center gap-1">
             <Badge variant="outline" className="tabular-nums">
               <span className="hidden sm:inline">Gasto 30 días: </span>
@@ -760,13 +932,9 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
               label="Sobre el gasto de los últimos 30 días"
               titulo="Gasto de los últimos 30 días"
             >
-              {usage.exento
-                ? usage.presupuestoMxn !== null
-                  ? "Tu cuenta paga el servicio: no tiene presupuesto. Es lo gastado en fal.ai en los últimos 30 días, convertido a pesos al TC FIX de cada día."
-                  : "Tu cuenta paga el servicio: no tiene presupuesto. Es lo gastado en fal.ai en los últimos 30 días; hoy no hay tipo de cambio disponible para convertirlo a pesos."
-                : usage.presupuestoMxn !== null
-                  ? `Gasto en fal.ai de los últimos 30 días (US$${usage.gasto30dUsd.toFixed(4)}); cada turno se convierte al TC FIX de su día. Presupuesto: US$${usage.presupuestoUsd} ≈ ${mxn(usage.presupuestoMxn)}. El costo de cada turno que genera medios queda en Finanzas (categoría «Videos»).`
-                  : `Gasto en fal.ai de los últimos 30 días (US$${usage.gasto30dUsd.toFixed(4)}), con un presupuesto de US$${usage.presupuestoUsd} por 30 días móviles; hoy no hay tipo de cambio para mostrarlo en pesos. El costo de cada turno que genera medios queda en Finanzas (categoría «Videos»).`}
+              {usage.presupuestoMxn !== null
+                ? `Gasto en fal.ai de los últimos 30 días (US$${usage.gasto30dUsd.toFixed(4)}); cada turno se convierte al TC FIX de su día. Presupuesto: US$${usage.presupuestoUsd} ≈ ${mxn(usage.presupuestoMxn)}. El costo de cada turno que genera medios queda en Finanzas (categoría «Videos»).`
+                : `Gasto en fal.ai de los últimos 30 días (US$${usage.gasto30dUsd.toFixed(4)}), con un presupuesto de US$${usage.presupuestoUsd} por 30 días móviles; hoy no hay tipo de cambio para mostrarlo en pesos. El costo de cada turno que genera medios queda en Finanzas (categoría «Videos»).`}
             </InfoHint>
           </div>
         ) : null}

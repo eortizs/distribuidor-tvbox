@@ -534,6 +534,10 @@ export async function listarArtefactosDeTurno(
  * qué runner escriba al final y el siguiente turno siempre continúa desde
  * el contexto más nuevo. Si fal no honrara la conversación solicitada y
  * abriera una nueva, la conversación se auto-repara con el id real.
+ *
+ * El costo NUNCA se borra con un snapshot que no lo traiga (`COALESCE`):
+ * fal deja `usage.cost` en null en el snapshot final y antes eso borraba
+ * el costo que un snapshot intermedio sí había reportado.
  */
 export async function persistirSnapshot(
   turno: Pick<VideoTurnRow, "id" | "conversationId">,
@@ -549,8 +553,10 @@ export async function persistirSnapshot(
        fal_sequence_number = $5, output_text = $6,
        activities = $7::jsonb, pending_inputs = $8::jsonb,
        error = $9::jsonb, input_tokens = $10, output_tokens = $11,
-       cost_usd = $12, cost_mxn = COALESCE($13, cost_mxn),
-       cost_source = $14, finished_at = ${terminal ? "now()" : "finished_at"},
+       cost_usd = COALESCE($12, cost_usd),
+       cost_mxn = COALESCE($13, cost_mxn),
+       cost_source = COALESCE($14, cost_source),
+       finished_at = ${terminal ? "now()" : "finished_at"},
        fal_response_id = COALESCE(fal_response_id, $15),
        fal_conversation_id = COALESCE(fal_conversation_id, $16)
      WHERE id = $1
@@ -622,6 +628,48 @@ export async function persistirSnapshot(
     [turno.conversationId]
   )
   return true
+}
+
+/**
+ * Costo ya registrado en los OTROS turnos de la conversación. El costo
+ * facturado que devuelve fal es ACUMULADO por conversación, así que el
+ * turno se lleva la diferencia contra lo que sus hermanos ya registran.
+ */
+export async function costoDeConversacionExceptoTurno(
+  conversationId: string,
+  turnId: string
+): Promise<number> {
+  const result = await pool.query(
+    `SELECT COALESCE(SUM(cost_usd), 0)::float8 AS total
+       FROM video_agent_turns
+      WHERE conversation_id = $1 AND id <> $2
+        AND cost_usd IS NOT NULL`,
+    [conversationId, turnId]
+  )
+  return Number(result.rows[0]?.total ?? 0)
+}
+
+/**
+ * Registra el costo facturado del turno cuando el snapshot de fal no lo
+ * trae (`usage.cost` en null): el costo NUNCA se pisa con null ni con un
+ * valor menor — un turno que ya tenía costo no se reescribe a la baja.
+ */
+export async function actualizarCostoDeTurno(
+  turnId: string,
+  costUsd: number,
+  costMxn: number | null,
+  source: string
+): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE video_agent_turns SET
+       cost_usd = $2, cost_mxn = COALESCE($3, cost_mxn), cost_source = $4
+     WHERE id = $1
+       AND status <> 'cancelled'
+       AND (cost_usd IS NULL OR cost_usd < $2)
+     RETURNING id`,
+    [turnId, costUsd.toFixed(6), costMxn !== null ? costMxn.toFixed(2) : null, source]
+  )
+  return (result.rowCount ?? 0) > 0
 }
 
 /** Observación perdida tras el plazo máximo: el trabajo sigue en fal. */
