@@ -2,6 +2,7 @@
 
 import { FileAudioIcon, FileTextIcon, FilmIcon } from "lucide-react"
 
+import { Badge } from "@/components/reui/badge"
 import type { ArtefactoUi } from "@/server/videos/ui"
 
 function formatSize(bytes: number | null): string {
@@ -82,7 +83,12 @@ export function TarjetaMedio({ medio }: { medio: ArtefactoUi }) {
           <span className="tabular-nums">{formatSize(medio.sizeBytes)}</span>
         ) : null}
         {!medio.local ? (
-          <span>Copia local no disponible: este enlace de fal expira.</span>
+          <Badge
+            variant="warning-light"
+            title="Sin copia local: este enlace de fal expira"
+          >
+            Enlace temporal
+          </Badge>
         ) : null}
       </figcaption>
     </figure>

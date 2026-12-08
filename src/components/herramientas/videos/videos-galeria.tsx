@@ -10,6 +10,7 @@ import {
 import { toast } from "sonner"
 
 import { Badge } from "@/components/reui/badge"
+import { InfoHint } from "@/components/herramientas/videos/info-hint"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,7 +34,7 @@ import {
 } from "@/components/ui/dialog"
 import {
   Empty,
-  EmptyDescription,
+  EmptyContent,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
@@ -105,9 +106,11 @@ function isImage(mimeType: string | null): boolean {
 interface VideosGaleriaProps {
   /** Token que cambia cuando un turno termina (refetch). */
   refetchToken: number
+  /** Acción del estado vacío: vuelve a la pestaña de Conversación. */
+  onCrear: () => void
 }
 
-export function VideosGaleria({ refetchToken }: VideosGaleriaProps) {
+export function VideosGaleria({ refetchToken, onCrear }: VideosGaleriaProps) {
   const [galeria, setGaleria] = React.useState<GaleriaData | null>(null)
   const [listState, setListState] = React.useState<ListState>("loading")
   const [viewer, setViewer] = React.useState<GaleriaItemUi | null>(null)
@@ -167,41 +170,29 @@ export function VideosGaleria({ refetchToken }: VideosGaleriaProps) {
   }
 
   return (
-    <section
-      aria-labelledby="galeria-videos-titulo"
-      className="flex min-h-0 flex-col gap-3 pb-2"
-    >
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-col gap-0.5">
-          <h2
-            id="galeria-videos-titulo"
-            className="text-sm font-semibold tracking-tight"
-          >
-            Galería
-          </h2>
-          <p className="text-muted-foreground text-xs tabular-nums">
-            {listState === "loading"
-              ? "Cargando…"
-              : `${galeria?.total ?? 0} ${
-                  (galeria?.total ?? 0) === 1 ? "medio" : "medios"
-                } · ${formatAlmacenamiento(galeria?.almacenamientoBytes ?? 0)}`}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-end gap-6">
-          <div className="flex flex-col items-end gap-0.5">
-            <span className="text-muted-foreground text-xs">
-              Costo acumulado
+    <section aria-label="Galería" className="flex min-h-0 flex-col gap-3 pb-2">
+      {/* El tab ya nombra el panel: la fila solo lleva el resumen y el costo. */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-muted-foreground text-xs tabular-nums">
+          {listState === "loading"
+            ? "Cargando…"
+            : `${galeria?.total ?? 0} ${
+                (galeria?.total ?? 0) === 1 ? "medio" : "medios"
+              } · ${formatAlmacenamiento(galeria?.almacenamientoBytes ?? 0)}`}
+        </p>
+        <div className="ms-auto flex flex-wrap items-center gap-1.5">
+          <span className="text-muted-foreground text-xs">
+            Costo acumulado
+          </span>
+          {listState === "loading" ? (
+            <Skeleton className="h-5 w-20" />
+          ) : (
+            <span className="text-sm font-semibold tabular-nums">
+              {galeria?.costoTotalMxn != null
+                ? `${galeria.costoTotalMxn.toFixed(2)} MXN`
+                : `US$${(galeria?.costoTotalUsd ?? 0).toFixed(4)}`}
             </span>
-            {listState === "loading" ? (
-              <Skeleton className="h-5 w-20" />
-            ) : (
-              <span className="text-base font-semibold tabular-nums">
-                {galeria?.costoTotalMxn != null
-                  ? `${galeria.costoTotalMxn.toFixed(2)} MXN`
-                  : `US$${(galeria?.costoTotalUsd ?? 0).toFixed(4)}`}
-              </span>
-            )}
-          </div>
+          )}
         </div>
       </div>
 
@@ -238,12 +229,22 @@ export function VideosGaleria({ refetchToken }: VideosGaleriaProps) {
             <EmptyMedia variant="icon">
               <FilmIcon aria-hidden="true" />
             </EmptyMedia>
-            <EmptyTitle>Aún no hay medios</EmptyTitle>
-            <EmptyDescription>
-              Los videos, imágenes y audios que produzca el agente aparecerán
-              aquí con su costo en pesos.
-            </EmptyDescription>
+            <div className="flex items-center justify-center gap-1.5">
+              <EmptyTitle>Aún no hay medios</EmptyTitle>
+              <InfoHint
+                label="Más información sobre la galería"
+                titulo="Galería"
+              >
+                Los videos, imágenes y audios que produzca el agente
+                aparecerán aquí con su costo en pesos.
+              </InfoHint>
+            </div>
           </EmptyHeader>
+          <EmptyContent>
+            <Button variant="outline" size="sm" onClick={onCrear}>
+              Crear un video
+            </Button>
+          </EmptyContent>
         </Empty>
       ) : null}
 
@@ -375,8 +376,11 @@ export function VideosGaleria({ refetchToken }: VideosGaleriaProps) {
                   Costo: {costoLabel(viewer)}
                 </Badge>
                 {!viewer.local ? (
-                  <Badge variant="warning-light">
-                    Enlace temporal (sin copia local)
+                  <Badge
+                    variant="warning-light"
+                    title="Sin copia local: este enlace de fal expira"
+                  >
+                    Enlace temporal
                   </Badge>
                 ) : null}
                 <span className="text-muted-foreground ms-auto truncate text-xs">

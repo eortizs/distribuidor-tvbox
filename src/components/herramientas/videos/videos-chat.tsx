@@ -5,6 +5,7 @@ import {
   ArrowUpIcon,
   FilmIcon,
   HistoryIcon,
+  MessageSquarePlusIcon,
   MicIcon,
   PlusIcon,
   SquareIcon,
@@ -30,6 +31,7 @@ import { useSpeechRecognition } from "@/hooks/use-speech-recognition"
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
 import { AttachmentChips } from "@/components/herramientas/attachment-chips"
 import { Badge } from "@/components/reui/badge"
+import { InfoHint } from "@/components/herramientas/videos/info-hint"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import {
@@ -47,7 +49,6 @@ import {
 import {
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
@@ -82,10 +83,27 @@ interface Usage {
   exento: boolean
 }
 
+/**
+ * Sugerencias de arranque: la etiqueta corta es lo que se ve (el prompt
+ * completo no cabe y truncarlo ensuciaba la pantalla); al tocar se llena el
+ * compositor con el prompt íntegro para editarlo y enviarlo.
+ */
 const SUGERENCIAS = [
-  "Un video de 10 segundos con humo saliendo de una taza de café sobre madera, estilo cinematográfico.",
-  "Genera una imagen de un paisaje montañoso al amanecer y conviértela en video con un zoom lento.",
-  "Un audio en español mexicano, entusiasta, promocionando una cafetería en CDMX.",
+  {
+    etiqueta: "Video de café",
+    prompt:
+      "Un video de 10 segundos con humo saliendo de una taza de café sobre madera, estilo cinematográfico.",
+  },
+  {
+    etiqueta: "Paisaje con zoom",
+    prompt:
+      "Genera una imagen de un paisaje montañoso al amanecer y conviértela en video con un zoom lento.",
+  },
+  {
+    etiqueta: "Audio de cafetería",
+    prompt:
+      "Un audio en español mexicano, entusiasta, promocionando una cafetería en CDMX.",
+  },
 ]
 
 const ERRORES_ENVIO: Record<string, string> = {
@@ -128,7 +146,7 @@ function dictationCopy(supported: boolean, listening: boolean) {
       label: "Detener el dictado",
       tooltip: "Detener el dictado",
       error: "",
-      status: "Escuchando… detén el micrófono cuando termines.",
+      status: "Escuchando…",
     }
   }
   return {
@@ -428,6 +446,8 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
     }))
     detachSentAttachments()
 
+    // Id local del turno optimista (reloj leído en el handler del evento,
+    // no en el render).
     const respuestaOptimistaId = `local-${Date.now()}`
     setTurnos((current) => [
       ...current,
@@ -659,6 +679,8 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
   }
 
   const ultimoTurnoActivo = turnoActivo !== null
+  /** «Nueva conversación» solo tiene sentido habiendo una que dejar atrás. */
+  const hayConversacion = conversationId !== null || turnos.length > 0
 
   return (
     <Card className="mx-auto min-h-0 w-full max-w-4xl flex-1 gap-0 overflow-hidden py-0">
@@ -672,25 +694,33 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
           <HistoryIcon data-icon="inline-start" aria-hidden="true" className="size-4" />
           Historial
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={nuevaConversacion}
-          disabled={ultimoTurnoActivo}
-        >
-          <PlusIcon data-icon="inline-start" aria-hidden="true" className="size-4" />
-          Nueva conversación
-        </Button>
-        {usage ? (
-          <Badge
-            variant="secondary"
+        {hayConversacion ? (
+          <Button
+            variant="outline"
             size="sm"
-            className="ms-auto tabular-nums"
-            title={`Gasto de los últimos 30 días${usage.exento ? " (tu cuenta paga el servicio)" : `; presupuesto ${usage.presupuestoUsd} USD`}`}
+            onClick={nuevaConversacion}
+            disabled={ultimoTurnoActivo}
+            aria-label="Nueva conversación"
           >
-            Gasto 30 días: US${usage.gasto30dUsd.toFixed(4)}
-            {usage.exento ? "" : ` / $${usage.presupuestoUsd}`}
-          </Badge>
+            <MessageSquarePlusIcon data-icon="inline-start" aria-hidden="true" className="size-4" />
+            <span className="hidden sm:inline">Nueva conversación</span>
+          </Button>
+        ) : null}
+        {usage ? (
+          <div className="ms-auto flex items-center gap-1">
+            <Badge variant="outline" className="tabular-nums">
+              <span className="hidden sm:inline">Gasto 30 días: </span>
+              US${usage.gasto30dUsd.toFixed(4)}
+            </Badge>
+            <InfoHint
+              label="Sobre el gasto de los últimos 30 días"
+              titulo="Gasto de los últimos 30 días"
+            >
+              {usage.exento
+                ? "Tu cuenta paga el servicio: no tiene presupuesto. Este monto es lo gastado en fal.ai en los últimos 30 días."
+                : `Gasto en fal.ai de los últimos 30 días, con un presupuesto de US$${usage.presupuestoUsd} por 30 días móviles. Cada turno que genera medios registra su costo en Finanzas (categoría «Videos»).`}
+            </InfoHint>
+          </div>
         ) : null}
       </div>
 
@@ -738,36 +768,43 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
             </Button>
           </div>
         ) : turnos.length === 0 ? (
-          <Empty className="h-full border-none">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <FilmIcon aria-hidden="true" />
-              </EmptyMedia>
-              <EmptyTitle>¿Qué video quieres crear?</EmptyTitle>
-              <EmptyDescription className="text-foreground">
-                Describe lo que imaginas: el agente elige los modelos,
-                genera los medios y te pregunta cuando necesite una
-                decisión. Lo que escribas y adjuntes viaja a fal.ai.
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              {SUGERENCIAS.map((sugerencia) => (
-                <Button
-                  key={sugerencia}
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setDraft(sugerencia)
-                    textareaRef.current?.focus()
-                  }}
-                >
-                  {sugerencia.length > 46
-                    ? `${sugerencia.slice(0, 46)}…`
-                    : sugerencia}
-                </Button>
-              ))}
-            </EmptyContent>
-          </Empty>
+          // El vacío puede no caber en pantallas bajas: se desplaza dentro
+          // de su región en vez de solaparse con el compositor.
+          <div className="h-full overflow-y-auto">
+            <Empty className="min-h-full">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <FilmIcon aria-hidden="true" />
+                </EmptyMedia>
+                <div className="flex items-center justify-center gap-1.5">
+                  <EmptyTitle>¿Qué video quieres crear?</EmptyTitle>
+                  <InfoHint
+                    label="Cómo funciona el agente de videos"
+                    titulo="Cómo funciona"
+                  >
+                    Describe lo que imaginas: el agente elige los modelos,
+                    genera los medios y te pregunta cuando necesite una
+                    decisión. Lo que escribas y adjuntes viaja a fal.ai.
+                  </InfoHint>
+                </div>
+              </EmptyHeader>
+              <EmptyContent className="flex-row flex-wrap justify-center">
+                {SUGERENCIAS.map((sugerencia) => (
+                  <Button
+                    key={sugerencia.etiqueta}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setDraft(sugerencia.prompt)
+                      textareaRef.current?.focus()
+                    }}
+                  >
+                    {sugerencia.etiqueta}
+                  </Button>
+                ))}
+              </EmptyContent>
+            </Empty>
+          </div>
         ) : (
           <MessageScrollerProvider autoScroll>
             <MessageScroller>
@@ -820,13 +857,6 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
             <span>{errorEnvio}</span>
           </div>
         ) : null}
-        {compositorBloqueado ? (
-          <p className="text-muted-foreground text-xs">
-            {turnoActivo?.status === "waiting_for_input"
-              ? "Responde la pregunta del agente para continuar."
-              : "El agente está trabajando; el compositor se habilita al terminar."}
-          </p>
-        ) : null}
         <form
           className="w-full"
           onSubmit={(event) => {
@@ -835,20 +865,6 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
           }}
         >
           <div className="flex w-full flex-col gap-1.5">
-            <div className="flex items-center gap-2 px-1">
-              <Label
-                htmlFor="videos-confirmar"
-                className="text-muted-foreground text-xs font-normal"
-              >
-                Pedir confirmación antes de generar
-              </Label>
-              <Switch
-                id="videos-confirmar"
-                size="sm"
-                checked={confirmarAntes}
-                onCheckedChange={(checked) => setConfirmarAntes(checked === true)}
-              />
-            </div>
             {pendingAttachments.length > 0 ? (
               <AttachmentChips
                 attachments={pendingAttachments}
@@ -885,7 +901,7 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
                 placeholder={
                   compositorBloqueado
                     ? "El agente está trabajando…"
-                    : "Describe el video que quieres crear… (Enter envía, Shift+Enter salto de línea)"
+                    : "Describe el video que quieres crear…"
                 }
                 rows={1}
                 maxLength={VIDEO_PROMPT_MAX}
@@ -897,6 +913,18 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
                     stopDictation()
                   }
                   setDraft(event.target.value)
+                }}
+                onKeyDown={(event) => {
+                  // Enter envía (misma convención del Asistente); el detalle
+                  // del atajo vive en el tooltip del botón de enviar.
+                  if (
+                    event.key === "Enter" &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault()
+                    event.currentTarget.form?.requestSubmit()
+                  }
                 }}
                 className="placeholder:text-foreground/60"
               />
@@ -938,22 +966,45 @@ export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
                     )}
                   </InputGroupButton>
                 ) : (
-                  <InputGroupButton
-                    type="submit"
-                    size="icon-sm"
-                    variant="default"
-                    aria-disabled={
-                      (!draft.trim() && readyAttachments.length === 0) ||
-                      compositorBloqueado
-                    }
-                    className="size-9 relative after:absolute after:content-[''] after:-inset-2"
-                  >
-                    <ArrowUpIcon aria-hidden="true" className="size-5" />
-                    <span className="sr-only">Enviar</span>
-                  </InputGroupButton>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <InputGroupButton
+                          type="submit"
+                          size="icon-sm"
+                          variant="default"
+                          aria-disabled={
+                            (!draft.trim() && readyAttachments.length === 0) ||
+                            compositorBloqueado
+                          }
+                          className="size-9 relative after:absolute after:content-[''] after:-inset-2"
+                        />
+                      }
+                    >
+                      <ArrowUpIcon aria-hidden="true" className="size-5" />
+                      <span className="sr-only">Enviar</span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      Enter envía, Shift+Enter salto de línea
+                    </TooltipContent>
+                  </Tooltip>
                 )}
               </InputGroupAddon>
             </InputGroup>
+            <div className="flex items-center justify-between gap-2 px-1">
+              <Label
+                htmlFor="videos-confirmar"
+                className="text-muted-foreground text-xs font-normal"
+              >
+                Pedir confirmación antes de generar
+              </Label>
+              <Switch
+                id="videos-confirmar"
+                size="sm"
+                checked={confirmarAntes}
+                onCheckedChange={(checked) => setConfirmarAntes(checked === true)}
+              />
+            </div>
             {dictating ? (
               <p
                 role="status"

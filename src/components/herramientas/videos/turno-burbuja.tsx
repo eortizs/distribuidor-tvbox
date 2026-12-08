@@ -143,8 +143,8 @@ export function TurnoBurbuja({
             <CircleAlertIcon aria-hidden="true" />
             <AlertTitle>No pudimos seguir el progreso</AlertTitle>
             <AlertDescription>
-              El agente sigue trabajando en fal. Toca «Actualizar» para volver
-              a leer su estado; también puedes esperar.
+              El agente sigue trabajando en fal; usa «Actualizar» para volver
+              a leer su estado.
             </AlertDescription>
           </Alert>
         ) : null}
