@@ -117,6 +117,15 @@ async function deleteCouponPrompt(userId: string): Promise<void> {
   ])
 }
 
+/**
+ * ¿Tiene el usuario un prompt de canje pendiente (aunque esté vencido)? Lo
+ * consulta la baja por CANCELAR del canal WhatsApp: con un prompt vivo esa
+ * palabra aborta el canje y NO da de baja al comprador.
+ */
+export async function hasPendingCouponPrompt(userId: string): Promise<boolean> {
+  return (await getCouponPrompt(userId)) !== null
+}
+
 /* ------------------------ Paso 1: /tv3<usuario> -c ------------------------ */
 
 /**

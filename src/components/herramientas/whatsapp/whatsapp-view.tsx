@@ -42,10 +42,21 @@ import { Input } from "@/components/ui/input"
 import type {
   WhatsAppContactRow,
   WhatsAppLogRow,
+  WhatsAppOptOutRow,
   WhatsAppOutboxRow,
 } from "@/server/whatsapp/service"
 import type { LoyaltyMember } from "@/server/lealtad/repository"
 import type { WhatsAppStatusInfo } from "@/server/whatsapp/gateway"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 
 /*
  * Módulo admin del canal WhatsApp: estado del gateway, vinculación del
@@ -118,6 +129,7 @@ export function WhatsAppView({
   initialLog,
   registered,
   initialContacts,
+  initialOptOuts,
   initialMembers,
 }: {
   initialStatus: WhatsAppStatusInfo
@@ -130,6 +142,8 @@ export function WhatsAppView({
   initialLog: WhatsAppLogRow[]
   registered: RegisteredNumber[]
   initialContacts: WhatsAppContactRow[]
+  /** Números dados de baja con CANCELAR (dejan de recibir la cola de salida). */
+  initialOptOuts: WhatsAppOptOutRow[]
   /** Miembros del Plan de Lealtad (solo lectura). */
   initialMembers: LoyaltyMember[]
 }) {
@@ -138,7 +152,11 @@ export function WhatsAppView({
   const [outbox, setOutbox] = useState(initialOutbox)
   const [log, setLog] = useState(initialLog)
   const [contacts, setContacts] = useState(initialContacts)
+  const [optOuts, setOptOuts] = useState(initialOptOuts)
   const [members, setMembers] = useState(initialMembers)
+  const [reactivarObjetivo, setReactivarObjetivo] =
+    useState<WhatsAppOptOutRow | null>(null)
+  const [reactivando, setReactivando] = useState(false)
   const [qr, setQr] = useState<string | null>(null)
   const [pairingCode, setPairingCode] = useState<string | null>(null)
   const [pairingBusy, setPairingBusy] = useState<"qr" | "code" | "link" | null>(null)
@@ -155,13 +173,15 @@ export function WhatsAppView({
   const fetchData = useCallback(async () => {
     setRefreshing(true)
     try {
-      const [statusRes, outboxRes, logRes, contactsRes, membersRes] = await Promise.all([
-        fetch("/api/whatsapp/status", { cache: "no-store" }),
-        fetch("/api/whatsapp/outbox", { cache: "no-store" }),
-        fetch("/api/whatsapp/log?limit=50", { cache: "no-store" }),
-        fetch("/api/whatsapp/contacts", { cache: "no-store" }),
-        fetch("/api/lealtad/miembros", { cache: "no-store" }),
-      ])
+      const [statusRes, outboxRes, logRes, contactsRes, optOutsRes, membersRes] =
+        await Promise.all([
+          fetch("/api/whatsapp/status", { cache: "no-store" }),
+          fetch("/api/whatsapp/outbox", { cache: "no-store" }),
+          fetch("/api/whatsapp/log?limit=50", { cache: "no-store" }),
+          fetch("/api/whatsapp/contacts", { cache: "no-store" }),
+          fetch("/api/whatsapp/opt-outs", { cache: "no-store" }),
+          fetch("/api/lealtad/miembros", { cache: "no-store" }),
+        ])
       if (statusRes.ok) {
         const payload = (await statusRes.json()) as { data?: WhatsAppStatusInfo }
         if (payload.data) {
@@ -188,6 +208,12 @@ export function WhatsAppView({
           data?: { items?: WhatsAppContactRow[] }
         }
         if (payload.data?.items) setContacts(payload.data.items)
+      }
+      if (optOutsRes.ok) {
+        const payload = (await optOutsRes.json()) as {
+          data?: { items?: WhatsAppOptOutRow[] }
+        }
+        if (payload.data?.items) setOptOuts(payload.data.items)
       }
       if (membersRes.ok) {
         const payload = (await membersRes.json()) as {
@@ -354,6 +380,32 @@ export function WhatsAppView({
         }
       } catch {
         toast.error("No se pudo reencolar el envío.")
+      }
+    },
+    [fetchData]
+  )
+
+  const reactivarOptOut = useCallback(
+    async (phone: string) => {
+      setReactivando(true)
+      try {
+        const response = await fetch("/api/whatsapp/opt-outs/reactivar", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone }),
+        })
+        const payload = (await response.json()) as { error?: { message?: string } }
+        if (response.ok) {
+          toast.success("Mensajes reactivados para ese número.")
+          setReactivarObjetivo(null)
+          await fetchData()
+        } else {
+          toast.error(payload.error?.message ?? "No se pudo reactivar el número.")
+        }
+      } catch {
+        toast.error("No se pudo reactivar el número.")
+      } finally {
+        setReactivando(false)
       }
     },
     [fetchData]
@@ -639,6 +691,68 @@ export function WhatsAppView({
     []
   )
 
+  const optOutColumns = useMemo<ColumnDef<DataGridFeatures, WhatsAppOptOutRow>[]>(
+    () => [
+      {
+        accessorKey: "name",
+        id: "name",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Nombre" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-foreground text-xs font-medium">
+            {row.original.name ?? "—"}
+          </span>
+        ),
+        size: 220,
+      },
+      {
+        accessorKey: "phone",
+        id: "phone",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="WhatsApp" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            +{row.original.phone}
+          </span>
+        ),
+        size: 150,
+      },
+      {
+        accessorKey: "optedOutAt",
+        id: "optedOutAt",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Desde" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {fmt(row.original.optedOutAt)}
+          </span>
+        ),
+        size: 130,
+      },
+      {
+        id: "actions",
+        header: () => null,
+        cell: ({ row }) => (
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            className="relative after:content-[''] after:absolute after:-inset-2"
+            onClick={() => setReactivarObjetivo(row.original)}
+            aria-label={`Reactivar los mensajes a +${row.original.phone}`}
+          >
+            Reactivar
+          </Button>
+        ),
+        size: 110,
+      },
+    ],
+    []
+  )
+
   const memberColumns = useMemo<
     ColumnDef<DataGridFeatures, LoyaltyMember>[]
   >(
@@ -765,6 +879,13 @@ export function WhatsAppView({
     columns: contactColumns,
     data: contacts,
     getRowId: (row: WhatsAppContactRow) => row.id,
+  })
+
+  const optOutsTable = useTable({
+    features: dataGridFeatures,
+    columns: optOutColumns,
+    data: optOuts,
+    getRowId: (row: WhatsAppOptOutRow) => row.id,
   })
 
   const membersTable = useTable({
@@ -1079,6 +1200,28 @@ export function WhatsAppView({
 
       <FramePanel className="p-0">
         <div className="flex flex-col gap-1 px-(--frame-panel-px) pt-(--frame-panel-py)">
+          <h2 className="text-lg font-semibold">Bajas por CANCELAR</h2>
+          <p className="text-muted-foreground text-sm pb-3">
+            Números que escribieron CANCELAR: ya no reciben avisos, tickets ni
+            promociones de este canal. Solo se contesta lo que ellos pidan.
+          </p>
+        </div>
+        <DataGrid
+          table={optOutsTable}
+          recordCount={optOuts.length}
+          tableLayout={{ dense: true }}
+          emptyMessage="Ningún número dado de baja."
+        >
+          <DataGridContainer>
+            <DataGridScrollArea>
+              <DataGridTable />
+            </DataGridScrollArea>
+          </DataGridContainer>
+        </DataGrid>
+      </FramePanel>
+
+      <FramePanel className="p-0">
+        <div className="flex flex-col gap-1 px-(--frame-panel-px) pt-(--frame-panel-py)">
           <h2 className="text-lg font-semibold">Plan de Lealtad</h2>
           <p className="text-muted-foreground text-sm pb-3">
             Miembros invitados desde su compra (Pedidos): el pagador decide
@@ -1143,6 +1286,36 @@ export function WhatsAppView({
           </DataGridContainer>
         </DataGrid>
       </FramePanel>
+
+      <AlertDialog
+        open={reactivarObjetivo !== null}
+        onOpenChange={(open) => {
+          if (!open && !reactivando) setReactivarObjetivo(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Reactivar los mensajes a +{reactivarObjetivo?.phone}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Esta persona pidió no recibir mensajes con CANCELAR. Reactívala
+              solo si te lo pidió directamente. No se le enviará ningún aviso.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={reactivando}>Volver</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={reactivando}
+              onClick={() => {
+                if (reactivarObjetivo) void reactivarOptOut(reactivarObjetivo.phone)
+              }}
+            >
+              {reactivando ? "Reactivando…" : "Reactivar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Frame>
   )
 }

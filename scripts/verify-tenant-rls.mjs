@@ -69,6 +69,7 @@ const TABLES = [
   "recompensas_promociones",
   "recompensas_combos",
   "recompensas_combo_items",
+  "wa_opt_outs",
   "video_agent_conversations",
   "video_agent_turns",
   "video_agent_artifacts",

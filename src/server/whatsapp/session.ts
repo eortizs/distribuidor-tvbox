@@ -8,13 +8,15 @@ import {
 
 import { canonicalWhatsAppDigits } from "./config.ts"
 import { log } from "./log.ts"
+import { OPT_OUT_NOTICE, conAvisoOptOut } from "../../lib/whatsapp-opt-out.ts"
 
 /*
  * Sesión WhatsApp POR TENANT (§4.5 2A del plan): el tipo y las primitivas
  * que antes leían el estado global del gateway ahora reciben la sesión.
  * Toda función es mecánica de SU sesión — el registro global y el ciclo de
  * vida viven en gateway.ts. Este módulo NO importa el resto del canal
- * (solo config/log): las pruebas de Node lo cargan directo.
+ * (solo config/log y el dominio puro de la baja por CANCELAR): las pruebas
+ * de Node lo cargan directo.
  */
 
 /** Límite entrante por número: 20 mensajes por minuto. */
@@ -203,15 +205,27 @@ export async function withClientComposing<T>(
   }
 }
 
+/**
+ * Opciones del envío. `sinAvisoOptOut` omite el aviso de baja (CANCELAR): lo
+ * usan las piezas para copiar y pegar que viajan después del primer mensaje
+ * y la propia confirmación de la baja.
+ */
+export interface EnvioOpciones {
+  sinAvisoOptOut?: boolean
+}
+
 /** Envía texto a un JID concreto (ya resuelto), fallando si no hay socket. */
 export async function sendTextToJid(
   session: WhatsAppSession,
   jid: string,
-  text: string
+  text: string,
+  opciones: EnvioOpciones = {}
 ): Promise<void> {
   const socket = session.socket
   if (!socket) throw new Error("whatsapp_socket_not_ready")
-  await socket.sendMessage(jid, { text })
+  await socket.sendMessage(jid, {
+    text: opciones.sinAvisoOptOut ? text : conAvisoOptOut(text),
+  })
 }
 
 /** Imagen de salida (ticket de compra JPEG): buffer + caption. WhatsApp no
@@ -220,6 +234,7 @@ export interface WhatsAppImagenSaliente {
   data: Buffer
   mimetype: string
   caption?: string
+  sinAvisoOptOut?: boolean
 }
 
 /** Envía una IMAGEN a un JID concreto (ya resuelto), fallando si no hay socket. */
@@ -230,10 +245,13 @@ export async function sendImageToJid(
 ): Promise<void> {
   const socket = session.socket
   if (!socket) throw new Error("whatsapp_socket_not_ready")
+  const caption = imagen.sinAvisoOptOut
+    ? imagen.caption
+    : conAvisoOptOut(imagen.caption ?? OPT_OUT_NOTICE)
   await socket.sendMessage(jid, {
     image: imagen.data,
     mimetype: imagen.mimetype,
-    caption: imagen.caption,
+    caption,
   })
 }
 

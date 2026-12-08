@@ -15,6 +15,7 @@ import {
   WHATSAPP_KIND_RENEWAL_TICKET,
   WHATSAPP_KIND_POSTIT,
   WHATSAPP_KIND_LOYALTY_INVITE,
+  isWhatsAppOptedOut,
   logWhatsAppMessageDetached,
 } from "./service"
 import { sendWhatsAppImage, sendWhatsAppText, sessionForTenant } from "./gateway"
@@ -37,6 +38,9 @@ import type { WhatsAppSession } from "./session"
  *   módulo admin.
  * - Recuperación de choques: filas `sending` varadas > 5 min vuelven a
  *   `pending` (el proceso murió a mitad del envío).
+ * - Baja del destinatario (CANCELAR): la fila se descarta justo antes de
+ *   salir — cubre lo encolado antes de la baja y los reintentos — y deja
+ *   huella en la bitácora.
  * - Poda de `wa_message_log` a 90 días, como máximo una vez por hora.
  */
 
@@ -145,6 +149,29 @@ const SEND_TIMEOUT_MS = 60_000
 
 async function sendOne(row: OutboxClaimRow, tenant: DispatchTenant): Promise<void> {
   try {
+    if (await isWhatsAppOptedOut(row.phone)) {
+      await pool.query(`DELETE FROM wa_outbox WHERE id = $1::uuid`, [row.id])
+      logWhatsAppMessageDetached({
+        direction: "out",
+        userId: null,
+        phone: row.phone,
+        text: `${row.title} ${row.body}`.trim(),
+        meta: {
+          source: "notification_mirror",
+          outbox_id: row.id,
+          suprimido: "baja_cancelar",
+        },
+      })
+      console.info(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          event: "whatsapp.outbox_suppressed_opt_out",
+          outbox_id: row.id,
+          kind: row.kind,
+        })
+      )
+      return
+    }
     // El envío sale por el socket del tenant propietario de la fila.
     // Filas con adjunto (ticket de compra en JPEG): IMAGEN con el texto como
     // caption — el chat muestra el ticket con su branding de inmediato. Si

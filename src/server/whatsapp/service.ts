@@ -135,11 +135,23 @@ async function insertOutboxRow(input: {
   attachment?: { path: string; name: string; mime: string } | null
 }): Promise<boolean> {
   try {
+    // Baja del destinatario (CANCELAR): la fila ni se encola.
+    if (await isWhatsAppOptedOut(input.phone)) {
+      console.info(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          event: "whatsapp.outbox_suppressed_opt_out",
+          kind: input.kind,
+          phone: `${input.phone.slice(0, 3)}•••${input.phone.slice(-3)}`,
+        })
+      )
+      return false
+    }
     await pool.query(
       `INSERT INTO wa_outbox
-         (id, user_id, notification_id, phone, title, body, kind,
-          file_path, file_name, file_mime)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10)`,
+          (id, user_id, notification_id, phone, title, body, kind,
+           file_path, file_name, file_mime)
+        VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10)`,
       [
         randomUUID(),
         input.userId,
@@ -478,4 +490,93 @@ export async function listWhatsAppContacts(
     lastSeenAt: new Date(row.last_seen_at as string).toISOString(),
     inboundCount: Number(row.inbound_count ?? 0),
   }))
+}
+
+export interface WhatsAppOptOutRow {
+  id: string
+  phone: string
+  /** Nombre de perfil (wa_contacts) o la cuenta del panel, si se conocen. */
+  name: string | null
+  optedOutAt: string
+}
+
+/** Un mismo teléfono puede estar guardado en dos formas (52+10 y la legacy 52+1+10). */
+function phoneForms(phone: string): string[] {
+  const canonical = canonicalWhatsAppDigits(phone)
+  return canonical === phone ? [phone] : [phone, canonical]
+}
+
+/** Registra la baja del teléfono en el tenant actual; `created` = baja nueva. */
+export async function registerWhatsAppOptOut(
+  phone: string
+): Promise<{ created: boolean }> {
+  const result = await pool.query<{ insertado: boolean }>(
+    `INSERT INTO wa_opt_outs (phone)
+     VALUES ($1)
+     ON CONFLICT (tenant_id, phone) DO UPDATE
+        SET active = true,
+            opted_out_at = now(),
+            reactivated_at = NULL,
+            reactivated_by = NULL,
+            updated_at = now()
+     RETURNING (xmax = 0) AS insertado`,
+    [phone]
+  )
+  return { created: result.rows[0]?.insertado === true }
+}
+
+export async function isWhatsAppOptedOut(phone: string): Promise<boolean> {
+  const result = await pool.query(
+    `SELECT 1 FROM wa_opt_outs
+      WHERE active AND phone = ANY($1)
+      LIMIT 1`,
+    [phoneForms(phone)]
+  )
+  return (result.rowCount ?? 0) > 0
+}
+
+export async function listWhatsAppOptOuts(
+  limit = 200
+): Promise<WhatsAppOptOutRow[]> {
+  const capped = Math.min(Math.max(Math.trunc(limit), 1), 500)
+  const result = await pool.query<Record<string, unknown>>(
+    `SELECT o.id, o.phone, o.opted_out_at, c.push_name, u.username
+       FROM wa_opt_outs o
+       LEFT JOIN wa_contacts c
+         ON c.tenant_id = o.tenant_id AND c.phone = o.phone
+       LEFT JOIN users u ON u.whatsapp_phone = o.phone
+      WHERE o.active
+      ORDER BY o.opted_out_at DESC
+      LIMIT $1`,
+    [capped]
+  )
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    phone: String(row.phone),
+    name:
+      typeof row.push_name === "string" && row.push_name.length > 0
+        ? row.push_name
+        : typeof row.username === "string"
+          ? row.username
+          : null,
+    optedOutAt: new Date(row.opted_out_at as string).toISOString(),
+  }))
+}
+
+/** Reactiva el teléfono (solo con el consentimiento de su dueño); true si había baja activa. */
+export async function reactivateWhatsAppOptOut(
+  phone: string,
+  byUserId: string
+): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE wa_opt_outs
+        SET active = false,
+            reactivated_at = now(),
+            reactivated_by = $2::uuid,
+            updated_at = now()
+      WHERE active AND phone = ANY($1)
+      RETURNING id`,
+    [phoneForms(phone), byUserId]
+  )
+  return (result.rowCount ?? 0) > 0
 }

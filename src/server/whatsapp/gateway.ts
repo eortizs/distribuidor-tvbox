@@ -55,6 +55,11 @@ import { createPairingLink, sealPairingLinks, type PairingLink } from "./pairing
 import { parseRespuestaLealtad } from "@/lib/lealtad"
 import { parseConsultaRecompensas } from "@/lib/recompensas"
 import { parseSolicitudAfiliacion } from "@/lib/recompensas-afiliacion"
+import {
+  conAvisoOptOutEnPrimera,
+  esSolicitudDeBaja,
+  textoBajaConfirmada,
+} from "@/lib/whatsapp-opt-out"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -721,6 +726,62 @@ async function handleClientIncomingMessage(
   }
 }
 
+/**
+ * BAJA por WhatsApp (opt-out con la palabra CANCELAR): en el cuello ÚNICO,
+ * justo después de la guarda de agentes — cubre los cuatro caminos
+ * (legacy/negocio × usuario/pagador). Solo TEXTO con la frase cerrada. El
+ * teléfono deja de recibir los envíos encolados de este negocio; los envíos
+ * directos siguen siendo respuesta a lo que él mismo pida. Un CANCELAR del
+ * comprador con un canje de cupón pendiente NO da de baja: esa palabra
+ * aborta el canje (maybeHandleCouponRedemption) y el turno sigue su curso.
+ */
+async function handleOptOut(
+  session: WhatsAppSession,
+  input: { jid: string; phone: string; text: string }
+): Promise<void> {
+  const [
+    { findUserByWhatsAppPhone, logWhatsAppMessageDetached, registerWhatsAppOptOut },
+    { hasPendingCouponPrompt },
+  ] = await Promise.all([
+    import("./service"),
+    import("@/server/asistente/cupon"),
+  ])
+  const user = await findUserByWhatsAppPhone(input.phone)
+  if (user && (await hasPendingCouponPrompt(user.id))) return
+
+  const result = await registerWhatsAppOptOut(input.phone)
+  const tenant = await findTenantById(session.tenantId).catch(() => null)
+  logInfo("whatsapp.opt_out", {
+    tenant: session.tenantId,
+    phone: maskNumber(input.phone),
+    nueva: result.created,
+  })
+  logWhatsAppMessageDetached({
+    direction: "in",
+    userId: user?.id ?? null,
+    phone: input.phone,
+    text: input.text,
+    meta: { jid: input.jid, rama: "baja_cancelar", tenant: session.tenantId },
+  })
+  // La baja siempre se registra; la confirmación de una baja repetida cede
+  // al mismo tope de ráfagas del resto de las respuestas.
+  if (!result.created && !allowInbound(session, input.phone)) return
+  const respuesta = textoBajaConfirmada({
+    negocio: tenant?.name ?? null,
+    yaEstaba: !result.created,
+  })
+  await sendTextToJid(session, input.jid, respuesta, {
+    sinAvisoOptOut: true,
+  }).catch((error: unknown) => log("opt_out_reply_send", error))
+  logWhatsAppMessageDetached({
+    direction: "out",
+    userId: user?.id ?? null,
+    phone: input.phone,
+    text: respuesta,
+    meta: { jid: input.jid, source: "opt_out", tenant: session.tenantId },
+  })
+}
+
 async function handleIncomingMessage(
   session: WhatsAppSession,
   m: WAMessage
@@ -764,6 +825,13 @@ async function handleIncomingMessage(
     return
   }
 
+  // BAJA (opt-out con CANCELAR): antes que cualquier otro interceptor.
+  const bajaText = extractText(m.message).trim()
+  if (!extractMediaInfo(m.message) && esSolicitudDeBaja(bajaText)) {
+    await handleOptOut(session, { jid, phone, text: bajaText })
+    return
+  }
+
   /*
    * Plan de LEALTAD (respuesta a la invitación o BAJA): cuello ÚNICO tras la
    * guarda de agentes y ANTES de resolver usuario — en el legado un pagador
@@ -801,10 +869,10 @@ async function handleIncomingMessage(
         text: loyaltyText,
         meta: { jid, rama: "lealtad", tenant: session.tenantId },
       })
-      for (const respuesta of loyalty.texts) {
-        await sendTextToJid(session, jid, respuesta).catch(
-          (error: unknown) => log("loyalty_reply_send", error)
-        )
+      for (const [indice, respuesta] of loyalty.texts.entries()) {
+        await sendTextToJid(session, jid, respuesta, {
+          sinAvisoOptOut: indice > 0,
+        }).catch((error: unknown) => log("loyalty_reply_send", error))
         logWhatsAppMessageDetached({
           direction: "out",
           userId: null,
@@ -851,10 +919,10 @@ async function handleIncomingMessage(
         text: recompensasText,
         meta: { jid, rama: "recompensas", tenant: session.tenantId },
       })
-      for (const respuesta of recompensas.texts) {
-        await sendTextToJid(session, jid, respuesta).catch(
-          (error: unknown) => log("recompensas_query_send", error)
-        )
+      for (const [indice, respuesta] of recompensas.texts.entries()) {
+        await sendTextToJid(session, jid, respuesta, {
+          sinAvisoOptOut: indice > 0,
+        }).catch((error: unknown) => log("recompensas_query_send", error))
         logWhatsAppMessageDetached({
           direction: "out",
           userId: null,
@@ -901,10 +969,10 @@ async function handleIncomingMessage(
         text: solicitudAfiliacion,
         meta: { jid, rama: "afiliacion_qr", tenant: session.tenantId },
       })
-      for (const respuesta of afiliacion.texts) {
-        await sendTextToJid(session, jid, respuesta).catch(
-          (error: unknown) => log("afiliacion_qr_send", error)
-        )
+      for (const [indice, respuesta] of afiliacion.texts.entries()) {
+        await sendTextToJid(session, jid, respuesta, {
+          sinAvisoOptOut: indice > 0,
+        }).catch((error: unknown) => log("afiliacion_qr_send", error))
         logWhatsAppMessageDetached({
           direction: "out",
           userId: null,
@@ -959,14 +1027,14 @@ async function handleIncomingMessage(
           media: paymentHandled.mediaMime,
         },
       })
-      const respuestas = [
+      const respuestas = conAvisoOptOutEnPrimera([
         paymentHandled.text,
         ...(paymentHandled.additionalTexts ?? []),
-      ].filter((texto) => texto.length > 0)
+      ].filter((texto) => texto.length > 0))
       for (const respuesta of respuestas) {
-        await sendTextToJid(session, jid, respuesta).catch(
-          (error: unknown) => log("payment_order_reply", error)
-        )
+        await sendTextToJid(session, jid, respuesta, {
+          sinAvisoOptOut: true,
+        }).catch((error: unknown) => log("payment_order_reply", error))
         logWhatsAppMessageDetached({
           direction: "out",
           userId: null,
@@ -1059,14 +1127,14 @@ async function handleIncomingMessage(
       })
       // La respuesta puede viajar en VARIOS mensajes (orden de pago: el
       // CÓDIGO solo primero, luego la explicación) — siempre en orden.
-      const respuestas = [
+      const respuestas = conAvisoOptOutEnPrimera([
         paymentHandled.text,
         ...(paymentHandled.additionalTexts ?? []),
-      ].filter((texto) => texto.length > 0)
+      ].filter((texto) => texto.length > 0))
       for (const respuesta of respuestas) {
-        await sendTextToJid(session, jid, respuesta).catch(
-          (error: unknown) => log("payment_order_reply", error)
-        )
+        await sendTextToJid(session, jid, respuesta, {
+          sinAvisoOptOut: true,
+        }).catch((error: unknown) => log("payment_order_reply", error))
         logWhatsAppMessageDetached({
           direction: "out",
           userId: null,
@@ -1124,14 +1192,14 @@ async function handleIncomingMessage(
             tenant: session.tenantId,
           },
         })
-        const respuestas = [
+        const respuestas = conAvisoOptOutEnPrimera([
           paymentHandled.text,
           ...(paymentHandled.additionalTexts ?? []),
-        ].filter((respuesta) => respuesta.length > 0)
+        ].filter((respuesta) => respuesta.length > 0))
         for (const respuesta of respuestas) {
-          await sendTextToJid(session, jid, respuesta).catch(
-            (error: unknown) => log("payment_order_reply", error)
-          )
+          await sendTextToJid(session, jid, respuesta, {
+            sinAvisoOptOut: true,
+          }).catch((error: unknown) => log("payment_order_reply", error))
           logWhatsAppMessageDetached({
             direction: "out",
             userId: user.id,
@@ -1232,14 +1300,14 @@ async function handleIncomingMessage(
           order: paymentHandled.orderId,
         },
       })
-      const respuestas = [
+      const respuestas = conAvisoOptOutEnPrimera([
         paymentHandled.text,
         ...(paymentHandled.additionalTexts ?? []),
-      ].filter((respuesta) => respuesta.length > 0)
+      ].filter((respuesta) => respuesta.length > 0))
       for (const respuesta of respuestas) {
-        await sendTextToJid(session, jid, respuesta).catch(
-          (error: unknown) => log("payment_order_reply", error)
-        )
+        await sendTextToJid(session, jid, respuesta, {
+          sinAvisoOptOut: true,
+        }).catch((error: unknown) => log("payment_order_reply", error))
         logWhatsAppMessageDetached({
           direction: "out",
           userId: user.id,
