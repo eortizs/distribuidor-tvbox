@@ -5,6 +5,7 @@ export const EXPENSE_CATEGORIES = [
   "Servicios",
   "Imágenes",
   "Animación",
+  "Videos",
   "Equipo",
   "Otros",
 ] as const

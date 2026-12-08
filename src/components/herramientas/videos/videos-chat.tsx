@@ -1,0 +1,1087 @@
+"use client"
+
+import { useCallback, useEffect, useRef, useState } from "react"
+import {
+  ArrowUpIcon,
+  FilmIcon,
+  HistoryIcon,
+  MicIcon,
+  PlusIcon,
+  SquareIcon,
+  Trash2Icon,
+} from "lucide-react"
+import { toast } from "sonner"
+
+import {
+  MAX_VIDEO_AGENT_ATTACHMENT_BYTES,
+  MAX_VIDEO_AGENT_ATTACHMENT_FILES,
+  MAX_VIDEO_AGENT_ATTACHMENT_TOTAL_BYTES,
+  VIDEO_AGENT_ATTACHMENT_TYPES,
+} from "@/lib/attachments"
+import {
+  VIDEO_PROMPT_MAX,
+  VIDEO_SONDEO_MS,
+  type PendienteResumen,
+} from "@/lib/videos"
+import { formatBytes } from "@/hooks/use-file-upload"
+import { useAttachmentUpload } from "@/hooks/use-attachment-upload"
+import { useSpeechRecognition } from "@/hooks/use-speech-recognition"
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
+import { AttachmentChips } from "@/components/herramientas/attachment-chips"
+import { Badge } from "@/components/reui/badge"
+import { Button } from "@/components/ui/button"
+import { Label } from "@/components/ui/label"
+import {
+  Card,
+  CardContent,
+  CardFooter,
+} from "@/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group"
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { TurnoBurbuja } from "@/components/herramientas/videos/turno-burbuja"
+import type { ConversacionUi, TurnoUi } from "@/server/videos/ui"
+import type { AgentAnswer } from "@fal-ai/client"
+
+interface Usage {
+  turnosUltimaHora: number
+  limiteTurnos: number
+  gasto30dUsd: number
+  presupuestoUsd: number
+  exento: boolean
+}
+
+const SUGERENCIAS = [
+  "Un video de 10 segundos con humo saliendo de una taza de café sobre madera, estilo cinematográfico.",
+  "Genera una imagen de un paisaje montañoso al amanecer y conviértela en video con un zoom lento.",
+  "Un audio en español mexicano, entusiasta, promocionando una cafetería en CDMX.",
+]
+
+const ERRORES_ENVIO: Record<string, string> = {
+  turno_en_curso: "Ya tienes un turno en curso; espera o cancélalo.",
+  limite_turnos:
+    "Alcanzaste el límite de turnos por hora; intenta más tarde.",
+  presupuesto_agotado:
+    "Alcanzaste tu presupuesto de los últimos 30 días.",
+  entrada_invalida: "Escribe un mensaje o adjunta un archivo válido.",
+  adjunto_invalido: "Algún archivo adjunto no es válido.",
+  agente_no_configurado:
+    "El agente de videos no está configurado en el servidor.",
+}
+
+function esTurnoActivo(turno: TurnoUi): boolean {
+  return ["queued", "running", "waiting_for_input"].includes(turno.status)
+}
+
+function joinDraft(base: string, spoken: string): string {
+  const clean = spoken.trim()
+  const previous = base.trim()
+  const joined = clean ? (previous ? `${previous} ${clean}` : clean) : base
+  return joined.length > VIDEO_PROMPT_MAX
+    ? joined.slice(0, VIDEO_PROMPT_MAX)
+    : joined
+}
+
+function dictationCopy(supported: boolean, listening: boolean) {
+  if (!supported) {
+    return {
+      label: "Dictado por voz no disponible",
+      tooltip: "El dictado por voz no está disponible aquí",
+      error:
+        "El dictado por voz no está disponible aquí. Usa Chrome, Edge o Safari en una conexión segura.",
+      status: "",
+    }
+  }
+  if (listening) {
+    return {
+      label: "Detener el dictado",
+      tooltip: "Detener el dictado",
+      error: "",
+      status: "Escuchando… detén el micrófono cuando termines.",
+    }
+  }
+  return {
+    label: "Dictar el mensaje",
+    tooltip: "Dictar el mensaje con la voz",
+    error: "",
+    status: "",
+  }
+}
+
+interface VideosChatProps {
+  configurado: boolean
+  /** La galería se refresca cuando un turno termina (cambio de pestaña). */
+  onTurnoTerminado: () => void
+}
+
+export function VideosChat({ configurado, onTurnoTerminado }: VideosChatProps) {
+  const [cargando, setCargando] = useState(true)
+  const [errorCarga, setErrorCarga] = useState(false)
+  const [conversaciones, setConversaciones] = useState<ConversacionUi[]>([])
+  const [usage, setUsage] = useState<Usage | null>(null)
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [turnos, setTurnos] = useState<TurnoUi[]>([])
+  const [draft, setDraft] = useState("")
+  const [errorEnvio, setErrorEnvio] = useState<string | null>(null)
+  const [confirmarAntes, setConfirmarAntes] = useState(true)
+  const [historialAbierto, setHistorialAbierto] = useState(false)
+  const [historialBorrar, setHistorialBorrar] = useState<string | null>(null)
+  const [respuestaEnCurso, setRespuestaEnCurso] = useState<string | null>(null)
+  const [ocupadoCancelacion, setOcupadoCancelacion] = useState(false)
+
+  const seqRef = useRef(0)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const dictationBaseRef = useRef("")
+  const dictationCancelledRef = useRef(false)
+  const terminoRef = useRef(false)
+
+  const turnoActivo = turnos.find(esTurnoActivo) ?? null
+
+  /*
+   * El compositor se deshabilita con un turno activo; excepción: la
+   * espera venció (todas las preguntas pendientes expiraron) — el
+   * compositor se habilita para continuar con un mensaje nuevo.
+   */
+  const pendientesActivo = turnoActivo
+    ? (turnoActivo.pendingInputs as PendienteResumen[]).filter(
+        (p) => p.status === "pending"
+      )
+    : []
+  // Reloj del sondeo (estado, no render): la pureza del render prohíbe
+  // Date.now() directo; el intervalo del turno activo lo actualiza.
+  const [ahora, setAhora] = useState(0)
+  const esperaVencida =
+    turnoActivo?.status === "waiting_for_input" &&
+    pendientesActivo.length > 0 &&
+    ahora > 0 &&
+    pendientesActivo.every(
+      (p) => p.expires_at && new Date(p.expires_at).getTime() < ahora
+    )
+  const compositorBloqueado = turnoActivo !== null && !esperaVencida
+
+  /* ── Adjuntos y dictado (mismo patrón del Asistente) ───────────────── */
+
+  const {
+    attachments: pendingAttachments,
+    attachmentIds: pendingAttachmentIds,
+    uploading: uploadingAttachments,
+    failed: failedAttachments,
+    totalBytes: attachmentsBytes,
+    tooBig: attachmentsTooBig,
+    error: attachmentsError,
+    setError: setAttachmentsError,
+    openFileDialog,
+    getInputProps,
+    remove: handleRemoveAttachment,
+    detachAll: detachSentAttachments,
+  } = useAttachmentUpload({
+    accept: VIDEO_AGENT_ATTACHMENT_TYPES.join(","),
+    maxFiles: MAX_VIDEO_AGENT_ATTACHMENT_FILES,
+    maxSize: MAX_VIDEO_AGENT_ATTACHMENT_BYTES,
+    maxTotalBytes: MAX_VIDEO_AGENT_ATTACHMENT_TOTAL_BYTES,
+    onInvalidFile: () => {
+      setAttachmentsError(
+        `Solo se admiten imágenes (JPEG, PNG, WebP), video (MP4, MPEG) o audio WAV, de hasta ${formatBytes(MAX_VIDEO_AGENT_ATTACHMENT_BYTES)} y máximo ${MAX_VIDEO_AGENT_ATTACHMENT_FILES} por mensaje.`
+      )
+    },
+    onUploadError: (message) => toast.error(message),
+  })
+
+  const readyAttachments = pendingAttachments.filter(
+    (attachment) => attachment.status === "ready"
+  )
+
+  const {
+    isSupported: dictationSupported,
+    isListening: dictating,
+    error: dictationError,
+    start: startDictation,
+    stop: stopDictation,
+  } = useSpeechRecognition({
+    lang: "es-MX",
+    onTranscript: (text) => {
+      if (dictationCancelledRef.current || !text.trim()) return
+      setDraft((current) => joinDraft(dictationBaseRef.current || current, text))
+    },
+    onEnd: (text) => {
+      const base = dictationBaseRef.current
+      dictationBaseRef.current = ""
+      if (dictationCancelledRef.current) {
+        dictationCancelledRef.current = false
+        return
+      }
+      if (text.trim()) {
+        setDraft((current) => joinDraft(base || current, text))
+      }
+      textareaRef.current?.focus()
+    },
+  })
+
+  const dictation = dictationCopy(dictationSupported, dictating)
+
+  const toggleDictation = useCallback(() => {
+    if (dictating) {
+      stopDictation()
+      return
+    }
+    if (!dictationSupported) {
+      toast.error(dictation.error)
+      return
+    }
+    dictationBaseRef.current = draft
+    startDictation()
+  }, [
+    dictating,
+    dictation,
+    dictationSupported,
+    draft,
+    startDictation,
+    stopDictation,
+  ])
+
+  useEffect(() => {
+    if (!dictationError) return
+    toast.error(dictationError)
+  }, [dictationError])
+
+  function fitTextarea() {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = "auto"
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+  }
+
+  useEffect(fitTextarea, [draft])
+
+  /* ── Carga y sondeo ────────────────────────────────────────────────── */
+
+  const cargarConversaciones = useCallback(async () => {
+    const seq = ++seqRef.current
+    try {
+      const response = await fetch("/api/videos/conversations", {
+        cache: "no-store",
+      })
+      const body = (await response.json()) as {
+        ok: boolean
+        data?: { conversaciones: ConversacionUi[]; usage: Usage }
+        error?: { message?: string }
+      }
+      if (!response.ok || !body.ok || !body.data) {
+        throw new Error(body.error?.message ?? "Error al cargar")
+      }
+      if (seq !== seqRef.current) return
+      setConversaciones(body.data.conversaciones)
+      setUsage(body.data.usage)
+      return body.data
+    } catch {
+      if (seq === seqRef.current) throw new Error("carga_fallida")
+      return null
+    }
+  }, [])
+
+  const cargarConversacion = useCallback(
+    async (id: string): Promise<TurnoUi[] | null> => {
+      const seq = ++seqRef.current
+      try {
+        const response = await fetch(`/api/videos/conversations/${id}`, {
+          cache: "no-store",
+        })
+        const body = (await response.json()) as {
+          ok: boolean
+          data?: { turnos: TurnoUi[] }
+        }
+        if (!response.ok || !body.ok || !body.data) return null
+        if (seq !== seqRef.current) return null
+        return body.data.turnos
+      } catch {
+        return null
+      }
+    },
+    []
+  )
+
+  // Montaje: lista + la conversación más reciente abierta por defecto.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const data = await cargarConversaciones()
+        if (cancelled) return
+        if (data && data.conversaciones.length > 0) {
+          const turnos = await cargarConversacion(data.conversaciones[0].id)
+          if (cancelled || !turnos) return
+          setConversationId(data.conversaciones[0].id)
+          setTurnos(turnos)
+        }
+        setCargando(false)
+      } catch {
+        if (!cancelled) {
+          setErrorCarga(true)
+          setCargando(false)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [cargarConversaciones, cargarConversacion])
+
+  // Sondeo cada 2 s SOLO con turno activo; refetch al volver a la pestaña.
+  const turnoActivoId = turnoActivo?.id ?? null
+
+  useEffect(() => {
+    if (!turnoActivoId) return
+
+    async function sondear() {
+      if (!conversationId) return
+      const turnos = await cargarConversacion(conversationId)
+      if (!turnos) return
+      setAhora(Date.now())
+      setTurnos((actuales) => {
+        // El turno local recién enviado puede no estar en el servidor aún.
+        const ids = new Set(turnos.map((t) => t.id))
+        const pendientesLocales = actuales.filter(
+          (t) => t.status === "queued" && !ids.has(t.id)
+        )
+        const fusion = [...turnos, ...pendientesLocales]
+        const huboTerminal =
+          fusion.some((t) => !["queued", "running", "waiting_for_input"].includes(t.status)) &&
+          actuales.some(esTurnoActivo) &&
+          !fusion.some(esTurnoActivo)
+        if (huboTerminal && !terminoRef.current) {
+          terminoRef.current = true
+          void cargarConversaciones().then((data) => {
+            if (data) {
+              setConversaciones(data.conversaciones)
+              setUsage(data.usage)
+            }
+          })
+          onTurnoTerminado()
+        }
+        if (fusion.some(esTurnoActivo)) terminoRef.current = false
+        return fusion
+      })
+    }
+
+    const timer = setInterval(() => void sondear(), VIDEO_SONDEO_MS)
+    const onVisible = () => {
+      if (!document.hidden) void sondear()
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
+  }, [turnoActivoId, conversationId, cargarConversacion, cargarConversaciones, onTurnoTerminado])
+
+  /* ── Acciones ──────────────────────────────────────────────────────── */
+
+  async function enviar() {
+    const texto = draft.trim()
+    if (
+      (!texto && readyAttachments.length === 0) ||
+      compositorBloqueado ||
+      dictating ||
+      uploadingAttachments ||
+      failedAttachments ||
+      attachmentsTooBig ||
+      !configurado
+    ) {
+      return
+    }
+    setErrorEnvio(null)
+    setDraft("")
+    const attachments = readyAttachments.map((attachment, index) => ({
+      ...attachment,
+      id: pendingAttachmentIds[index] ?? attachment.id,
+    }))
+    detachSentAttachments()
+
+    const respuestaOptimistaId = `local-${Date.now()}`
+    setTurnos((current) => [
+      ...current,
+      {
+        id: respuestaOptimistaId,
+        conversationId: conversationId ?? "",
+        status: "queued",
+        needsRefresh: false,
+        inputText: texto,
+        attachments: attachments.map((a) => ({
+          id: a.id,
+          fileName: a.fileName,
+          mimeType: a.mimeType,
+          sizeBytes: a.sizeBytes ?? 0,
+        })),
+        confirmBeforeGenerating: confirmarAntes,
+        outputText: "",
+        activities: [],
+        pendingInputs: [],
+        answer: null,
+        answeredAt: null,
+        error: null,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        costMxn: null,
+        costSource: null,
+        createdAt: new Date().toISOString(),
+        finishedAt: null,
+        artifacts: [],
+      },
+    ])
+
+    try {
+      const response = await fetch("/api/videos/turns", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requestId: crypto.randomUUID(),
+          conversationId,
+          text: texto,
+          attachmentFileIds:
+            attachments.length > 0
+              ? attachments.map((a) => a.id)
+              : undefined,
+          confirmBeforeGenerating: confirmarAntes,
+        }),
+      })
+      const body = (await response.json()) as {
+        ok: boolean
+        data?: { turno: TurnoUi; conversationId: string }
+        error?: { code?: string; message?: string }
+      }
+      if (!response.ok || !body.ok || !body.data) {
+        setTurnos((current) =>
+          current.filter((t) => t.id !== respuestaOptimistaId)
+        )
+        setErrorEnvio(
+          (body.error?.code && ERRORES_ENVIO[body.error.code]) ??
+            body.error?.message ??
+            "No se pudo enviar el mensaje."
+        )
+        return
+      }
+      const creado = body.data
+      terminoRef.current = false
+      setConversationId(creado.conversationId)
+      setTurnos((current) => [
+        ...current.filter((t) => t.id !== respuestaOptimistaId),
+        creado.turno,
+      ])
+      void cargarConversaciones().then((data) => {
+        if (data) {
+          setConversaciones(data.conversaciones)
+          setUsage(data.usage)
+        }
+      })
+    } catch {
+      setTurnos((current) =>
+        current.filter((t) => t.id !== respuestaOptimistaId)
+      )
+      setErrorEnvio("No se pudo enviar el mensaje; revisa tu conexión.")
+    }
+  }
+
+  const responder = useCallback(
+    async (inputRequestId: string, answer: AgentAnswer): Promise<boolean> => {
+      if (!turnoActivo) return false
+      setRespuestaEnCurso(inputRequestId)
+      try {
+        const response = await fetch(
+          `/api/videos/turns/${turnoActivo.id}/answer`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ inputRequestId, answer }),
+          }
+        )
+        const body = (await response.json()) as {
+          ok: boolean
+          data?: { turno: TurnoUi }
+        }
+        if (!response.ok || !body.ok || !body.data) return false
+        const actualizado = body.data
+        setTurnos((current) =>
+          current.map((t) =>
+            t.id === actualizado.turno.id ? actualizado.turno : t
+          )
+        )
+        return true
+      } catch {
+        return false
+      } finally {
+        setRespuestaEnCurso(null)
+      }
+    },
+    [turnoActivo]
+  )
+
+  const cancelar = useCallback(async () => {
+    if (!turnoActivo || ocupadoCancelacion) return
+    setOcupadoCancelacion(true)
+    try {
+      const response = await fetch(`/api/videos/turns/${turnoActivo.id}/cancel`, {
+        method: "POST",
+      })
+      const body = (await response.json()) as {
+        ok: boolean
+        data?: { turno: TurnoUi }
+      }
+      if (response.ok && body.ok && body.data) {
+        const cancelado = body.data
+        setTurnos((current) =>
+          current.map((t) =>
+            t.id === cancelado.turno.id ? cancelado.turno : t
+          )
+        )
+        toast.success("Turno cancelado.")
+      } else {
+        toast.error("No se pudo cancelar el turno.")
+      }
+    } catch {
+      toast.error("No se pudo cancelar el turno.")
+    } finally {
+      setOcupadoCancelacion(false)
+    }
+  }, [turnoActivo, ocupadoCancelacion])
+
+  const refrescar = useCallback(async () => {
+    if (!turnoActivo) return
+    try {
+      const response = await fetch(`/api/videos/turns/${turnoActivo.id}/refresh`, {
+        method: "POST",
+      })
+      const body = (await response.json()) as {
+        ok: boolean
+        data?: { turno: TurnoUi }
+      }
+      if (response.ok && body.ok && body.data) {
+        const refrescado = body.data
+        setTurnos((current) =>
+          current.map((t) =>
+            t.id === refrescado.turno.id ? refrescado.turno : t
+          )
+        )
+      }
+    } catch {
+      toast.error("No se pudo actualizar el turno.")
+    }
+  }, [turnoActivo])
+
+  function nuevaConversacion() {
+    if (turnoActivo) {
+      toast.error("Hay un turno en curso; cancélalo antes de empezar otra conversación.")
+      return
+    }
+    setConversationId(null)
+    setTurnos([])
+    setErrorEnvio(null)
+    textareaRef.current?.focus()
+  }
+
+  async function abrirDeHistorial(id: string) {
+    setHistorialAbierto(false)
+    const turnos = await cargarConversacion(id)
+    if (turnos === null) {
+      toast.error("No se pudo abrir la conversación.")
+      return
+    }
+    setConversationId(id)
+    setTurnos(turnos)
+    setErrorEnvio(null)
+  }
+
+  async function borrarDeHistorial(id: string) {
+    const activa = id === conversationId && turnoActivo !== null
+    if (activa) {
+      toast.error("Hay un turno en curso en esta conversación.")
+      return
+    }
+    try {
+      const response = await fetch(`/api/videos/conversations/${id}`, {
+        method: "DELETE",
+      })
+      const body = (await response.json()) as {
+        ok: boolean
+        error?: { code?: string }
+      }
+      if (!response.ok || !body.ok) {
+        if (body.error?.code === "turno_en_curso") {
+          toast.error("Hay un turno en curso; cancélalo primero.")
+        } else {
+          toast.error("No se pudo borrar la conversación.")
+        }
+        return
+      }
+      setHistorialBorrar(null)
+      if (id === conversationId) {
+        setConversationId(null)
+        setTurnos([])
+      }
+      void cargarConversaciones().then((data) => {
+        if (data) setConversaciones(data.conversaciones)
+      })
+      toast.success("Conversación borrada.")
+    } catch {
+      toast.error("No se pudo borrar la conversación.")
+    }
+  }
+
+  const ultimoTurnoActivo = turnoActivo !== null
+
+  return (
+    <Card className="mx-auto min-h-0 w-full max-w-4xl flex-1 gap-0 overflow-hidden py-0">
+      {/* Barra superior: historial · nueva conversación · gasto */}
+      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setHistorialAbierto(true)}
+        >
+          <HistoryIcon data-icon="inline-start" aria-hidden="true" className="size-4" />
+          Historial
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={nuevaConversacion}
+          disabled={ultimoTurnoActivo}
+        >
+          <PlusIcon data-icon="inline-start" aria-hidden="true" className="size-4" />
+          Nueva conversación
+        </Button>
+        {usage ? (
+          <Badge
+            variant="secondary"
+            size="sm"
+            className="ms-auto tabular-nums"
+            title={`Gasto de los últimos 30 días${usage.exento ? " (tu cuenta paga el servicio)" : `; presupuesto ${usage.presupuestoUsd} USD`}`}
+          >
+            Gasto 30 días: US${usage.gasto30dUsd.toFixed(4)}
+            {usage.exento ? "" : ` / $${usage.presupuestoUsd}`}
+          </Badge>
+        ) : null}
+      </div>
+
+      <CardContent className="min-h-0 flex-1 p-0">
+        {!configurado ? (
+          <div className="p-4">
+            <Alert>
+              <FilmIcon aria-hidden="true" />
+              <AlertTitle>El agente de videos no está configurado</AlertTitle>
+              <AlertDescription>
+                Falta la clave del agente en el servidor. Contacta al
+                administrador para habilitar el módulo.
+              </AlertDescription>
+            </Alert>
+          </div>
+        ) : cargando ? (
+          <div className="flex flex-col gap-3 p-6">
+            <Skeleton className="h-16 w-3/4 rounded-xl" />
+            <Skeleton className="ms-auto h-10 w-1/2 rounded-xl" />
+            <Skeleton className="h-16 w-2/3 rounded-xl" />
+          </div>
+        ) : errorCarga ? (
+          <div className="flex flex-col items-center gap-2 p-8 text-center">
+            <p className="text-muted-foreground text-sm">
+              No pudimos cargar tus conversaciones.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setErrorCarga(false)
+                setCargando(true)
+                void cargarConversaciones()
+                  .then((data) => {
+                    if (data) setConversaciones(data.conversaciones)
+                    setCargando(false)
+                  })
+                  .catch(() => {
+                    setErrorCarga(true)
+                    setCargando(false)
+                  })
+              }}
+            >
+              Reintentar
+            </Button>
+          </div>
+        ) : turnos.length === 0 ? (
+          <Empty className="h-full border-none">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <FilmIcon aria-hidden="true" />
+              </EmptyMedia>
+              <EmptyTitle>¿Qué video quieres crear?</EmptyTitle>
+              <EmptyDescription className="text-foreground">
+                Describe lo que imaginas: el agente elige los modelos,
+                genera los medios y te pregunta cuando necesite una
+                decisión. Lo que escribas y adjuntes viaja a fal.ai.
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              {SUGERENCIAS.map((sugerencia) => (
+                <Button
+                  key={sugerencia}
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setDraft(sugerencia)
+                    textareaRef.current?.focus()
+                  }}
+                >
+                  {sugerencia.length > 46
+                    ? `${sugerencia.slice(0, 46)}…`
+                    : sugerencia}
+                </Button>
+              ))}
+            </EmptyContent>
+          </Empty>
+        ) : (
+          <MessageScrollerProvider autoScroll>
+            <MessageScroller>
+              <MessageScrollerViewport aria-label="Conversación con el agente de videos">
+                <MessageScrollerContent
+                  aria-busy={turnoActivo !== null}
+                  className="gap-6 p-(--card-spacing)"
+                >
+                  {turnos.map((turno) => (
+                    <MessageScrollerItem
+                      key={turno.id}
+                      messageId={turno.id}
+                      scrollAnchor
+                    >
+                      <div className="flex flex-col gap-3">
+                        <TurnoBurbuja
+                          turno={turno}
+                          onResponder={responder}
+                          onCancelar={() => void cancelar()}
+                          onRefrescar={() => void refrescar()}
+                          ocupado={respuestaEnCurso !== null || ocupadoCancelacion}
+                        />
+                      </div>
+                    </MessageScrollerItem>
+                  ))}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <p role="status" aria-live="polite" className="sr-only">
+                {turnoActivo
+                  ? turnoActivo.status === "waiting_for_input"
+                    ? "El agente espera tu respuesta"
+                    : "El agente está trabajando"
+                  : "Turno inactivo"}
+              </p>
+              <MessageScrollerButton
+                variant="outline"
+                className="rounded-full shadow-sm"
+              />
+            </MessageScroller>
+          </MessageScrollerProvider>
+        )}
+      </CardContent>
+
+      <CardFooter className="shrink-0 flex-col gap-2 border-t py-4">
+        {errorEnvio ? (
+          <div
+            role="alert"
+            className="text-destructive flex w-full items-center gap-2 text-xs"
+          >
+            <span>{errorEnvio}</span>
+          </div>
+        ) : null}
+        {compositorBloqueado ? (
+          <p className="text-muted-foreground text-xs">
+            {turnoActivo?.status === "waiting_for_input"
+              ? "Responde la pregunta del agente para continuar."
+              : "El agente está trabajando; el compositor se habilita al terminar."}
+          </p>
+        ) : null}
+        <form
+          className="w-full"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void enviar()
+          }}
+        >
+          <div className="flex w-full flex-col gap-1.5">
+            <div className="flex items-center gap-2 px-1">
+              <Label
+                htmlFor="videos-confirmar"
+                className="text-muted-foreground text-xs font-normal"
+              >
+                Pedir confirmación antes de generar
+              </Label>
+              <Switch
+                id="videos-confirmar"
+                size="sm"
+                checked={confirmarAntes}
+                onCheckedChange={(checked) => setConfirmarAntes(checked === true)}
+              />
+            </div>
+            {pendingAttachments.length > 0 ? (
+              <AttachmentChips
+                attachments={pendingAttachments}
+                onRemove={handleRemoveAttachment}
+                disabled={uploadingAttachments}
+              />
+            ) : null}
+            <InputGroup className="items-end bg-background">
+              <InputGroupAddon
+                align="inline-start"
+                className="self-stretch bg-muted/50 pl-1 pr-1 has-[>button]:ml-0"
+              >
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <InputGroupButton
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        onClick={openFileDialog}
+                        disabled={compositorBloqueado}
+                        aria-label="Adjuntar imagen, video o audio al mensaje"
+                      />
+                    }
+                  >
+                    <PlusIcon aria-hidden="true" className="size-5" />
+                  </TooltipTrigger>
+                  <TooltipContent>Adjuntar imagen, video o audio</TooltipContent>
+                </Tooltip>
+              </InputGroupAddon>
+              <InputGroupTextarea
+                ref={textareaRef}
+                aria-label="Mensaje para el agente de videos"
+                placeholder={
+                  compositorBloqueado
+                    ? "El agente está trabajando…"
+                    : "Describe el video que quieres crear… (Enter envía, Shift+Enter salto de línea)"
+                }
+                rows={1}
+                maxLength={VIDEO_PROMPT_MAX}
+                disabled={compositorBloqueado}
+                value={draft}
+                onChange={(event) => {
+                  if (dictating) {
+                    dictationCancelledRef.current = true
+                    stopDictation()
+                  }
+                  setDraft(event.target.value)
+                }}
+                className="placeholder:text-foreground/60"
+              />
+              <InputGroupAddon align="inline-end" className="self-end">
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <InputGroupButton
+                        type="button"
+                        size="icon-sm"
+                        variant={dictating ? "destructive" : "ghost"}
+                        onClick={toggleDictation}
+                        aria-label={dictation.label}
+                        aria-pressed={dictating}
+                        aria-disabled={!dictationSupported}
+                        disabled={compositorBloqueado}
+                        className="size-9 aria-disabled:opacity-50 relative after:absolute after:content-[''] after:-inset-2"
+                      />
+                    }
+                  >
+                    <MicIcon aria-hidden="true" className="size-5" />
+                  </TooltipTrigger>
+                  <TooltipContent>{dictation.tooltip}</TooltipContent>
+                </Tooltip>
+                {turnoActivo && !esperaVencida ? (
+                  <InputGroupButton
+                    type="button"
+                    size="icon-sm"
+                    variant="outline"
+                    onClick={() => void cancelar()}
+                    disabled={ocupadoCancelacion}
+                    className="size-9 relative after:absolute after:content-[''] after:-inset-2"
+                    aria-label="Cancelar el turno en curso"
+                  >
+                    {ocupadoCancelacion ? (
+                      <Spinner className="size-4" />
+                    ) : (
+                      <SquareIcon aria-hidden="true" className="size-5" />
+                    )}
+                  </InputGroupButton>
+                ) : (
+                  <InputGroupButton
+                    type="submit"
+                    size="icon-sm"
+                    variant="default"
+                    aria-disabled={
+                      (!draft.trim() && readyAttachments.length === 0) ||
+                      compositorBloqueado
+                    }
+                    className="size-9 relative after:absolute after:content-[''] after:-inset-2"
+                  >
+                    <ArrowUpIcon aria-hidden="true" className="size-5" />
+                    <span className="sr-only">Enviar</span>
+                  </InputGroupButton>
+                )}
+              </InputGroupAddon>
+            </InputGroup>
+            {dictating ? (
+              <p
+                role="status"
+                className="text-muted-foreground flex items-center gap-2 text-xs"
+              >
+                <span
+                  aria-hidden="true"
+                  className="bg-destructive size-1.5 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
+                />
+                {dictation.status}
+              </p>
+            ) : null}
+            <input
+              {...getInputProps()}
+              className="sr-only"
+              aria-hidden="true"
+              tabIndex={-1}
+            />
+            {attachmentsError ? (
+              <p role="alert" className="text-destructive text-xs">
+                {attachmentsError}
+              </p>
+            ) : null}
+            {attachmentsTooBig ? (
+              <p role="alert" className="text-destructive text-xs">
+                Los archivos adjuntos suman {formatBytes(attachmentsBytes)}; el
+                máximo por mensaje es{" "}
+                {formatBytes(MAX_VIDEO_AGENT_ATTACHMENT_TOTAL_BYTES)}.
+              </p>
+            ) : null}
+            {failedAttachments ? (
+              <p role="alert" className="text-destructive text-xs">
+                Hay un archivo adjunto que no se pudo subir. Quítalo para
+                continuar.
+              </p>
+            ) : null}
+          </div>
+        </form>
+      </CardFooter>
+
+      {/* Historial de conversaciones */}
+      <Dialog
+        open={historialAbierto}
+        onOpenChange={(open) => {
+          setHistorialAbierto(open)
+          if (!open) setHistorialBorrar(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Historial</DialogTitle>
+            <DialogDescription>
+              {conversaciones.length}{" "}
+              {conversaciones.length === 1 ? "conversación" : "conversaciones"}
+            </DialogDescription>
+          </DialogHeader>
+          {conversaciones.length === 0 ? (
+            <p className="text-muted-foreground py-4 text-center text-sm">
+              Aún no tienes conversaciones.
+            </p>
+          ) : (
+            <ul className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
+              {conversaciones.map((conversacion) => (
+                <li key={conversacion.id} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void abrirDeHistorial(conversacion.id)}
+                    className="hover:bg-muted/50 flex min-w-0 flex-1 flex-col gap-0.5 rounded-lg px-3 py-2 text-start transition-colors"
+                  >
+                    <span className="truncate text-sm font-medium">
+                      {conversacion.title || "Sin título"}
+                    </span>
+                    <span className="text-muted-foreground text-xs">
+                      {new Date(conversacion.updatedAt).toLocaleString("es", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </span>
+                  </button>
+                  {conversacion.turnoActivo ? (
+                    <Badge variant="warning-light" size="sm">
+                      En curso
+                    </Badge>
+                  ) : null}
+                  {historialBorrar === conversacion.id ? (
+                    <span className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => void borrarDeHistorial(conversacion.id)}
+                      >
+                        Borrar
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setHistorialBorrar(null)}
+                      >
+                        No
+                      </Button>
+                    </span>
+                  ) : (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`Borrar la conversación «${conversacion.title || "Sin título"}»`}
+                            onClick={() => setHistorialBorrar(conversacion.id)}
+                            className="relative after:absolute after:content-[''] after:-inset-2"
+                          />
+                        }
+                      >
+                        <Trash2Icon
+                          aria-hidden="true"
+                          className="text-muted-foreground size-4"
+                        />
+                      </TooltipTrigger>
+                      <TooltipContent>Borrar conversación</TooltipContent>
+                    </Tooltip>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </DialogContent>
+      </Dialog>
+    </Card>
+  )
+}

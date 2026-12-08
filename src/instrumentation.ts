@@ -57,6 +57,8 @@ export async function register(): Promise<void> {
     "@/server/alertas/scheduler"
   )
   startAlertasScheduler()
+  const { startVideoAgentRunner } = await import("@/server/videos/runner")
+  startVideoAgentRunner()
   // El gateway es opcional: un fallo (auth corrupta, red caída) jamás debe
   // impedir que el servidor arranque — se registra y el panel sigue arriba.
   try {

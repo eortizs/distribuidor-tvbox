@@ -436,6 +436,56 @@ export async function createSystemAnimationExpense(
   return expense
 }
 
+export interface SystemVideoExpenseInput {
+  userId: string
+  sourceVideoTurnId: string
+  description: string
+  notes: string | null
+  amount: number
+  spentOn: string
+  exchangeRate: number | null
+  mxnEquivalent: number | null
+}
+
+/*
+ * Mirrors the metered cost of one fal-Agent turn into the expense control
+ * (categoría «Videos»). Same contract as the animation anchor: the amount
+ * comes from the meter, and the unique source_video_turn_id makes repeats
+ * idempotent (reintentos del runner, re-conciliaciones, backfills).
+ */
+export async function createSystemVideoExpense(
+  input: SystemVideoExpenseInput
+): Promise<ExpenseRow | null> {
+  const amount = Math.round(input.amount * 1e6) / 1e6
+  if (!(amount > 0)) return null
+  const result = await pool.query(
+    `INSERT INTO expenses
+       (id, user_id, description, category, amount, currency,
+        exchange_rate, mxn_equivalent, spent_on, notes, created_by,
+        source_video_turn_id)
+     VALUES ($1, $2, $3, 'Videos', $4, 'USD', $5, $6, $7, $8, 'sistema', $9)
+     ON CONFLICT (source_video_turn_id) WHERE source_video_turn_id IS NOT NULL DO NOTHING
+     RETURNING ${EXPENSE_COLUMNS}`,
+    [
+      randomUUID(),
+      input.userId,
+      input.description.slice(0, 300),
+      amount.toFixed(6),
+      input.exchangeRate !== null ? input.exchangeRate.toFixed(6) : null,
+      input.mxnEquivalent !== null
+        ? (Math.round(input.mxnEquivalent * 1e6) / 1e6).toFixed(6)
+        : null,
+      input.spentOn,
+      input.notes,
+      input.sourceVideoTurnId,
+    ]
+  )
+  if (result.rowCount === 0) return null
+  const expense = mapExpenseRow(result.rows[0])
+  notifyExpensesChanged(expense.id, expense.userId)
+  return expense
+}
+
 export async function getExpense(
   userId: string,
   id: string

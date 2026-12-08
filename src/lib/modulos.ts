@@ -22,6 +22,7 @@ import {
   StickyNoteIcon,
   TimerIcon,
   UserCogIcon,
+  VideoIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -98,6 +99,14 @@ export const MODULOS: Modulo[] = [
     href: "/modulos/animacion",
     modulo: "general",
     icon: ClapperboardIcon,
+  },
+  {
+    title: "Videos",
+    description:
+      "Crea y edita video conversando con fal Agent: describe lo que quieres, sigue el progreso paso a paso y descarga el resultado.",
+    href: "/modulos/videos",
+    modulo: "general",
+    icon: VideoIcon,
   },
   {
     title: "Conectores",

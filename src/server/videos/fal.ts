@@ -1,0 +1,225 @@
+/**
+ * Cliente fal Agent del módulo Videos: ÚNICO lugar del repo que importa el
+ * SDK real (`@fal-ai/client`, versión fijada exacta 1.11.0-alpha.4 — `^`
+ * resolvería a la 1.11.0 estable SIN `fal.agent`). Fuera de aquí, únicamente
+ * `import type` (src/lib/videos.ts, runner, repository).
+ *
+ * Funciones tipadas finas que envuelven al SDK y traducen sus errores a
+ * mensajes en español. Nunca loguea la clave.
+ */
+
+import {
+  AgentProtocolError,
+  AgentRequestError,
+  ApiError,
+  createFalClient,
+} from "@fal-ai/client"
+
+import type {
+  AgentAnswer,
+  AgentRequest,
+  AgentResponseView,
+  AgentStreamOptions,
+  FalClient,
+} from "@fal-ai/client"
+
+import { construirPeticion, type ArchivoPet } from "@/lib/videos"
+
+const globalForFal = globalThis as typeof globalThis & {
+  __videosFalClient?: FalClient
+}
+
+function cliente(): FalClient {
+  if (!process.env.FAL_AGENT?.trim()) {
+    throw new FalError("agente_no_configurado", "El agente de videos no está configurado.")
+  }
+  return (globalForFal.__videosFalClient ??= createFalClient({
+    credentials: () => process.env.FAL_AGENT ?? "",
+  }))
+}
+
+/** Error de dominio con código estable para el contrato { ok:false }. */
+export class FalError extends Error {
+  readonly code: string
+  readonly status: number
+
+  constructor(code: string, message: string, status = 502) {
+    super(message)
+    this.code = code
+    this.status = status
+  }
+}
+
+/** Traduce un error del SDK a FalError con mensaje en español. */
+export function falErrorDe(error: unknown): FalError {
+  if (error instanceof FalError) return error
+  const status =
+    error instanceof AgentRequestError && typeof error.status === "number"
+      ? error.status
+      : error instanceof ApiError
+        ? error.status
+        : undefined
+  if (status === 401 || status === 403) {
+    return new FalError(
+      "agente_sin_permiso",
+      "La clave de fal no tiene permiso AGENT o ya no es válida.",
+      502
+    )
+  }
+  if (status === 429) {
+    return new FalError(
+      "agente_limite_cuenta",
+      "Se alcanzó el límite de la cuenta de fal; intenta más tarde.",
+      429
+    )
+  }
+  if (error instanceof AgentProtocolError) {
+    return new FalError("agente_protocolo", "El agente devolvió una respuesta inesperada.")
+  }
+  if (error instanceof AgentRequestError) {
+    return new FalError("agente_red", "No se pudo comunicar con el agente de fal.")
+  }
+  if (error instanceof ApiError) {
+    return new FalError(
+      "agente_api",
+      "El servicio de fal rechazó la solicitud.",
+      502
+    )
+  }
+  return new FalError(
+    "agente_error",
+    error instanceof Error ? error.message : "Error desconocido del agente."
+  )
+}
+
+/* ── Respuestas (ciclo de vida del turno) ────────────────────────────── */
+
+export async function crearRespuesta(args: {
+  conversacionFal?: string | null
+  texto: string
+  archivos?: ArchivoPet[]
+  confirmarAntesDeGenerar: boolean
+  /** Idempotencia del envío: = turn.id (reenvío devuelve la misma respuesta). */
+  idempotencyKey: string
+}): Promise<AgentResponseView> {
+  try {
+    const request: AgentRequest = construirPeticion(args)
+    return await cliente().agent.responses.create(request, {
+      timeoutMs: 60_000,
+      idempotencyKey: args.idempotencyKey,
+    })
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/** Re-lee el estado completo en fal (reconciliación y refresh). */
+export async function leer(responseId: string): Promise<AgentResponseView> {
+  try {
+    return await cliente().agent.responses.retrieve(responseId, {
+      timeoutMs: 30_000,
+    })
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/**
+ * Observa el turno por SSE: snapshots completos y atómicos. `maxReconnects`
+ * acota las desconexiones consecutivas; `timeoutMs` es el plazo LOCAL de la
+ * iteración completa. Abortar la observación nunca aborta la ejecución.
+ */
+export async function* observar(
+  responseId: string,
+  options?: { timeoutMs?: number; maxReconnects?: number }
+): AsyncGenerator<AgentResponseView> {
+  const streamOptions: AgentStreamOptions = {
+    timeoutMs: options?.timeoutMs ?? 10 * 60_000,
+    maxReconnects: options?.maxReconnects ?? 5,
+  }
+  const iterator = cliente()
+    .agent.responses.stream(responseId, streamOptions)
+    [Symbol.asyncIterator]()
+  for (;;) {
+    let step: IteratorResult<AgentResponseView>
+    try {
+      step = await iterator.next()
+    } catch (error) {
+      throw falErrorDe(error)
+    }
+    if (step.done) return
+    yield step.value
+  }
+}
+
+/** Entrega la respuesta a una pregunta/aprobación pendiente. */
+export async function responder(args: {
+  responseId: string
+  inputRequestId: string
+  answer: AgentAnswer
+}): Promise<AgentResponseView> {
+  try {
+    return await cliente().agent.responses.answer(
+      args.responseId,
+      { input_request_id: args.inputRequestId, answer: args.answer },
+      { timeoutMs: 30_000 }
+    )
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/** Pide la cancelación en fal (el turno queda `cancelled` al confirmarse). */
+export async function cancelar(responseId: string): Promise<AgentResponseView> {
+  try {
+    return await cliente().agent.responses.cancel(responseId, {
+      timeoutMs: 30_000,
+    })
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/** Espera el resultado final (solo pre-vuelo; el runner observa por SSE). */
+export async function esperar(
+  responseId: string,
+  options?: { timeoutMs?: number }
+): Promise<AgentResponseView> {
+  try {
+    return await cliente().agent.responses.wait(responseId, {
+      timeoutMs: options?.timeoutMs ?? 120_000,
+    })
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/* ── Storage y conversaciones ────────────────────────────────────────── */
+
+/** Sube un adjunto a fal Storage (expira en 1 día) y devuelve su URL. */
+export async function subirArchivo(
+  bytes: Uint8Array,
+  mimeType: string
+): Promise<string> {
+  try {
+    const blob = new Blob([bytes as BlobPart], { type: mimeType })
+    return await cliente().storage.upload(blob, {
+      lifecycle: { expiresIn: "1d" },
+    })
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}
+
+/** Borra la conversación en fal (best-effort al eliminar la conversación). */
+export async function borrarConversacion(
+  falConversationId: string
+): Promise<void> {
+  try {
+    await cliente().agent.conversations.delete(falConversationId, {
+      timeoutMs: 30_000,
+    })
+  } catch (error) {
+    throw falErrorDe(error)
+  }
+}

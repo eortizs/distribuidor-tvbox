@@ -16,6 +16,7 @@
     "@dnd-kit/modifiers": "^9.0.0",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
+    "@fal-ai/client": "1.11.0-alpha.4",
     "@hapi/boom": "^10.0.1",
     "@remixicon/react": "^4.9.0",
     "@shadcn/react": "^0.3.1",

@@ -213,6 +213,91 @@ export async function saveUserFile(
   }
 }
 
+/**
+ * Guarda un archivo descargándolo EN STREAMING a un temporal y renombrándolo
+ * al final (no carga el video completo en memoria: los artefactos de fal
+ * llegan a cientos de MB). Corta la lectura al llegar al tope de bytes.
+ * El INSERT falla → borra el archivo del disco (patrón de saveUserFile).
+ */
+export async function saveUserFileFromStream(input: {
+  userId: string
+  kind: FileKind
+  fileName: string
+  mimeType: string
+  source: ReadableStream<Uint8Array>
+  maxBytes: number
+}): Promise<UserFile> {
+  const userId = requireValidUserId(input.userId)
+  await ensureUserStorage(userId)
+  const dir = userStorageDir(userId, input.kind)
+  const fileName = sanitizeFileName(input.fileName)
+  const storedName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${fileName}`
+  const target = path.join(dir, storedName)
+  const tmp = `${target}.part`
+
+  const { createWriteStream } = await import("node:fs")
+  await mkdir(dir, { recursive: true })
+
+  let total = 0
+  const reader = input.source.getReader()
+  const out = createWriteStream(tmp)
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > input.maxBytes) {
+        throw new AppError(
+          413,
+          "file_too_large",
+          `The file exceeds the ${input.maxBytes} byte limit`
+        )
+      }
+      if (!out.write(value)) {
+        await new Promise<void>((resolve, reject) => {
+          out.once("drain", resolve)
+          out.once("error", reject)
+        })
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.end(() => resolve())
+      out.once("error", reject)
+    })
+    await import("node:fs/promises").then((fs) => fs.rename(tmp, target))
+  } catch (error) {
+    out.destroy()
+    await unlink(tmp).catch(() => {})
+    throw error
+  }
+
+  if (total === 0) {
+    await unlink(target).catch(() => {})
+    throw new AppError(422, "empty_file", "The file is empty")
+  }
+
+  try {
+    const result = await pool.query(
+      `INSERT INTO user_files (id, user_id, kind, file_name, stored_name, mime_type, size_bytes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, user_id, kind, file_name, stored_name, mime_type, size_bytes, created_at`,
+      [
+        crypto.randomUUID(),
+        userId,
+        input.kind,
+        fileName,
+        storedName,
+        sanitizeMimeType(input.mimeType),
+        total,
+      ]
+    )
+    return mapFileRow(result.rows[0])
+  } catch (error) {
+    await unlink(target).catch(() => {})
+    throw error
+  }
+}
+
 export async function listUserFiles(
   userId: string,
   options: { kind?: FileKind; limit?: number; offset?: number } = {}

@@ -9,7 +9,7 @@ const nextConfig: NextConfig = {
    * (pino, protobufjs): fuera del bundle del servidor para que se cargue
    * desde node_modules tal cual.
    */
-  serverExternalPackages: ["@whiskeysockets/baileys", "pino"],
+  serverExternalPackages: ["@whiskeysockets/baileys", "pino", "@fal-ai/client"],
   /*
    * Soporte dejó de ser un menú y ahora es una página con pestañas bajo
    * /soporte: las rutas antiguas redirigen para no romper accesos guardados.

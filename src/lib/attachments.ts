@@ -62,3 +62,23 @@ export const ASSISTANT_ATTACHMENT_TYPES = [
   "image/webp",
   "application/pdf",
 ] as const
+
+/**
+ * Adjuntos de un turno del módulo Videos (fal Agent): imágenes, video y
+ * audio que el runner sube a fal Storage para que el agente los use como
+ * referencia. Límites espejo del Asistente (4 / 10 MB / 20 MB).
+ */
+export const MAX_VIDEO_AGENT_ATTACHMENT_FILES = 4
+/** Tope por archivo adjunto de Videos (10 MB). */
+export const MAX_VIDEO_AGENT_ATTACHMENT_BYTES = 10 * 1024 * 1024
+/** Tope de bytes totales de los adjuntos de un turno de Videos. */
+export const MAX_VIDEO_AGENT_ATTACHMENT_TOTAL_BYTES = 20 * 1024 * 1024
+/** Formatos aceptados como adjunto de Videos (jpeg, png, webp, mp4, mpeg, wav). */
+export const VIDEO_AGENT_ATTACHMENT_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "video/mp4",
+  "video/mpeg",
+  "audio/wav",
+] as const

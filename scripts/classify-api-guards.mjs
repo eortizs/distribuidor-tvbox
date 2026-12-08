@@ -36,6 +36,7 @@ const GENERAL = [
   // los tenants y los negocios solo-núcleo la consultan (fix 2026-12-03).
   "tickets",
   "v1",
+  "videos",
 ]
 const GENERAL_PREFIX = ["push"]
 

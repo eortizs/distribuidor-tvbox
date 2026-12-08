@@ -5,6 +5,7 @@ import { Readable } from "node:stream"
 import { requireApiUser, unauthorizedResponse } from "@/server/auth/api"
 import { errorResponse } from "@/server/http"
 import { ticketReferenciaActiva } from "@/server/tickets/repository"
+import { parsearRange } from "@/lib/http-range"
 import {
   deleteUserFile,
   getUserFile,
@@ -26,7 +27,8 @@ type RouteContext = { params: Promise<{ id: string }> }
  * Sirve un binario del disco. Las variantes son inmutables (el contenido de
  * un archivo y su variante no cambian nunca), así que el navegador las
  * guarda; el original se sirve sin caché para no dejar copias en el disco
- * del cliente.
+ * del cliente. El original soporta `Range` (206): iOS Safari la necesita
+ * para reproducir/avanzar video.
  */
 function fileResponse(params: {
   filePath: string
@@ -35,22 +37,43 @@ function fileResponse(params: {
   fileName: string
   download: boolean
   immutable: boolean
+  rangeHeader?: string | null
 }): Response {
-  const { filePath, size, mimeType, fileName, download, immutable } = params
+  const { filePath, size, mimeType, fileName, download, immutable, rangeHeader } =
+    params
   const asciiName = fileName
     .replace(/[^\x20-\x7e]/g, "_")
     .replace(/["\\]/g, "_")
   const disposition = `${download ? "attachment" : "inline"}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
 
+  const rango = download ? { kind: "ausente" as const } : parsearRange(rangeHeader ?? null, size)
+  if (rango.kind === "insatisfacible") {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        "Content-Range": `bytes */${size}`,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+      },
+    })
+  }
+  const parcial = rango.kind === "rango"
   const stream = Readable.toWeb(
-    createReadStream(filePath)
+    parcial
+      ? createReadStream(filePath, { start: rango.start, end: rango.end })
+      : createReadStream(filePath)
   ) as ReadableStream<Uint8Array>
 
   return new Response(stream, {
+    status: parcial ? 206 : 200,
     headers: {
       "Content-Type": mimeType,
-      "Content-Length": String(size),
+      "Content-Length": String(parcial ? rango.end - rango.start + 1 : size),
       "Content-Disposition": disposition,
+      ...(parcial
+        ? { "Content-Range": `bytes ${rango.start}-${rango.end}/${size}` }
+        : {}),
+      "Accept-Ranges": "bytes",
       "Cache-Control": immutable
         ? "private, max-age=31536000, immutable"
         : "private, no-store",
@@ -132,6 +155,7 @@ export async function GET(request: Request, ctx: RouteContext) {
       fileName: file.fileName,
       download,
       immutable: false,
+      rangeHeader: request.headers.get("range"),
     })
   } catch (error) {
     return errorResponse(error)
