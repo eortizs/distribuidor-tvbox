@@ -135,7 +135,7 @@
  * La barra abre con **vistas preconfiguradas** (Toggles outline en cápsula,
  * radio
  * fijo), cada una con su contador: «Todos» — deja el listado sin condiciones
- * de ningún tipo —, «Por vencer» (regla fija hardcoded de menos de 3 días
+ * de ningún tipo —, «Por vencer» (regla fija hardcoded de menos de 2 días
  * solo sobre clientes vigentes), «Activo» y «Vencido» (parten el
  * listado por el estado del semáforo). Elegir una vista suelta el filtro
  * guardado activo. Las reglas fijas viven fuera de las
@@ -603,10 +603,11 @@ function formatCurrentMonth(): string {
 const PROGRESS_WINDOW_DAYS = 30
 
 /**
- * Ventana del filtro preconfigurado «Por vencer»: hardcoded, menos de 3 días.
- * Como toda regla sobre días, solo considera clientes vigentes (nunca vencidos).
+ * Ventana del filtro preconfigurado «Por vencer»: hardcoded, menos de 2 días
+ * (0 = vence hoy, 1 = vence mañana). Como toda regla sobre días, solo
+ * considera clientes vigentes (nunca vencidos).
  */
-const POR_VENCER_DAYS = 3
+const POR_VENCER_DAYS = 2
 
 /** Vistas preconfiguradas de la barra de filtros. */
 type ClientPreset = "todos" | "por-vencer" | "activo" | "inactivo"
@@ -621,9 +622,11 @@ const PRESET_ITEMS: { value: ClientPreset; label: string }[] = [
 
 /**
  * ¿El cliente entra en la vista preconfigurada? Reglas fijas, fuera de la
- * consulta editable: «Por vencer» es hardcoded (<3 días, solo vigentes, como
- * toda regla de días) y «Activo»/«Vencido» parten el listado por el estado
- * del semáforo (la vista «Vencido» es todo lo que no está activo).
+ * consulta editable: «Por vencer» es hardcoded (<2 días, solo vigentes por
+ * días: daysRemaining >= 0 excluye a los vencidos aunque su estado del
+ * semáforo no sea «vencido» — mismo criterio de /vence y proximos_vencimientos)
+ * y «Activo»/«Vencido» parten el listado por el estado del semáforo (la vista
+ * «Vencido» es todo lo que no está activo).
  */
 function matchesPreset(client: FlujoClient, preset: ClientPreset): boolean {
   switch (preset) {
@@ -631,8 +634,8 @@ function matchesPreset(client: FlujoClient, preset: ClientPreset): boolean {
       return true
     case "por-vencer":
       return (
-        client.statusLabel !== "vencido" &&
         client.daysRemaining !== null &&
+        client.daysRemaining >= 0 &&
         client.daysRemaining < POR_VENCER_DAYS
       )
     case "activo":
@@ -2109,6 +2112,17 @@ export function ClientesAccordion({
     return counts
   }, [clients, resellerOf])
 
+  const rowKeys = useMemo(() => {
+    const repeticiones = new Map<string, number>()
+    const keys = new WeakMap<FlujoClient, string>()
+    for (const client of clients) {
+      const n = repeticiones.get(client.id) ?? 0
+      repeticiones.set(client.id, n + 1)
+      keys.set(client, n === 0 ? client.id : `${client.id}#${n}`)
+    }
+    return keys
+  }, [clients])
+
   /**
    * Opciones de distribuidor para el builder: la lista real del panel, más
    * «Sin distribuidor» (valor vacío). El Select no usa la cadena vacía como
@@ -2558,10 +2572,12 @@ export function ClientesAccordion({
    * Extraído del mapa original para reutilizarlo tal cual en el modo plano y
    * dentro de cada sección de la agrupación por estado.
    */
+  const rowKeyOf = (client: FlujoClient) => rowKeys.get(client) ?? client.id
+
   const renderClientItem = (client: FlujoClient) => (
     <AccordionItem
-      key={client.id}
-      value={client.id}
+      key={rowKeyOf(client)}
+      value={rowKeyOf(client)}
       className="not-last:border-b-0 bg-transparent p-0"
     >
       <div className="relative">

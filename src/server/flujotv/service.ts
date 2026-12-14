@@ -462,16 +462,50 @@ export async function listFlujoClients(
     "data",
   ])
   const list = rows ?? []
-  const clients = list
-    .filter(isRecord)
-    .map((row, index) => normalizeClient(row, index))
-
-  const total =
-    isRecord(response.data)
-      ? pickNumber(response.data, ["total", "count", "total_count"])
-      : null
+  const totalPanel = isRecord(response.data)
+    ? pickNumber(response.data, ["total", "count", "total_count"])
+    : null
+  const { clients, total } = normalizarListadoClientes(list, totalPanel)
 
   return { clients, total, endpoint }
+}
+
+export function normalizarListadoClientes(
+  list: unknown[],
+  totalPanel: number | null
+): { clients: FlujoClient[]; total: number | null } {
+  const clients: FlujoClient[] = []
+  const vistas = new Set<string>()
+  let repetidas = 0
+  let indice = 0
+  for (const row of list) {
+    if (!isRecord(row)) continue
+    const client = normalizeClient(row, indice)
+    indice += 1
+    const huella = `${client.userName}\u0000${huellaFila(row)}`
+    if (vistas.has(huella)) {
+      repetidas += 1
+      continue
+    }
+    vistas.add(huella)
+    clients.push(client)
+  }
+  const total =
+    totalPanel === null
+      ? null
+      : Math.max(totalPanel - repetidas, clients.length)
+  return { clients, total }
+}
+
+function huellaFila(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(huellaFila).join(",")}]`
+  if (isRecord(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${huellaFila(value[key])}`)
+      .join(",")}}`
+  }
+  return JSON.stringify(value) ?? "null"
 }
 
 /**
