@@ -60,6 +60,15 @@ import {
   esSolicitudDeBaja,
   textoBajaConfirmada,
 } from "@/lib/whatsapp-opt-out"
+import {
+  QR_LECTURAS_RATE_MAX,
+  QR_LECTURAS_RATE_WINDOW_MS,
+  esCadenaDelGenerador,
+  nombreVisible,
+  pareceSolicitudDeQr,
+  TEXTO_QR_NO_LEIDO,
+  textoLecturaQr,
+} from "@/lib/lector-qr"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -782,6 +791,242 @@ async function handleOptOut(
   })
 }
 
+/* -------------------------------------------------------------------------- */
+/*                    LECTOR DE QR DEL GENERADOR POR WHATSAPP                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Bucket propio de lecturas QR (en memoria, por sesión+teléfono): acota el
+ * CPU del decodificador a `QR_LECTURAS_RATE_MAX` fotos por minuto. Vive en
+ * globalThis para no multiplicarse con el hot reload de desarrollo.
+ */
+const globalForQrReads = globalThis as typeof globalThis & {
+  __umeWhatsappQrBuckets?: Map<string, { count: number; resetAt: number }>
+}
+
+function allowQrRead(tenantId: string, phone: string): boolean {
+  const buckets =
+    globalForQrReads.__umeWhatsappQrBuckets ??
+    (globalForQrReads.__umeWhatsappQrBuckets = new Map())
+  const now = Date.now()
+  if (buckets.size > 1000) {
+    for (const [key, bucket] of buckets) {
+      if (bucket.resetAt <= now) buckets.delete(key)
+    }
+  }
+  const key = `${tenantId}:${phone}`
+  const bucket = buckets.get(key)
+  if (!bucket || bucket.resetAt <= now) {
+    buckets.set(key, { count: 1, resetAt: now + QR_LECTURAS_RATE_WINDOW_MS })
+    return true
+  }
+  bucket.count += 1
+  return bucket.count <= QR_LECTURAS_RATE_MAX
+}
+
+/**
+ * Interceptor del LECTOR DE QR (solo USUARIOS REGISTRADOS, sesiones legado
+ * y negocio): una foto enviada al chat se intenta decodificar de forma
+ * determinista (jsQR+sharp, SIN visión/LLM) antes de cualquier gate del
+ * asistente o del silencio de negocio. Si el contenido cumple el contrato
+ * del generador se registra la lectura (BD; si falla, igual se responde),
+ * se contesta la línea acordada SIN aviso CANCELAR (excepción explícita) y
+ * el turno termina aquí. Si no es un QR del generador:
+ *  - el texto/caption pide explícitamente un QR (frase cerrada) → guía
+ *    `TEXTO_QR_NO_LEIDO` con el aviso de baja normal y termina el turno;
+ *  - cualquier otro caso → `false`: el flujo actual sigue intacto (los bytes
+ *    ya descargados quedan cacheados por el llamador).
+ */
+async function maybeHandleQrPhoto(input: {
+  session: WhatsAppSession
+  jid: string
+  phone: string
+  user: { id: string }
+  m: WAMessage
+  text: string
+  caption: string
+  mediaInfo: { mimeType: string; fileName: string | null } | null
+  descargar: () => Promise<Buffer>
+  permitirEntrante: () => boolean
+}): Promise<boolean> {
+  const {
+    session,
+    jid,
+    phone,
+    user,
+    m,
+    text,
+    caption,
+    mediaInfo,
+    descargar,
+    permitirEntrante,
+  } = input
+  if (!mediaInfo || !mediaInfo.mimeType.toLowerCase().startsWith("image/")) {
+    return false
+  }
+  if (!session.socket) return false
+
+  const messageText = (text || caption).trim()
+  const pideQr = pareceSolicitudDeQr(messageText)
+
+  // El tope general de 20/min sigue aplicando (una sola vez por turno vía
+  // el llamador: si luego sigue el flujo normal, no se cuenta dos veces).
+  if (!permitirEntrante()) return true
+  if (!allowQrRead(session.tenantId, phone)) {
+    logInfo("whatsapp.qr_rate_limited", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+    })
+    return true
+  }
+
+  let bytes: Buffer | null = null
+  let motivoSinBytes: "descarga" | "vacio" | "tamano" | null = null
+  try {
+    bytes = await descargar()
+  } catch {
+    bytes = null
+    motivoSinBytes = "descarga"
+  }
+  if (
+    bytes !== null &&
+    (bytes.byteLength === 0 || bytes.byteLength > MAX_ATTACHMENT_BYTES)
+  ) {
+    motivoSinBytes = bytes.byteLength === 0 ? "vacio" : "tamano"
+    bytes = null
+  }
+
+  let contenido: string | null = null
+  if (bytes !== null) {
+    try {
+      const { leerQrDeImagen } = await import(
+        "@/server/generador-qr/leer-qr"
+      )
+      contenido = await leerQrDeImagen(bytes, mediaInfo.mimeType)
+    } catch (error) {
+      log("qr_decode", error)
+      contenido = null
+    }
+  }
+
+  // Diagnóstico para próximos reportes «mandé un QR y no lo leyó»: deja
+  // constancia de si falló la descarga, si no hubo QR o si el contenido no
+  // cumplió el contrato (sin registrar el contenido ajeno en claro).
+  if (contenido === null || !esCadenaDelGenerador(contenido)) {
+    logInfo("whatsapp.qr_no_leido", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+      media: mediaInfo.mimeType,
+      bytes: bytes === null ? null : bytes.byteLength,
+      pideQr,
+      motivo:
+        motivoSinBytes ??
+        (contenido === null ? "sin_qr" : "contenido_invalido"),
+      largoContenido: contenido === null ? null : contenido.length,
+    })
+  }
+
+  const { logWhatsAppMessageDetached } = await import("./service")
+
+  if (contenido !== null && esCadenaDelGenerador(contenido)) {
+    const pushNameCrudo =
+      typeof m.pushName === "string" ? m.pushName.trim() : ""
+    const {
+      nombreDePerfil,
+      registrarLecturaQr,
+    } = await import("@/server/generador-qr/repository")
+    const nombrePerfil =
+      pushNameCrudo.length === 0
+        ? await nombreDePerfil(user.id).catch(() => null)
+        : null
+    const nombre = nombreVisible({
+      pushName: pushNameCrudo,
+      nombrePerfil,
+    })
+    const respuesta = textoLecturaQr({
+      nombre,
+      telefono: phone,
+      codigo: contenido,
+    })
+
+    let registrada = true
+    try {
+      await registrarLecturaQr({
+        userId: user.id,
+        phone,
+        pushName: nombre,
+        codigo: contenido,
+      })
+    } catch (error) {
+      registrada = false
+      // La lectura se responde igual: la BD caída nunca deja silencio.
+      logInfo("whatsapp.qr_registro_fallido", {
+        tenant: session.tenantId,
+        phone: maskNumber(phone),
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+
+    logWhatsAppMessageDetached({
+      direction: "in",
+      userId: user.id,
+      phone,
+      text: messageText || `[archivo: ${mediaInfo.mimeType}]`,
+      meta: {
+        jid,
+        rama: "lector_qr",
+        tenant: session.tenantId,
+        media: mediaInfo.mimeType,
+      },
+    })
+    await sendTextToJid(session, jid, respuesta, {
+      sinAvisoOptOut: true,
+    }).catch((error: unknown) => log("qr_reply_send", error))
+    logWhatsAppMessageDetached({
+      direction: "out",
+      userId: user.id,
+      phone,
+      text: respuesta,
+      meta: { jid, source: "lector_qr", tenant: session.tenantId },
+    })
+    logInfo("whatsapp.qr_leido", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+      codigo: contenido,
+      registrada,
+    })
+    return true
+  }
+
+  if (!pideQr) return false
+
+  // Pidió un QR y no se pudo leer (o no cumplió el contrato): guía con el
+  // aviso de baja NORMAL del canal (sendTextToJid lo añade por omisión).
+  logWhatsAppMessageDetached({
+    direction: "in",
+    userId: user.id,
+    phone,
+    text: messageText || `[archivo: ${mediaInfo.mimeType}]`,
+    meta: {
+      jid,
+      rama: "lector_qr_no_leido",
+      tenant: session.tenantId,
+      media: mediaInfo.mimeType,
+    },
+  })
+  await sendTextToJid(session, jid, TEXTO_QR_NO_LEIDO).catch(
+    (error: unknown) => log("qr_guide_send", error)
+  )
+  logWhatsAppMessageDetached({
+    direction: "out",
+    userId: user.id,
+    phone,
+    text: TEXTO_QR_NO_LEIDO,
+    meta: { jid, source: "lector_qr_guia", tenant: session.tenantId },
+  })
+  return true
+}
+
 async function handleIncomingMessage(
   session: WhatsAppSession,
   m: WAMessage
@@ -1159,6 +1404,56 @@ async function handleIncomingMessage(
   const caption = extractCaption(m.message)
   const mediaInfo = extractMediaInfo(m.message)
 
+  /*
+   * LECTOR DE QR (usuarios registrados, AMBAS sesiones): una foto del QR
+   * del Generador se decodifica de forma determinista ANTES de cualquier
+   * gate del asistente (funciona sin visión configurada) y ANTES del
+   * enrutado/silencio de negocio (hoy todo adjunto de usuario se perdía).
+   * Los números NO registrados jamás llegan aquí (sus ramas no se tocan).
+   */
+  let entrantePermitido: boolean | null = null
+  const permitirEntranteUnaVez = (): boolean =>
+    (entrantePermitido ??= allowInbound(session, phone))
+
+  // Descarga única del adjunto: el lector QR y el guardado del flujo
+  // legado comparten los mismos bytes (sin doble descarga).
+  let adjuntoDescargado: { bytes: Buffer } | { error: unknown } | null = null
+  const descargarAdjuntoUnaVez = async (): Promise<Buffer> => {
+    if (adjuntoDescargado) {
+      if ("bytes" in adjuntoDescargado) return adjuntoDescargado.bytes
+      throw adjuntoDescargado.error
+    }
+    const socket = session.socket
+    if (!socket) throw new Error("whatsapp_socket_not_ready")
+    try {
+      const bytes = await downloadIncomingMedia(m, socket)
+      adjuntoDescargado = { bytes }
+      return bytes
+    } catch (error) {
+      adjuntoDescargado = { error }
+      throw error
+    }
+  }
+
+  if (mediaInfo) {
+    const qrManejado = await maybeHandleQrPhoto({
+      session,
+      jid,
+      phone,
+      user: { id: user.id },
+      m,
+      text,
+      caption,
+      mediaInfo,
+      descargar: descargarAdjuntoUnaVez,
+      permitirEntrante: permitirEntranteUnaVez,
+    }).catch((error: unknown) => {
+      log("qr_photo_branch", error)
+      return false
+    })
+    if (qrManejado) return
+  }
+
   if (session.kind === "business") {
     // NEGOCIO con USUARIO del tenant (§4.5 2B): SOLO la intercepción de
     // «Solicito un link de pago…» (texto). Adjuntos, en silencio: el número
@@ -1262,7 +1557,7 @@ async function handleIncomingMessage(
     return
   }
 
-  if (!allowInbound(session, phone)) return
+  if (!permitirEntranteUnaVez()) return
 
   const socket = session.socket
   if (!socket) return
@@ -1335,7 +1630,7 @@ async function handleIncomingMessage(
   if (mediaInfo) {
     let bytes: Buffer
     try {
-      bytes = await downloadIncomingMedia(m, socket)
+      bytes = await descargarAdjuntoUnaVez()
     } catch (error) {
       log("media_download", error)
       await sendTextToJid(

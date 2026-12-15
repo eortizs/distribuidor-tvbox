@@ -60,7 +60,7 @@ const esMayuscula = (caracter: string) => caracter >= "A" && caracter <= "Z"
 const esMinuscula = (caracter: string) => caracter >= "a" && caracter <= "z"
 
 /** ¿La cadena cumple longitud, alfabeto y al menos una mayúscula y minúscula? */
-function esCadenaValida(cadena: string): boolean {
+export function esCadenaValida(cadena: string): boolean {
   if (cadena.length !== QR_LONGITUD) return false
   let tieneMayuscula = false
   let tieneMinuscula = false

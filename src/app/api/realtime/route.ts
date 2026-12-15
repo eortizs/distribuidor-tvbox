@@ -96,6 +96,11 @@ function inScope(scope: SessionScope, event: RealtimeEvent): boolean {
     // compartido como inventario — el refetch ya llega filtrado por RLS.
     case "recompensas":
       return true
+    // Lecturas de QR por WhatsApp: criterio tenant-wide como artículos —
+    // el refetch llega filtrado por RLS y la lista solo la pinta el
+    // propietario (la página no consulta la tabla para otros roles).
+    case "qr_lecturas":
+      return true
     case "expenses":
       return event.distribuidorId === scope.userId
     // Usuarios/permisos: solo los que tocan la propia cuenta.
