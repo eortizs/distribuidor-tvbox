@@ -71,6 +71,36 @@ export function extractCaption(message: object | null | undefined): string {
   return captionOf(content.imageMessage) || captionOf(content.documentMessage)
 }
 
+/**
+ * Ubicación (fija o en tiempo real) que trae el mensaje, ya desenvuelto
+ * (efímeros/view-once). Devuelve el tipo y los campos crudos de Baileys sin
+ * bajar medios ni tocar `jpegThumbnail`.
+ */
+export function extractLocationInfo(
+  message: object | null | undefined
+): {
+  tipo: "locationMessage" | "liveLocationMessage"
+  campos: Record<string, unknown>
+} | null {
+  const content = unwrappedContent(message)
+  if (!content) return null
+  const live = content.liveLocationMessage
+  if (live && typeof live === "object") {
+    return {
+      tipo: "liveLocationMessage",
+      campos: live as Record<string, unknown>,
+    }
+  }
+  const location = content.locationMessage
+  if (location && typeof location === "object") {
+    return {
+      tipo: "locationMessage",
+      campos: location as Record<string, unknown>,
+    }
+  }
+  return null
+}
+
 /** El archivo (imagen o documento) que trae el mensaje, sin bajar nada. */
 export function extractMediaInfo(
   message: object | null | undefined

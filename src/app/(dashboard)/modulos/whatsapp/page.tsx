@@ -12,6 +12,7 @@ import {
 } from "@/server/whatsapp/service"
 import { listMembers } from "@/server/lealtad/repository"
 import { getWhatsAppStatus } from "@/server/whatsapp/gateway"
+import { listarUbicacionesRecientes } from "@/server/whatsapp/ubicaciones"
 import { LEGACY_TENANT_ID } from "@/server/tenant/identity"
 import { findTenantById } from "@/server/tenant/context"
 import { whatsappAgentNumber } from "@/server/whatsapp/config"
@@ -32,14 +33,16 @@ export default async function WhatsAppPage() {
   const agentNumber = isLegacy
     ? whatsappAgentNumber()
     : ((await findTenantById(tenantId ?? ""))?.whatsappNumber ?? null)
-  const [outbox, log, users, contacts, optOuts, members] = await Promise.all([
-    listWhatsAppOutbox(),
-    listWhatsAppLog(50),
-    listUsers(),
-    listWhatsAppContacts(),
-    listWhatsAppOptOuts(),
-    listMembers(),
-  ])
+  const [outbox, log, users, contacts, optOuts, members, locations] =
+    await Promise.all([
+      listWhatsAppOutbox(),
+      listWhatsAppLog(50),
+      listUsers(),
+      listWhatsAppContacts(),
+      listWhatsAppOptOuts(),
+      listMembers(),
+      listarUbicacionesRecientes(),
+    ])
 
   const registered = users
     .filter((user) => user.whatsappPhone)
@@ -64,6 +67,7 @@ export default async function WhatsAppPage() {
         initialContacts={contacts}
         initialOptOuts={optOuts}
         initialMembers={members}
+        initialLocations={locations}
       />
     </div>
   )

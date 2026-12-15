@@ -78,6 +78,11 @@ import {
   listarCombos,
   listarPromociones,
 } from "@/server/recompensas/promociones"
+import {
+  UBICACIONES_PROPIAS_TOOL,
+  formatearFechaCdmx,
+} from "@/lib/wa-ubicacion"
+import { ultimasUbicacionesDeUsuario } from "@/server/whatsapp/ubicaciones"
 import { resolvePaymentOrderWhatsAppNumber } from "@/server/links-pago/wa-link"
 import { listarVista } from "@/server/tickets/service"
 import { AppError } from "@/server/umejson/types"
@@ -432,6 +437,19 @@ export const ASSISTANT_TOOLS = [
       name: "mi_perfil",
       description:
         "Datos de la cuenta actual: usuario (correo), perfil (admin o distribuidor), reseller FlujoTV ligado y saldo vigente.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "mi_ubicacion",
+      description:
+        "Consulta las últimas ubicaciones que el propio usuario ha enviado por WhatsApp (fijas o en tiempo real), la más reciente primero, con fecha, coordenadas, nombre/dirección y enlace de Google Maps. Solo devuelve las ubicaciones del usuario actual.",
       parameters: {
         type: "object",
         properties: {},
@@ -1336,6 +1354,34 @@ async function miPerfil(userId: string) {
     reseller_flujotv: reseller,
     saldo_cupones: round2(saldos.cupones),
     saldo_tokens: round2(saldos.tokens),
+  }
+}
+
+async function miUbicacion(userId: string) {
+  const ubicaciones = await ultimasUbicacionesDeUsuario(
+    userId,
+    UBICACIONES_PROPIAS_TOOL
+  )
+  if (ubicaciones.length === 0) {
+    return {
+      ok: true,
+      total: 0,
+      ubicaciones: [],
+      mensaje: "Aún no has enviado ninguna ubicación por WhatsApp.",
+    }
+  }
+  return {
+    ok: true,
+    total: ubicaciones.length,
+    ubicaciones: ubicaciones.map((ubicacion) => ({
+      fecha: formatearFechaCdmx(ubicacion.updatedAt),
+      tipo: ubicacion.enVivo ? "en_vivo" : "fija",
+      latitud: ubicacion.lat,
+      longitud: ubicacion.lng,
+      nombre: ubicacion.nombre,
+      direccion: ubicacion.direccion,
+      enlace_mapa: ubicacion.enlaceMapa,
+    })),
   }
 }
 
@@ -2317,6 +2363,8 @@ export async function executeAssistantTool(
         return JSON.stringify(await withTimeout(estadoOrden(args, userId)))
       case "mi_perfil":
         return JSON.stringify(await withTimeout(miPerfil(userId)))
+      case "mi_ubicacion":
+        return JSON.stringify(await withTimeout(miUbicacion(userId)))
       case "cotizar_renovacion":
         return JSON.stringify(await withTimeout(cotizarRenovacion(args, userId)))
       case "canjear_renovacion":

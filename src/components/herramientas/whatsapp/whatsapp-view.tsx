@@ -45,6 +45,7 @@ import type {
   WhatsAppOptOutRow,
   WhatsAppOutboxRow,
 } from "@/server/whatsapp/service"
+import type { UbicacionRegistro } from "@/lib/wa-ubicacion"
 import type { LoyaltyMember } from "@/server/lealtad/repository"
 import type { WhatsAppStatusInfo } from "@/server/whatsapp/gateway"
 import {
@@ -131,6 +132,7 @@ export function WhatsAppView({
   initialContacts,
   initialOptOuts,
   initialMembers,
+  initialLocations,
 }: {
   initialStatus: WhatsAppStatusInfo
   /** Número del canal (solo admin); null si el módulo está sin config. */
@@ -146,6 +148,8 @@ export function WhatsAppView({
   initialOptOuts: WhatsAppOptOutRow[]
   /** Miembros del Plan de Lealtad (solo lectura). */
   initialMembers: LoyaltyMember[]
+  /** Últimas ubicaciones enviadas por usuarios registrados. */
+  initialLocations: UbicacionRegistro[]
 }) {
   const isBusiness = variant === "business"
   const [status, setStatus] = useState(initialStatus)
@@ -154,6 +158,7 @@ export function WhatsAppView({
   const [contacts, setContacts] = useState(initialContacts)
   const [optOuts, setOptOuts] = useState(initialOptOuts)
   const [members, setMembers] = useState(initialMembers)
+  const [locations, setLocations] = useState(initialLocations)
   const [reactivarObjetivo, setReactivarObjetivo] =
     useState<WhatsAppOptOutRow | null>(null)
   const [reactivando, setReactivando] = useState(false)
@@ -173,15 +178,23 @@ export function WhatsAppView({
   const fetchData = useCallback(async () => {
     setRefreshing(true)
     try {
-      const [statusRes, outboxRes, logRes, contactsRes, optOutsRes, membersRes] =
-        await Promise.all([
-          fetch("/api/whatsapp/status", { cache: "no-store" }),
-          fetch("/api/whatsapp/outbox", { cache: "no-store" }),
-          fetch("/api/whatsapp/log?limit=50", { cache: "no-store" }),
-          fetch("/api/whatsapp/contacts", { cache: "no-store" }),
-          fetch("/api/whatsapp/opt-outs", { cache: "no-store" }),
-          fetch("/api/lealtad/miembros", { cache: "no-store" }),
-        ])
+      const [
+        statusRes,
+        outboxRes,
+        logRes,
+        contactsRes,
+        optOutsRes,
+        membersRes,
+        locationsRes,
+      ] = await Promise.all([
+        fetch("/api/whatsapp/status", { cache: "no-store" }),
+        fetch("/api/whatsapp/outbox", { cache: "no-store" }),
+        fetch("/api/whatsapp/log?limit=50", { cache: "no-store" }),
+        fetch("/api/whatsapp/contacts", { cache: "no-store" }),
+        fetch("/api/whatsapp/opt-outs", { cache: "no-store" }),
+        fetch("/api/lealtad/miembros", { cache: "no-store" }),
+        fetch("/api/whatsapp/ubicaciones", { cache: "no-store" }),
+      ])
       if (statusRes.ok) {
         const payload = (await statusRes.json()) as { data?: WhatsAppStatusInfo }
         if (payload.data) {
@@ -220,6 +233,12 @@ export function WhatsAppView({
           data?: { items?: LoyaltyMember[] }
         }
         if (payload.data?.items) setMembers(payload.data.items)
+      }
+      if (locationsRes.ok) {
+        const payload = (await locationsRes.json()) as {
+          data?: { items?: UbicacionRegistro[] }
+        }
+        if (payload.data?.items) setLocations(payload.data.items)
       }
     } catch {
       // Sondeo mejor esfuerzo: la vista reintenta en el siguiente ciclo.
@@ -691,6 +710,119 @@ export function WhatsAppView({
     []
   )
 
+  const locationColumns = useMemo<
+    ColumnDef<DataGridFeatures, UbicacionRegistro>[]
+  >(
+    () => [
+      {
+        accessorKey: "username",
+        id: "username",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Usuario" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-foreground text-xs font-medium">
+            {row.original.username ?? row.original.pushName ?? "—"}
+          </span>
+        ),
+        size: 180,
+      },
+      {
+        accessorKey: "phone",
+        id: "phone",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Teléfono" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            +{row.original.phone}
+          </span>
+        ),
+        size: 140,
+      },
+      {
+        accessorKey: "enVivo",
+        id: "enVivo",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Tipo" />
+        ),
+        cell: ({ row }) => (
+          <Badge
+            variant={row.original.enVivo ? "info-light" : "secondary"}
+            size="sm"
+          >
+            {row.original.enVivo ? "En vivo" : "Fija"}
+          </Badge>
+        ),
+        size: 90,
+      },
+      {
+        id: "ubicacion",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Ubicación" />
+        ),
+        cell: ({ row }) => {
+          const etiqueta = [row.original.nombre, row.original.direccion]
+            .filter(
+              (parte): parte is string =>
+                typeof parte === "string" && parte.length > 0
+            )
+            .join(", ")
+          return (
+            <div className="flex flex-col gap-0.5">
+              {etiqueta ? (
+                <span className="text-foreground line-clamp-1 max-w-[260px] text-xs font-medium">
+                  {etiqueta}
+                </span>
+              ) : null}
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {row.original.lat.toFixed(6)}, {row.original.lng.toFixed(6)}
+              </span>
+            </div>
+          )
+        },
+        size: 260,
+      },
+      {
+        accessorKey: "updatedAt",
+        id: "updatedAt",
+        header: ({ column }) => (
+          <DataGridColumnHeader column={column} title="Fecha" />
+        ),
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {fmt(row.original.updatedAt)}
+          </span>
+        ),
+        size: 130,
+      },
+      {
+        id: "mapa",
+        header: () => null,
+        cell: ({ row }) => (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="relative after:content-[''] after:absolute after:-inset-2"
+            render={
+              <a
+                href={row.original.enlaceMapa}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Ver en mapa la ubicación de +${row.original.phone}`}
+              />
+            }
+          >
+            <ExternalLinkIcon className="size-4" aria-hidden="true" />
+            Ver en mapa
+          </Button>
+        ),
+        size: 120,
+      },
+    ],
+    []
+  )
+
   const optOutColumns = useMemo<ColumnDef<DataGridFeatures, WhatsAppOptOutRow>[]>(
     () => [
       {
@@ -879,6 +1011,13 @@ export function WhatsAppView({
     columns: contactColumns,
     data: contacts,
     getRowId: (row: WhatsAppContactRow) => row.id,
+  })
+
+  const locationsTable = useTable({
+    features: dataGridFeatures,
+    columns: locationColumns,
+    data: locations,
+    getRowId: (row: UbicacionRegistro) => row.id,
   })
 
   const optOutsTable = useTable({
@@ -1189,6 +1328,29 @@ export function WhatsAppView({
           recordCount={contacts.length}
           tableLayout={{ dense: true }}
           emptyMessage="Sin contactos todavía."
+        >
+          <DataGridContainer>
+            <DataGridScrollArea>
+              <DataGridTable />
+            </DataGridScrollArea>
+          </DataGridContainer>
+        </DataGrid>
+      </FramePanel>
+
+      <FramePanel className="p-0">
+        <div className="flex flex-col gap-1 px-(--frame-panel-px) pt-(--frame-panel-py)">
+          <h2 className="text-lg font-semibold">Ubicaciones</h2>
+          <p className="text-muted-foreground text-sm pb-3">
+            Últimas ubicaciones que enviaron por WhatsApp los usuarios
+            registrados (fijas o en tiempo real). Cada usuario solo puede
+            consultar la suya desde el asistente; se conservan 90 días.
+          </p>
+        </div>
+        <DataGrid
+          table={locationsTable}
+          recordCount={locations.length}
+          tableLayout={{ dense: true }}
+          emptyMessage="Sin ubicaciones registradas."
         >
           <DataGridContainer>
             <DataGridScrollArea>

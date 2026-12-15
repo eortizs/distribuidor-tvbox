@@ -8,6 +8,10 @@ import { readFile } from "node:fs/promises"
 
 import { podarTicketsViejos } from "@/server/tickets/ticket-imagen"
 import { podarPostitsViejos } from "@/server/postit/render"
+import {
+  UBICACIONES_MAX_POR_TENANT,
+  UBICACION_RETENCION_DIAS,
+} from "@/lib/wa-ubicacion"
 
 import {
   WHATSAPP_KIND_CLIENT_RENEWAL,
@@ -298,6 +302,24 @@ async function tick(): Promise<void> {
             AND sent_at < now() - ($1::int * interval '1 day')`,
         [OUTBOX_SENT_RETENTION_DAYS]
       )
+      // Ubicaciones enviadas por WhatsApp: retención de 90 días y tope de
+      // 5 000 filas por tenant (poda por función SECURITY DEFINER: DELETE
+      // está revocado a la app). Un fallo se registra y no corta el tick.
+      await pool
+        .query("SELECT podar_wa_ubicaciones($1, $2)", [
+          UBICACION_RETENCION_DIAS,
+          UBICACIONES_MAX_POR_TENANT,
+        ])
+        .catch((error: unknown) => {
+          console.error(
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              error: `whatsapp: podar ubicaciones: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            })
+          )
+        })
       // PDFs de tickets viejos (fs puro, sin BD: sin dependencia de tenant).
       await podarTicketsViejos().catch((error: unknown) => {
         console.error(

@@ -22,6 +22,7 @@ import {
   defaultMediaFileName,
   downloadIncomingMedia,
   extractCaption,
+  extractLocationInfo,
   extractMediaInfo,
   extractText,
   log,
@@ -69,6 +70,13 @@ import {
   TEXTO_QR_NO_LEIDO,
   textoLecturaQr,
 } from "@/lib/lector-qr"
+import {
+  parseUbicacion,
+  TEXTO_UBICACION_ERROR_REGISTRO,
+  TEXTO_UBICACION_ILEGIBLE,
+  textoConfirmacionUbicacion,
+  textoTurnoUbicacion,
+} from "@/lib/wa-ubicacion"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -1027,6 +1035,149 @@ async function maybeHandleQrPhoto(input: {
   return true
 }
 
+/* -------------------------------------------------------------------------- */
+/*                 UBICACIÓN ENVIADA POR WhatsApp (usuarios)                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Interceptor de UBICACIÓN (solo USUARIOS REGISTRADOS, sesiones legado y de
+ * negocio): una ubicación fija o en tiempo real se registra en
+ * `wa_ubicaciones` y se confirma con un texto fijo del servidor (sin LLM);
+ * el turno queda persistido en la conversación del asistente. Las
+ * actualizaciones posteriores de una ubicación en vivo solo actualizan la
+ * fila viva: sin respuesta, sin turno de conversación ni bitácora.
+ */
+async function handleLocationMessage(input: {
+  session: WhatsAppSession
+  jid: string
+  phone: string
+  user: { id: string }
+  m: WAMessage
+  info: {
+    tipo: "locationMessage" | "liveLocationMessage"
+    campos: Record<string, unknown>
+  }
+}): Promise<void> {
+  const { session, jid, phone, user, m, info } = input
+
+  // Tope general de ráfagas por teléfono (20/min): consumir el turno en
+  // silencio (no caer a la cortesía de «solo texto»).
+  if (!allowInbound(session, phone)) return
+
+  const ubicacion = parseUbicacion({ mensaje: info.tipo, ...info.campos })
+  if (!ubicacion) {
+    logInfo("whatsapp.ubicacion_ilegible", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+      tipo: info.tipo,
+    })
+    if (!courtesyAllowed(session, phone)) return
+    await sendTextToJid(session, jid, TEXTO_UBICACION_ILEGIBLE).catch(
+      (error: unknown) => log("ubicacion_ilegible_send", error)
+    )
+    return
+  }
+
+  const { registrarUbicacion } = await import("./ubicaciones")
+  let registro: { id: string; insertada: boolean; duplicada: boolean }
+  try {
+    registro = await registrarUbicacion({
+      userId: user.id,
+      phone,
+      pushName: m.pushName,
+      messageId: m.key?.id ?? null,
+      ubicacion,
+    })
+  } catch (error) {
+    // Jamás afirmar que quedó registrada si la BD falló.
+    logInfo("whatsapp.ubicacion_registro_fallido", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+      tipo: info.tipo,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    if (!courtesyAllowed(session, phone)) return
+    await sendTextToJid(session, jid, TEXTO_UBICACION_ERROR_REGISTRO).catch(
+      (errorEnvio: unknown) => log("ubicacion_error_send", errorEnvio)
+    )
+    return
+  }
+
+  logInfo("whatsapp.ubicacion_registrada", {
+    tenant: session.tenantId,
+    phone: maskNumber(phone),
+    tipo: info.tipo,
+    insertada: registro.insertada,
+    duplicada: registro.duplicada,
+  })
+
+  // Redelivery de una ubicación fija ya registrada: no se vuelve a confirmar.
+  if (registro.duplicada) return
+
+  const primeraVezEnVivo = ubicacion.enVivo && registro.insertada
+  // Actualización en vivo posterior: solo el UPDATE de la fila; sin
+  // respuesta, sin turno de conversación y sin entrada en wa_message_log.
+  if (ubicacion.enVivo && !primeraVezEnVivo) return
+
+  const fechaIso = new Date().toISOString()
+  const textoTurno = textoTurnoUbicacion(ubicacion, fechaIso)
+  const respuesta = textoConfirmacionUbicacion(ubicacion, fechaIso, {
+    primeraVezEnVivo,
+  })
+
+  // El turno queda en la conversación compartida (PWA/WhatsApp) para que el
+  // LLM tenga la ubicación de contexto en turnos posteriores.
+  try {
+    const { appendConversationMessage } = await import(
+      "@/server/asistente/conversations"
+    )
+    await appendConversationMessage({
+      userId: user.id,
+      role: "user",
+      content: textoTurno,
+      channel: "whatsapp",
+    })
+    await appendConversationMessage({
+      userId: user.id,
+      role: "assistant",
+      content: respuesta,
+      channel: "whatsapp",
+    })
+  } catch (error) {
+    log("ubicacion_turno_persistir", error)
+  }
+
+  const { logWhatsAppMessageDetached } = await import("./service")
+  logWhatsAppMessageDetached({
+    direction: "in",
+    userId: user.id,
+    phone,
+    text: textoTurno,
+    meta: {
+      jid,
+      rama: "ubicacion",
+      tenant: session.tenantId,
+      tipo: info.tipo,
+    },
+  })
+  // Respuesta a lo que el usuario pidió: lleva el aviso CANCELAR normal del canal.
+  await sendTextToJid(session, jid, respuesta).catch((error: unknown) =>
+    log("ubicacion_reply_send", error)
+  )
+  logWhatsAppMessageDetached({
+    direction: "out",
+    userId: user.id,
+    phone,
+    text: respuesta,
+    meta: {
+      jid,
+      source: "ubicacion",
+      tenant: session.tenantId,
+      tipo: info.tipo,
+    },
+  })
+}
+
 async function handleIncomingMessage(
   session: WhatsAppSession,
   m: WAMessage
@@ -1397,6 +1548,28 @@ async function handleIncomingMessage(
     // Diagnóstico: el espejo salió bien pero el chat no matchea — dejar la
     // huella del teléfono resuelto para ver la forma del JID entrante.
     log(`incoming_contact_silent phone=${phone} jid=${jid}`)
+    return
+  }
+
+  /*
+   * UBICACIÓN (usuarios registrados, AMBAS sesiones): un mensaje de
+   * ubicación (fija o en tiempo real) se registra y confirma de forma
+   * determinista ANTES de cualquier gate del asistente o del silencio de
+   * negocio — donde antes caía como «solo texto» o se perdía. Los números no
+   * registrados jamás llegan aquí (su bloque if (!user) ya terminó arriba).
+   */
+  const ubicacionInfo = extractLocationInfo(m.message)
+  if (ubicacionInfo) {
+    await handleLocationMessage({
+      session,
+      jid,
+      phone,
+      user: { id: user.id },
+      m,
+      info: ubicacionInfo,
+    }).catch((error: unknown) => {
+      log("ubicacion_branch", error)
+    })
     return
   }
 
