@@ -18,6 +18,7 @@ import {
   PlugZapIcon,
   QrCodeIcon,
   ReceiptTextIcon,
+  ScanQrCodeIcon,
   ShoppingBasketIcon,
   StickyNoteIcon,
   TimerIcon,
@@ -131,6 +132,14 @@ export const MODULOS: Modulo[] = [
     href: "/modulos/cronometro",
     modulo: "general",
     icon: TimerIcon,
+  },
+  {
+    title: "Generador QR",
+    description:
+      "Muestra un código QR dinámico que cambia cada segundo con una cadena aleatoria de 8 caracteres impresa debajo.",
+    href: "/modulos/generador-qr",
+    modulo: "core",
+    icon: ScanQrCodeIcon,
   },
   {
     title: "Lista de compras",

@@ -28,6 +28,7 @@ export const CORE_ROUTE_PREFIXES = [
   "/modulos/links-de-pago",
   "/modulos/reporte-spei",
   "/modulos/calculadora",
+  "/modulos/generador-qr",
   "/modulos/alta-de-articulos",
   "/modulos/pedidos",
   "/modulos/inventario",
