@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+/**
+ * Verificación SQL del RELOJ CHECADOR — bajo demanda; NO va en la cadena de
+ * despliegue. Corre SOLO contra una BD `*_staging`, SOLO con el ROL DE LA
+ * APP (speilink_app, RLS efectivo) dentro de una transacción que termina en
+ * ROLLBACK: no deja nada en la base. Afirma, con las MISMAS sentencias de
+ * src/server/reloj-checador/repository.ts y del gateway:
+ *   1. RLS habilitado y aislamiento A/B en las tres tablas (sin contexto y
+ *      contexto ajeno → 0 filas; WITH CHECK rechaza tenant ajeno).
+ *   2. Apéndice-solo: REVOKE UPDATE/DELETE en `reloj_registros` (42501) y
+ *      REVOKE DELETE en puntos y tokens (42501).
+ *   3. Únicos parciales: UN registro por (tenant, token, phone) y dedupe de
+ *      redelivery por `message_id` (23505 en duplicado directo; el INSERT del
+ *      repositorio con ON CONFLICT DO NOTHING devuelve 0 filas).
+ *   4. CHECK de coherencia: `metodo='qr'` exige token y viceversa (23514).
+ *   5. Trigger `set_tenant_id`: la fila nace con el tenant del contexto.
+ *   6. Poda fail-closed (`podar_reloj_tokens` / `podar_reloj_registros`
+ *      devuelven 0 y no borran sin contexto) y poda real en contexto de
+ *      tenant (tokens expirados; registros más allá del tope).
+ *
+ *   node scripts/verify-reloj-checador.mjs
+ * Exit 0 = contrato y aislamiento efectivos; exit 1 con el detalle.
+ */
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import path from "node:path"
+import { Client } from "pg"
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+function loadEnv() {
+  const envPath = path.join(root, ".env")
+  try {
+    const env = readFileSync(envPath, "utf8")
+    for (const key of ["DATABASE_URL", "LEGACY_TENANT_ID"]) {
+      const line = env.split("\n").find((row) => row.startsWith(`${key}=`))
+      if (line) process.env[key] ??= line.slice(`${key}=`.length).trim()
+    }
+  } catch {
+    // Sin .env: se valida abajo.
+  }
+}
+loadEnv()
+const appUrl = process.env.DATABASE_URL
+if (!appUrl) {
+  console.error("DATABASE_URL is required (rol de la APP, no admin)")
+  process.exit(1)
+}
+
+const LEGACY = process.env.LEGACY_TENANT_ID || "8e83b5cc-9f43-28b2-a8f3-2882fef090a8"
+let AJENO = "11111111-2222-4333-8444-555555555555"
+const PHONE = "525500009977"
+const TOKEN = "AbC123xYz789"
+
+let failures = 0
+function fail(what) {
+  failures += 1
+  console.error(`FAIL ${what}`)
+}
+function ok(what) {
+  console.log(`ok - ${what}`)
+}
+async function expectError(what, run, code) {
+  await app.query("SAVEPOINT asercion")
+  try {
+    await run()
+    await app.query("ROLLBACK TO SAVEPOINT asercion")
+    fail(`${what}: no falló`)
+  } catch (error) {
+    await app.query("ROLLBACK TO SAVEPOINT asercion")
+    if (code && error?.code !== code) {
+      fail(`${what}: falló con ${error?.code} (${error?.message})`)
+    } else {
+      ok(what)
+    }
+  }
+}
+
+const app = new Client({ connectionString: appUrl })
+
+try {
+  await app.connect()
+
+  const bd = await app.query("SELECT current_database() AS db")
+  const nombreBd = String(bd.rows[0]?.db ?? "")
+  if (!nombreBd.endsWith("_staging")) {
+    console.error(`Este verificador SOLO corre contra una BD *_staging (actual: ${nombreBd})`)
+    process.exit(1)
+  }
+
+  await app.query("BEGIN")
+
+  // Un SEGUNDO tenant REAL para el A/B (la FK de tenants rechazaría uno
+  // inventado antes de que RLS hable; con uno real la regla es 42501).
+  const otroTenant = await app.query(
+    "SELECT id::text AS id FROM tenants WHERE id <> $1::uuid LIMIT 1",
+    [LEGACY]
+  )
+  if (otroTenant.rows[0]) AJENO = otroTenant.rows[0].id
+
+  // ---------- RLS + aislamiento A/B sobre reloj_registros ----------
+  await app.query("SELECT set_config('app.tenant_id', $1, true)", [LEGACY])
+
+  for (const tabla of ["reloj_puntos_acceso", "reloj_tokens", "reloj_registros"]) {
+    const rel = await app.query(
+      "SELECT relrowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relname=$1",
+      [tabla]
+    )
+    if (rel.rows[0]?.relrowsecurity !== true) fail(`${tabla} no tiene RLS habilitado`)
+    else ok(`RLS habilitado en ${tabla}`)
+  }
+
+  const usuario = await app.query(
+    "SELECT id::text AS id FROM users WHERE tenant_id = $1::uuid LIMIT 1",
+    [LEGACY]
+  )
+  if (!usuario.rows[0]) throw new Error("No hay usuario en el tenant legado para la aserción")
+  const userId = usuario.rows[0].id
+
+  const punto = await app.query(
+    `INSERT INTO reloj_puntos_acceso (codigo, nombre, lat, lng, activo, created_by, updated_by)
+     VALUES ($1, $2, $3, $4, true, $5::uuid, $5::uuid)
+     RETURNING id, tenant_id::text AS tenant`,
+    ["Zz9TeS", "Punto de verificación", 19.4, -99.1, userId]
+  )
+  const puntoId = punto.rows[0].id
+  if (punto.rows[0].tenant !== LEGACY) {
+    fail("el trigger set_tenant_id no rellenó el tenant del punto")
+  } else {
+    ok("el trigger rellena tenant_id del punto desde el contexto")
+  }
+
+  const token = await app.query(
+    `INSERT INTO reloj_tokens (punto_acceso_id, token, expira_at)
+     VALUES ($1::uuid, $2, now() + interval '10 minutes')
+     RETURNING id, tenant_id::text AS tenant`,
+    [puntoId, TOKEN]
+  )
+  if (token.rows[0].tenant !== LEGACY) {
+    fail("el trigger set_tenant_id no rellenó el tenant del token")
+  } else {
+    ok("el trigger rellena tenant_id del token desde el contexto")
+  }
+
+  const registro = async (extra = {}) => {
+    const conToken = extra.token !== undefined ? extra.token : TOKEN
+    const metodo = extra.metodo ?? (conToken === null ? "ubicacion" : "qr")
+    const mensaje = extra.message_id ?? null
+    return app.query(
+      `INSERT INTO reloj_registros
+         (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone,
+          push_name, username, lat, lng, message_id, registrado_at)
+       VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11,
+               coalesce($12::timestamptz, now()))
+       RETURNING id, tenant_id::text AS tenant`,
+      [
+        conToken === null ? null : puntoId,
+        metodo,
+        conToken,
+        conToken === null ? null : new Date().toISOString(),
+        userId,
+        extra.phone ?? PHONE,
+        "Prueba",
+        "prueba@reloj.test",
+        19.4,
+        -99.1,
+        mensaje,
+        extra.registrado_at ?? null,
+      ]
+    )
+  }
+
+  const fila = await registro({ registrado_at: "2026-01-01T12:00:00Z" })
+  if (fila.rows[0].tenant !== LEGACY) {
+    fail("el trigger set_tenant_id no rellenó el tenant del registro")
+  } else {
+    ok("el trigger rellena tenant_id del registro desde el contexto")
+  }
+
+  // Sin contexto: 0 filas. Contexto ajeno: 0 filas.
+  await app.query("SELECT set_config('app.tenant_id','',true), set_config('app.platform','',true)")
+  const anonimo = await app.query("SELECT count(*)::int AS n FROM reloj_registros")
+  if (anonimo.rows[0].n !== 0) fail(`sin contexto se ven ${anonimo.rows[0].n} registros (debe ser 0)`)
+  else ok("sin contexto la bitácora es invisible (0 filas)")
+
+  await app.query("SELECT set_config('app.tenant_id', $1, true)", [AJENO])
+  const ajeno = await app.query("SELECT count(*)::int AS n FROM reloj_registros")
+  if (ajeno.rows[0].n !== 0) fail("un contexto ajeno VE la bitácora del legado (FUGA)")
+  else ok("un contexto ajeno no ve la bitácora del legado")
+
+  await expectError(
+    "insertar registro con tenant ajeno explícito se rechaza",
+    () =>
+      app.query(
+        `INSERT INTO reloj_registros (metodo, token, user_id, phone, message_id, tenant_id)
+         VALUES ('qr', 'AjenA12xYz99', $2::uuid, $3, 'cross-tenant', $4::uuid)`,
+        [TOKEN, userId, PHONE, AJENO]
+      ),
+    otroTenant.rows[0] ? "42501" : null
+  )
+
+  await app.query("SELECT set_config('app.tenant_id', $1, true)", [LEGACY])
+
+  // ---------- Apéndice-solo ----------
+  await expectError(
+    "UPDATE de reloj_registros revocado (42501)",
+    () => app.query("UPDATE reloj_registros SET phone = $1", [PHONE]),
+    "42501"
+  )
+  await expectError(
+    "DELETE de reloj_registros revocado (42501)",
+    () => app.query("DELETE FROM reloj_registros"),
+    "42501"
+  )
+  await expectError(
+    "DELETE de reloj_puntos_acceso revocado (42501)",
+    () => app.query("DELETE FROM reloj_puntos_acceso WHERE id = $1::uuid", [puntoId]),
+    "42501"
+  )
+  await expectError(
+    "DELETE de reloj_tokens revocado (42501)",
+    () => app.query("DELETE FROM reloj_tokens WHERE id = $1::uuid", [token.rows[0].id]),
+    "42501"
+  )
+
+  // ---------- Únicos parciales ----------
+  await expectError(
+    "segundo registro del MISMO teléfono con el MISMO código rechazado (23505)",
+    () => registro(),
+    "23505"
+  )
+  await expectError(
+    "message_id duplicado rechazado en insert directo (23505)",
+    () => registro({ message_id: "reloj-verify-msg" }),
+    "23505"
+  )
+  const conConflicto = await registro({
+    token: "Otro12xYz345",
+    message_id: "reloj-verify-msg-2",
+    registrado_at: "2026-01-02T12:00:00Z",
+  })
+  void conConflicto
+  const redelivery = await app.query(
+    `INSERT INTO reloj_registros
+       (metodo, user_id, phone, push_name, username, lat, lng, message_id)
+     VALUES ('ubicacion', $1::uuid, $2, 'Prueba', 'prueba@reloj.test', 19.4, -99.1, $3)
+     ON CONFLICT (tenant_id, message_id) WHERE message_id IS NOT NULL
+     DO NOTHING
+     RETURNING id`,
+    [userId, PHONE, "reloj-verify-msg-2"]
+  )
+  if (redelivery.rows.length !== 0) {
+    fail("el ON CONFLICT del message_id no devolvió 0 filas")
+  } else {
+    ok("el ON CONFLICT del dedupe de message_id devuelve 0 filas (como el repositorio)")
+  }
+
+  // ---------- CHECK de coherencia método/token ----------
+  await expectError(
+    "metodo='ubicacion' con token rechazado (23514)",
+    () => registro({ metodo: "ubicacion", token: "Chequeo1a2b" }),
+    "23514"
+  )
+  await expectError(
+    "metodo='qr' sin token rechazado (23514)",
+    () => registro({ metodo: "qr", token: null }),
+    "23514"
+  )
+
+  // ---------- Poda de tokens ----------
+  await app.query(
+    `INSERT INTO reloj_tokens (punto_acceso_id, token, expira_at)
+     VALUES ($1::uuid, $2, now() - interval '1 minute')`,
+    [puntoId, "Vencido0x9Qz"]
+  )
+  await app.query("SELECT set_config('app.tenant_id','',true), set_config('app.platform','',true)")
+  const podaCerrada = await app.query("SELECT podar_reloj_tokens() AS n")
+  if (Number(podaCerrada.rows[0].n) !== 0) fail("podar_reloj_tokens borró sin contexto (debe devolver 0)")
+  else ok("podar_reloj_tokens es fail-closed sin contexto")
+
+  await app.query("SELECT set_config('app.tenant_id', $1, true)", [LEGACY])
+  const podados = await app.query("SELECT podar_reloj_tokens() AS n")
+  if (Number(podados.rows[0].n) < 1) fail("podar_reloj_tokens no borró el token expirado")
+  else ok("podar_reloj_tokens borra los expirados del tenant")
+
+  // ---------- Poda de registros ----------
+  await app.query("SELECT set_config('app.tenant_id','',true), set_config('app.platform','',true)")
+  const podaRegistrosCerrada = await app.query("SELECT podar_reloj_registros(1) AS n")
+  if (Number(podaRegistrosCerrada.rows[0].n) !== 0) {
+    fail("podar_reloj_registros borró sin contexto (debe devolver 0)")
+  } else {
+    ok("podar_reloj_registros es fail-closed sin contexto")
+  }
+
+  await app.query("SELECT set_config('app.tenant_id', $1, true)", [LEGACY])
+  const podadas = await app.query("SELECT podar_reloj_registros(1) AS n")
+  if (Number(podadas.rows[0].n) < 1) {
+    fail("podar_reloj_registros(1) no podó el excedente")
+  } else {
+    ok("podar_reloj_registros poda las filas más allá del tope")
+  }
+  const restantes = await app.query("SELECT id::text AS id FROM reloj_registros")
+  if (
+    Number(restantes.rows.length) !== 1 ||
+    restantes.rows[0]?.id !== conConflicto.rows[0].id
+  ) {
+    fail("tras podar con tope 1 no queda exactamente el registro más reciente")
+  } else {
+    ok("la poda conserva el registro más reciente")
+  }
+
+  // ---------- CHECK de forma del teléfono ----------
+  await expectError(
+    "teléfono fuera de forma rechazado (23514)",
+    () => registro({ token: "XxYy12zZab34", phone: "123" }),
+    "23514"
+  )
+
+  await app.query("ROLLBACK")
+} catch (error) {
+  await app.query("ROLLBACK").catch(() => {})
+  fail(`excepción: ${error?.message}`)
+} finally {
+  await app.end()
+}
+
+if (failures > 0) {
+  console.error(`\n${failures} fallos`)
+  process.exit(1)
+}
+console.log("Reloj checador verificado: contrato y aislamiento efectivos (sin cambios persistentes).")

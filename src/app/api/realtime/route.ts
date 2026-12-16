@@ -101,6 +101,11 @@ function inScope(scope: SessionScope, event: RealtimeEvent): boolean {
     // propietario (la página no consulta la tabla para otros roles).
     case "qr_lecturas":
       return true
+    // Registros del reloj checador: mismo criterio tenant-wide — el
+    // refetch llega filtrado por RLS y la vista acota por usuario (la
+    // sucursal solo ve los suyos, el propietario todo el tenant).
+    case "reloj_checador":
+      return true
     case "expenses":
       return event.distribuidorId === scope.userId
     // Usuarios/permisos: solo los que tocan la propia cuenta.

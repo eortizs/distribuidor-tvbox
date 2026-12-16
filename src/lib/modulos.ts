@@ -5,6 +5,7 @@ import {
   BoxesIcon,
   CalculatorIcon,
   ClapperboardIcon,
+  ClockIcon,
   GiftIcon,
   ImageIcon,
   LandmarkIcon,
@@ -263,6 +264,14 @@ export const MODULOS: Modulo[] = [
     href: "/modulos/post-it",
     modulo: "core",
     icon: MegaphoneIcon,
+  },
+  {
+    title: "Reloj checador",
+    description:
+      "Registro de accesos: puntos con QR que rota cada 30 s en una pantalla y los trabajadores lo fotografían por WhatsApp; la ubicación enviada también deja registro, con bitácora y PDF.",
+    href: "/modulos/reloj-checador",
+    modulo: "core",
+    icon: ClockIcon,
   },
 ]
 

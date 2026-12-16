@@ -77,6 +77,19 @@ import {
   textoConfirmacionUbicacion,
   textoTurnoUbicacion,
 } from "@/lib/wa-ubicacion"
+import {
+  clasificarContenidoQr,
+  nombreVisibleReloj,
+  RELOJ_NOMBRE_SIN_RESERVA,
+  TEXTO_ERROR_REGISTRO,
+  TEXTO_MUY_PRONTO,
+  TEXTO_PUNTO_INACTIVO,
+  TEXTO_QR_AJENO,
+  TEXTO_TOKEN_AGOTADO,
+  TEXTO_TOKEN_VENCIDO,
+  TEXTO_YA_REGISTRADO,
+  textoRegistroQr,
+} from "@/lib/reloj-checador"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -849,7 +862,7 @@ async function maybeHandleQrPhoto(input: {
   session: WhatsAppSession
   jid: string
   phone: string
-  user: { id: string }
+  user: { id: string; username: string }
   m: WAMessage
   text: string
   caption: string
@@ -919,8 +932,12 @@ async function maybeHandleQrPhoto(input: {
 
   // Diagnóstico para próximos reportes «mandé un QR y no lo leyó»: deja
   // constancia de si falló la descarga, si no hubo QR o si el contenido no
-  // cumplió el contrato (sin registrar el contenido ajeno en claro).
-  if (contenido === null || !esCadenaDelGenerador(contenido)) {
+  // cumplió ningún contrato (sin registrar el contenido ajeno en claro).
+  // La clasificación por LONGITUD separa los contratos: 12 base62 = reloj
+  // checador, 8 con mayúscula y minúscula = generador; el CHECK de
+  // `qr_lecturas.codigo` sigue siendo de 8 y nunca guarda tokens de 12.
+  const clasificacion = clasificarContenidoQr(contenido)
+  if (contenido === null || clasificacion === "ajeno") {
     logInfo("whatsapp.qr_no_leido", {
       tenant: session.tenantId,
       phone: maskNumber(phone),
@@ -935,6 +952,19 @@ async function maybeHandleQrPhoto(input: {
   }
 
   const { logWhatsAppMessageDetached } = await import("./service")
+
+  if (clasificacion === "reloj" && contenido !== null) {
+    return await manejarQrReloj({
+      session,
+      jid,
+      phone,
+      user,
+      m,
+      messageText,
+      mediaMime: mediaInfo.mimeType,
+      token: contenido,
+    })
+  }
 
   if (contenido !== null && esCadenaDelGenerador(contenido)) {
     const pushNameCrudo =
@@ -1036,6 +1066,132 @@ async function maybeHandleQrPhoto(input: {
 }
 
 /* -------------------------------------------------------------------------- */
+/*              RELOJ CHECADOR: registro de acceso por QR (usuarios)          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Rama del RELOJ CHECADOR dentro del lector de QR: el contenido decodificado
+ * es un token opaco de 12 caracteres; el servidor lo resuelve a punto de
+ * acceso y responde determinista SIN aviso CANCELAR (misma excepción
+ * explícita que el lector del generador). Los logs nunca llevan el token ni
+ * coordenadas. Cualquier fallo de BD se avisa honesto y consume el turno:
+ * la BD caída jamás deja silencio.
+ */
+async function manejarQrReloj(input: {
+  session: WhatsAppSession
+  jid: string
+  phone: string
+  user: { id: string; username: string }
+  m: WAMessage
+  messageText: string
+  mediaMime: string
+  token: string
+}): Promise<boolean> {
+  const { session, jid, phone, user, m, messageText, mediaMime, token } = input
+  const pushNameCrudo = typeof m.pushName === "string" ? m.pushName.trim() : ""
+  let nombre = nombreVisibleReloj({ pushName: pushNameCrudo })
+  if (pushNameCrudo.length === 0) {
+    const { nombreDePerfil } = await import("@/server/generador-qr/repository")
+    const perfil = await nombreDePerfil(user.id).catch(() => null)
+    nombre = nombreVisibleReloj({ pushName: pushNameCrudo, nombrePerfil: perfil })
+  }
+
+  const { logWhatsAppMessageDetached } = await import("./service")
+  const { registrarPorQr } = await import("@/server/reloj-checador/repository")
+
+  let respuesta: string
+  let resultadoLog: string
+  try {
+    const resultado = await registrarPorQr({
+      token,
+      phone,
+      userId: user.id,
+      pushName: nombre === RELOJ_NOMBRE_SIN_RESERVA ? null : nombre,
+      username: user.username,
+      messageId: m.key?.id ?? null,
+    })
+    switch (resultado.tipo) {
+      case "registrado":
+        respuesta = textoRegistroQr({
+          nombre,
+          punto: resultado.punto,
+          fechaIso: resultado.registradoAt,
+          folio: resultado.folio,
+        })
+        resultadoLog = "registrado"
+        break
+      case "ya_registrado":
+        respuesta = TEXTO_YA_REGISTRADO
+        resultadoLog = "ya_registrado"
+        break
+      case "vencido":
+        respuesta = TEXTO_TOKEN_VENCIDO
+        resultadoLog = "vencido"
+        break
+      case "agotado":
+        respuesta = TEXTO_TOKEN_AGOTADO
+        resultadoLog = "agotado"
+        break
+      case "muy_pronto":
+        respuesta = TEXTO_MUY_PRONTO
+        resultadoLog = "muy_pronto"
+        break
+      case "invalido":
+        respuesta =
+          resultado.motivo === "punto_inactivo"
+            ? TEXTO_PUNTO_INACTIVO
+            : TEXTO_QR_AJENO
+        resultadoLog = `invalido:${resultado.motivo}`
+        break
+    }
+  } catch (error) {
+    // Fallo de infraestructura: aviso honesto, jamás afirmar que quedó.
+    logInfo("whatsapp.reloj_registro_fallido", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+      metodo: "qr",
+      error: error instanceof Error ? error.message : String(error),
+    })
+    respuesta = TEXTO_ERROR_REGISTRO
+    resultadoLog = "error"
+  }
+
+  logWhatsAppMessageDetached({
+    direction: "in",
+    userId: user.id,
+    phone,
+    text: messageText || `[archivo: ${mediaMime}]`,
+    meta: {
+      jid,
+      rama: "reloj_qr",
+      tenant: session.tenantId,
+      media: mediaMime,
+    },
+  })
+  await sendTextToJid(session, jid, respuesta, {
+    sinAvisoOptOut: true,
+  }).catch((error: unknown) => log("reloj_qr_reply_send", error))
+  logWhatsAppMessageDetached({
+    direction: "out",
+    userId: user.id,
+    phone,
+    text: respuesta,
+    meta: {
+      jid,
+      source: "reloj_checador",
+      tenant: session.tenantId,
+    },
+  })
+  logInfo("whatsapp.reloj_registro", {
+    tenant: session.tenantId,
+    phone: maskNumber(phone),
+    metodo: "qr",
+    resultado: resultadoLog,
+  })
+  return true
+}
+
+/* -------------------------------------------------------------------------- */
 /*                 UBICACIÓN ENVIADA POR WhatsApp (usuarios)                  */
 /* -------------------------------------------------------------------------- */
 
@@ -1051,7 +1207,7 @@ async function handleLocationMessage(input: {
   session: WhatsAppSession
   jid: string
   phone: string
-  user: { id: string }
+  user: { id: string; username: string }
   m: WAMessage
   info: {
     tipo: "locationMessage" | "liveLocationMessage"
@@ -1118,6 +1274,44 @@ async function handleLocationMessage(input: {
   // Actualización en vivo posterior: solo el UPDATE de la fila; sin
   // respuesta, sin turno de conversación y sin entrada en wa_message_log.
   if (ubicacion.enVivo && !primeraVezEnVivo) return
+
+  /*
+   * RELOJ CHECADOR (SILENCIOSO): la PRIMERA ubicación del envío también
+   * deja registro de acceso si el tenant usa el módulo (≥ 1 punto activo).
+   * Ni el resultado ni el fallo cambian la confirmación de ubicación que
+   * el trabajador ya recibe abajo; un fallo solo deja huella en el log y
+   * NUNCA se afirma que el acceso quedó registrado.
+   */
+  try {
+    const { registrarPorUbicacion } = await import(
+      "@/server/reloj-checador/repository"
+    )
+    const reloj = await registrarPorUbicacion({
+      phone,
+      userId: user.id,
+      pushName: m.pushName,
+      username: user.username,
+      messageId: m.key?.id ?? null,
+      lat: ubicacion.lat,
+      lng: ubicacion.lng,
+      precisionM: ubicacion.precisionM,
+    })
+    if (reloj.tipo === "registrado") {
+      logInfo("whatsapp.reloj_registro", {
+        tenant: session.tenantId,
+        phone: maskNumber(phone),
+        metodo: "ubicacion",
+        resultado: "registrado",
+      })
+    }
+  } catch (error) {
+    logInfo("whatsapp.reloj_registro_fallido", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+      metodo: "ubicacion",
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
 
   const fechaIso = new Date().toISOString()
   const textoTurno = textoTurnoUbicacion(ubicacion, fechaIso)
@@ -1564,7 +1758,7 @@ async function handleIncomingMessage(
       session,
       jid,
       phone,
-      user: { id: user.id },
+      user: { id: user.id, username: user.username },
       m,
       info: ubicacionInfo,
     }).catch((error: unknown) => {
@@ -1613,7 +1807,7 @@ async function handleIncomingMessage(
       session,
       jid,
       phone,
-      user: { id: user.id },
+      user: { id: user.id, username: user.username },
       m,
       text,
       caption,
