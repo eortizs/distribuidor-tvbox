@@ -1740,7 +1740,19 @@ export function RelojChecadorView({
               />
             </div>
             <div className="flex flex-col gap-1">
-              <Label htmlFor="reloj-punto-modo">Modo de validación</Label>
+              <div className="flex w-full items-center gap-1">
+                <Label htmlFor="reloj-punto-modo">Modo de validación</Label>
+                <InfoHint
+                  label="Más información sobre el modo de validación"
+                  titulo="Modo de validación"
+                >
+                  {modoPunto === "doble"
+                    ? "El trabajador fotografía el QR y comparte su ubicación en tiempo real; el servidor valida que está dentro del radio. Las coordenadas del punto son obligatorias."
+                    : modoPunto === "blindado"
+                      ? "El trabajador fotografía el QR, recibe un enlace de un solo uso y completa el registro en una página con selfie en vivo, GPS y su dispositivo autorizado (requiere darlo de alta en la pestaña Trabajadores). Las coordenadas son obligatorias."
+                      : "El trabajador registra con la foto del QR O con su ubicación en tiempo real (esta última 1 vez cada 2 h por punto). Las coordenadas son opcionales: sin ellas la ubicación sola no registra."}
+                </InfoHint>
+              </div>
               <Select
                 value={modoPunto}
                 onValueChange={(valor) => {
@@ -1777,18 +1789,23 @@ export function RelojChecadorView({
                   </SelectItem>
                 </SelectContent>
               </Select>
-              <span className="text-muted-foreground text-xs">
-                {modoPunto === "doble"
-                  ? "El trabajador fotografía el QR y comparte su ubicación en tiempo real; el servidor valida que está dentro del radio. Las coordenadas del punto son obligatorias."
-                  : modoPunto === "blindado"
-                    ? "El trabajador fotografía el QR, recibe un enlace de un solo uso y completa el registro en una página con selfie en vivo, GPS y su dispositivo autorizado (requiere darlo de alta en la pestaña Trabajadores). Las coordenadas son obligatorias."
-                    : "El trabajador registra con la foto del QR O con su ubicación en tiempo real (esta última 1 vez cada 2 h por punto). Las coordenadas son opcionales: sin ellas la ubicación sola no registra."}
-              </span>
             </div>
             <div className="flex flex-col gap-1">
-              <Label htmlFor="reloj-punto-enlace">
-                Enlace de Google Maps {modoPunto === "simple" ? "(opcional)" : "(obligatorio)"}
-              </Label>
+              <div className="flex w-full items-center gap-1">
+                <Label htmlFor="reloj-punto-enlace">
+                  Enlace de Google Maps {modoPunto === "simple" ? "(opcional)" : "(obligatorio)"}
+                </Label>
+                <InfoHint
+                  label="Más información sobre el enlace de Google Maps"
+                  titulo="Enlace de Google Maps"
+                >
+                  Compartir → Copiar enlace en Google Maps: la latitud y
+                  longitud se llenan solas; también puedes escribirlas abajo.
+                  {modoPunto === "doble"
+                    ? " Sin coordenadas el punto no puede registrar accesos."
+                    : " Sin coordenadas el punto solo registra con el QR."}
+                </InfoHint>
+              </div>
               <div className="relative">
                 <Input
                   id="reloj-punto-enlace"
@@ -1814,15 +1831,7 @@ export function RelojChecadorView({
                 >
                   {avisoEnlace.texto}
                 </p>
-              ) : (
-                <span className="text-muted-foreground text-xs">
-                  Compartir → Copiar enlace en Google Maps: la latitud y
-                  longitud se llenan solas; también puedes escribirlas abajo.
-                  {modoPunto === "doble"
-                    ? " Sin coordenadas el punto no puede registrar accesos."
-                    : " Sin coordenadas el punto solo registra con el QR."}
-                </span>
-              )}
+              ) : null}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1">
@@ -1851,7 +1860,19 @@ export function RelojChecadorView({
               </div>
             </div>
             <div className="flex flex-col gap-1">
-              <Label htmlFor="reloj-punto-radio">Radio en metros</Label>
+              <div className="flex w-full items-center gap-1">
+                <Label htmlFor="reloj-punto-radio">Radio en metros</Label>
+                <InfoHint
+                  label="Más información sobre el radio en metros"
+                  titulo="Radio en metros"
+                >
+                  Distancia máxima del punto para validar al trabajador (10 a
+                  5000 m); la precisión del GPS suma tolerancia hasta 100 m.
+                  {modoPunto === "simple"
+                    ? " Con ubicación sola solo registran los puntos con coordenadas."
+                    : ""}
+                </InfoHint>
+              </div>
               <Input
                 id="reloj-punto-radio"
                 inputMode="numeric"
@@ -1859,20 +1880,16 @@ export function RelojChecadorView({
                 value={radioPunto}
                 onChange={(evento) => setRadioPunto(evento.target.value)}
               />
-              <span className="text-muted-foreground text-xs">
-                Distancia máxima del punto para validar al trabajador (10 a
-                5000 m); la precisión del GPS suma tolerancia hasta 100 m.
-                {modoPunto === "simple"
-                  ? " Con ubicación sola solo registran los puntos con coordenadas."
-                  : ""}
-              </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <div className="flex flex-col">
+              <div className="flex items-center gap-1">
                 <Label htmlFor="reloj-punto-activo">Punto activo</Label>
-                <span className="text-muted-foreground text-xs">
+                <InfoHint
+                  label="Más información sobre el punto activo"
+                  titulo="Punto activo"
+                >
                   Inactivo deja de emitir QR y de registrar accesos.
-                </span>
+                </InfoHint>
               </div>
               <Switch
                 id="reloj-punto-activo"
