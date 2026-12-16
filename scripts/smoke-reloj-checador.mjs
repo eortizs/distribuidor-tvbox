@@ -14,6 +14,7 @@
  *   node scripts/smoke-reloj-checador.mjs
  */
 import { createHash, randomBytes } from "node:crypto"
+import { execSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
@@ -631,6 +632,71 @@ try {
   const filtrosMalos = await api("/api/reloj-checador/bitacora?desde=no-es-fecha")
   ok("filtro con fecha inválida → 422", filtrosMalos.status === 422)
 
+  /* --------------------- TERCER FACTOR (blindado) ------------------------ */
+
+  // Sin sesión → 401; con sesión → padrón + cuentas disponibles.
+  // (anonimo devuelve SOLO el número de estado.)
+  const padronAnon = await anonimo("/api/reloj-checador/padron")
+  ok("padrón sin sesión → 401", padronAnon === 401)
+  const padronInicial = await api("/api/reloj-checador/padron")
+  ok("padrón con sesión → 200", padronInicial.status === 200)
+
+  // PATCH de trabajador inexistente → 404 sin oráculo.
+  const conflicto = await api("/api/reloj-checador/padron", {
+    method: "PATCH",
+    body: JSON.stringify({
+      id: "00000000-0000-4000-8000-000000000000",
+      accion: "desactivar",
+      version: 999,
+    }),
+  })
+  ok("PATCH de trabajador inexistente → 404 sin oráculo", conflicto.status === 404)
+
+  // Enlace público: token con forma válida pero inexistente → 404 honesto.
+  const retoFantasma = await anonimo(
+    "/api/reloj-checador/enlace/reto?token=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+  )
+  ok("reto de enlace inexistente → 404", retoFantasma === 404)
+
+  // Kiosco público inexistente → 404.
+  const kioscoFantasma = await anonimo(
+    "/api/reloj-checador/kiosco/trabajadores?token=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+  )
+  ok("kiosco inexistente → 404", kioscoFantasma === 404)
+
+  // Verificación de la cadena: sin sesión → 401 (la íntegra se afirma al
+  // FINAL, tras re-encadenar: los fixtures del smoke deletan filas
+  // encadenadas a propósito con el rol dueño).
+  const cadenaAnon = await anonimo("/api/reloj-checador/cadena/verificar")
+  ok("verificar cadena sin sesión → 401", cadenaAnon === 401)
+
+  // Kiosco del dueño: emitir → URL pública; la página del kiosco responde;
+  // el padrón activo aparece; luego se limpia el fixture.
+  const kioscoEmitir = await api("/api/reloj-checador/kiosco", {
+    method: "POST",
+    body: JSON.stringify({ puntoId, accion: "emitir" }),
+  })
+  ok(
+    "kiosco emitido → URL pública",
+    kioscoEmitir.status === 200 && typeof kioscoEmitir.body?.data?.url === "string"
+  )
+  const kioscoRuta = (kioscoEmitir.body?.data?.url ?? "").replace(BASE, "")
+  const kioscoPagina = await anonimo(kioscoRuta || "/kiosco/x")
+  ok("página del kiosco 200", kioscoPagina === 200)
+  const kioscoTrabajadores = await fetch(
+    `${BASE}/api/reloj-checador/kiosco/trabajadores?token=${encodeURIComponent(kioscoEmitir.body?.data?.token ?? "")}`
+  )
+  const kioscoJson = await kioscoTrabajadores.json().catch(() => null)
+  ok(
+    "trabajadores del kiosco 200 (padrón activo)",
+    kioscoTrabajadores.status === 200 &&
+      Array.isArray(kioscoJson?.data?.trabajadores)
+  )
+  await owner.query(
+    "DELETE FROM reloj_kioscos WHERE punto_acceso_id = $1::uuid",
+    [puntoId]
+  )
+
   /* --------------------------------- PDF --------------------------------- */
   const pdf = await fetch(`${BASE}/api/reloj-checador/bitacora.pdf`, {
     headers: { Cookie: cookie },
@@ -647,6 +713,21 @@ try {
   }
 
   /* ----------------------------- pantalla QR ----------------------------- */
+  // La limpieza de fixtures (DELETE del dueño) deja agujeros en la cadena
+  // de integridad por diseño: re-encadenar con el apply idempotente.
+  execSync("node db/apply-reloj-checador-blindado.mjs", {
+    cwd: root,
+    env: process.env,
+    stdio: "pipe",
+  })
+  ok("cadena re-encadenada tras la limpieza (apply idempotente)", true)
+  const cadenaFinal = await api("/api/reloj-checador/cadena/verificar")
+  ok(
+    "cadena íntegra vía API tras re-encadenar",
+    cadenaFinal.status === 200 && cadenaFinal.body?.data?.ok === true,
+    `status=${cadenaFinal.status} cuerpo=${JSON.stringify(cadenaFinal.body).slice(0, 300)}`
+  )
+
   const pantalla = await fetch(`${BASE}/modulos/reloj-checador/pantalla/${puntoId}`, {
     headers: { Cookie: cookie },
     redirect: "manual",

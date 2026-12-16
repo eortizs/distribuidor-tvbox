@@ -10,6 +10,7 @@ import {
 import {
   RELOJ_PDF_MAX_FILAS,
   coordenadasEtiqueta,
+  metodoEtiqueta,
   fechaCdmx,
   fechaHoraCdmx,
   type FilaBitacora,
@@ -49,9 +50,10 @@ function descripcionFiltros(filtros: FiltrosBitacoraNormalizados): string {
   if (filtros.nombre) partes.push(`Nombre: «${filtros.nombre}»`)
   if (filtros.metodo) {
     partes.push(
-      `Método: ${filtros.metodo === "qr" ? "QR" : filtros.metodo === "manual" ? "Manual" : "Ubicación"}`
+      `Método: ${metodoEtiqueta(filtros.metodo)}`
     )
   }
+  if (filtros.soloAnomalias) partes.push("Solo filas con anomalías")
   return partes.length > 0 ? partes.join(" · ") : "Sin filtros (bitácora completa)"
 }
 
@@ -102,6 +104,8 @@ export function htmlBitacoraPdf(input: {
   total: number
   generadoAt: string
   truncado: boolean
+  /** Estado de la verificación de la cadena (piedad del auditor). */
+  verificacion?: { ok: boolean; total: number; podados: number; completa: boolean; primerError: string | null } | null
 }): string {
   const renglones = input.filas
     .map((fila) => {
@@ -124,6 +128,14 @@ export function htmlBitacoraPdf(input: {
           ? `${punto} — ${fila.motivoManual}`
           : punto
       const usuario = fila.username ? `${fila.usuario} (${fila.username})` : fila.usuario
+      const nivelYExtras = [
+        fila.metodoEtiqueta,
+        fila.nivel !== null ? ` (${fila.nivel})` : "",
+        fila.dispositivoVerificado === true ? " · disp. ✓" : "",
+        fila.anomalias.length > 0 ? ` · ${fila.anomalias.join(", ")}` : "",
+      ].join("")
+      const hashCorto =
+        fila.hash !== null ? fila.hash.slice(0, 12) : null
       return [
         `<tr>`,
         celda(fila.fechaCdmx),
@@ -131,10 +143,11 @@ export function htmlBitacoraPdf(input: {
         celda(usuario),
         celda(fila.telefonoVisible),
         celda(puntoConMotivo),
-        celda(fila.metodoEtiqueta),
+        celda(nivelYExtras),
         coordenadas
           ? `<td class="coord">${escaparHtml(coordenadas)}</td>`
           : `<td>—</td>`,
+        celda(hashCorto),
         `</tr>`,
       ].join("")
     })
@@ -142,6 +155,13 @@ export function htmlBitacoraPdf(input: {
 
   const nota = input.truncado
     ? `<p class="nota">El documento muestra las primeras ${input.filas.length.toLocaleString("es-MX")} de ${input.total.toLocaleString("es-MX")} registros que produce el filtro (tope ${RELOJ_PDF_MAX_FILAS.toLocaleString("es-MX")} por PDF). Acota el periodo para ver el resto.</p>`
+    : ""
+  const verificacion = input.verificacion
+    ? `<p class="meta">Cadena de integridad: ${
+        input.verificacion.ok
+          ? `VERIFICADA (${input.verificacion.total.toLocaleString("es-MX")} registros en esta corrida${input.verificacion.podados > 0 ? `, ${input.verificacion.podados.toLocaleString("es-MX")} podados antes del ancla` : ""}${input.verificacion.completa ? "" : "; porción parcial"})`
+          : `CON DEFECTO: ${escaparHtml(input.verificacion.primerError ?? "desconocido")}`
+      } · Las selfies NO van en este documento (retención de 90 días; queda su huella en el registro).</p>`
     : ""
 
   return `<!doctype html>
@@ -155,6 +175,7 @@ export function htmlBitacoraPdf(input: {
   <h1>Bitácora de accesos · Reloj checador</h1>
   <p class="subtitulo">${escaparHtml(descripcionFiltros(input.filtros))}</p>
   <p class="meta">${input.total.toLocaleString("es-MX")} registros · Generado el ${escaparHtml(fechaHoraCdmx(input.generadoAt))} (hora de Ciudad de México)</p>
+  ${verificacion}
   <table>
     <thead>
       <tr>
@@ -163,8 +184,9 @@ export function htmlBitacoraPdf(input: {
         <th>Usuario</th>
         <th>WhatsApp</th>
         <th>Punto de acceso</th>
-        <th>Método</th>
+        <th>Método / nivel</th>
         <th>Coordenadas</th>
+        <th>Hash</th>
       </tr>
     </thead>
     <tbody>
@@ -187,6 +209,7 @@ export async function generarPdfBitacora(input: {
   filtros: FiltrosBitacoraNormalizados
   total: number
   truncado: boolean
+  verificacion?: { ok: boolean; total: number; podados: number; completa: boolean; primerError: string | null } | null
 }): Promise<Buffer> {
   const bin = resolverChromeBin()
   if (!bin) {

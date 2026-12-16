@@ -1,5 +1,6 @@
 import { pool, withTransaction } from "@/server/db"
 import { AppError } from "@/server/umejson/types"
+import { insertarRegistroConCadena } from "@/server/reloj-checador/cadena"
 import {
   RELOJ_INTERVALO_MIN_MS,
   RELOJ_LISTA_DEFAULT,
@@ -704,47 +705,47 @@ export async function registrarPorQr(
       }
 
       try {
-        const insertado = await client.query(
-          `INSERT INTO reloj_registros
-              (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone,
-                push_name, username, lat, lng, precision_m, distancia_m,
-                radio_aplicado_m, message_id)
-            VALUES ($1::uuid, 'qr', $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10,
-                    $11, $12, $13)
-            RETURNING id, registrado_at`,
-          [
-            String(fila.punto_acceso_id),
-            token,
-            new Date(String(fila.emitido_at)).toISOString(),
-            input.userId,
-            phone,
-            pushName,
-            username,
-            conUbicacionTrabajador ? latTrabajador : null,
-            conUbicacionTrabajador ? lngTrabajador : null,
-            input.precisionM,
-            distanciaM,
-            radioM,
-            messageId,
-          ]
-        )
+        const insertado = await insertarRegistroConCadena(client, {
+          puntoId: String(fila.punto_acceso_id),
+          metodo: "qr",
+          nivel: modo === "simple" ? "simple" : "doble",
+          token,
+          qrEmitidoAt: new Date(String(fila.emitido_at)).toISOString(),
+          userId: input.userId,
+          phone,
+          pushName,
+          username,
+          lat: conUbicacionTrabajador ? latTrabajador : null,
+          lng: conUbicacionTrabajador ? lngTrabajador : null,
+          precisionM: input.precisionM,
+          altitudM: null,
+          distanciaM,
+          radioAplicadoM: radioM,
+          messageId,
+          motivoManual: null,
+          registradoPor: null,
+          enlaceId: null,
+          dispositivoVerificado: null,
+          ipPais: null,
+          ipLat: null,
+          ipLng: null,
+          ipDistanciaM: null,
+          anomalias: [],
+          selfieSha256: null,
+          firmaDispositivo: null,
+        })
         await client.query(
           "UPDATE reloj_tokens SET usos = usos + 1 WHERE id = $1::uuid",
           [String(fila.id)]
         )
         await revisarTopeRegistros(client)
-        const row = insertado.rows[0] as
-          | { id: unknown; registrado_at: unknown }
-          | undefined
-        if (!row) throw new Error("reloj_registro_sin_fila")
-        const id = String(row.id)
         return {
           tipo: "registrado",
-          id,
-          folio: folioCorto(id),
+          id: insertado.id,
+          folio: folioCorto(insertado.id),
           punto: String(fila.punto_nombre),
           distanciaM,
-          registradoAt: new Date(String(row.registrado_at)).toISOString(),
+          registradoAt: insertado.registradoAt,
         }
       } catch (error) {
         // Carrera: otro turno del mismo teléfono ganó el índice único.
@@ -790,41 +791,59 @@ export async function registrarManual(
   if (!punto) {
     throw new AppError(404, "not_found", "El punto de acceso no existe.")
   }
-  const trabajador = await pool.query(
-    "SELECT 1 FROM users WHERE id = $1::uuid LIMIT 1",
-    [input.userId]
-  )
-  if (trabajador.rows.length === 0) {
-    throw new AppError(404, "not_found", "El trabajador indicado no existe.")
-  }
-  const insertado = await pool.query(
-    `INSERT INTO reloj_registros
-       (punto_acceso_id, metodo, token, user_id, phone, motivo_manual,
-        registrado_por)
-     SELECT $1::uuid, 'manual', NULL, $2::uuid, u.whatsapp_phone, $3, $4::uuid
-       FROM users u
-      WHERE u.id = $2::uuid AND u.whatsapp_phone IS NOT NULL
-     RETURNING id, registrado_at`,
-    [input.puntoId, input.userId, input.motivo, input.autorId]
-  )
-  const row = insertado.rows[0] as
-    | { id: unknown; registrado_at: unknown }
-    | undefined
-  if (!row) {
-    throw new AppError(
-      404,
-      "not_found",
-      "El trabajador indicado no existe o no tiene WhatsApp registrado."
+  const resultado = await withTransaction(async (client) => {
+    const trabajador = await client.query(
+      `SELECT whatsapp_phone FROM users WHERE id = $1::uuid AND whatsapp_phone IS NOT NULL LIMIT 1`,
+      [input.userId]
     )
-  }
-  await revisarTopeRegistros(pool).catch(() => undefined)
-  const id = String(row.id)
+    const phone = (trabajador.rows[0] as { whatsapp_phone?: unknown } | undefined)
+      ?.whatsapp_phone
+    if (typeof phone !== "string" || phone.length === 0) {
+      throw new AppError(
+        404,
+        "not_found",
+        "El trabajador indicado no existe o no tiene WhatsApp registrado."
+      )
+    }
+    // El registro manual no valida ningún factor: nivel NULL (histórico).
+    const insertado = await insertarRegistroConCadena(client, {
+      puntoId: punto.id,
+      metodo: "manual",
+      nivel: null,
+      token: null,
+      qrEmitidoAt: null,
+      userId: input.userId,
+      phone: phone.replace(/\D+/g, ""),
+      pushName: null,
+      username: null,
+      lat: null,
+      lng: null,
+      precisionM: null,
+      altitudM: null,
+      distanciaM: null,
+      radioAplicadoM: null,
+      messageId: null,
+      motivoManual: input.motivo,
+      registradoPor: input.autorId,
+      enlaceId: null,
+      dispositivoVerificado: null,
+      ipPais: null,
+      ipLat: null,
+      ipLng: null,
+      ipDistanciaM: null,
+      anomalias: [],
+      selfieSha256: null,
+      firmaDispositivo: null,
+    })
+    await revisarTopeRegistros(client)
+    return insertado
+  })
   notificarRelojCambiado()
   return {
-    id,
-    folio: folioCorto(id),
+    id: resultado.id,
+    folio: folioCorto(resultado.id),
     punto: punto.nombre,
-    registradoAt: new Date(String(row.registrado_at)).toISOString(),
+    registradoAt: resultado.registradoAt,
   }
 }
 
@@ -933,41 +952,43 @@ export async function registrarPorUbicacion(
       }
 
       try {
-        const insertado = await client.query(
-          `INSERT INTO reloj_registros
-              (punto_acceso_id, metodo, token, user_id, phone, push_name,
-                username, lat, lng, precision_m, distancia_m,
-                radio_aplicado_m, message_id)
-            VALUES ($1::uuid, 'ubicacion', NULL, $2::uuid, $3, $4, $5, $6, $7,
-                    $8, $9, $10, $11)
-            RETURNING id, registrado_at`,
-          [
-            punto.id,
-            input.userId,
-            phone,
-            pushName,
-            username,
-            input.lat,
-            input.lng,
-            input.precisionM,
-            elegido.distanciaM,
-            punto.radioM,
-            messageId,
-          ]
-        )
+        const insertado = await insertarRegistroConCadena(client, {
+          puntoId: punto.id,
+          metodo: "ubicacion",
+          nivel: "simple",
+          token: null,
+          qrEmitidoAt: null,
+          userId: input.userId,
+          phone,
+          pushName,
+          username,
+          lat: input.lat,
+          lng: input.lng,
+          precisionM: input.precisionM,
+          altitudM: null,
+          distanciaM: elegido.distanciaM,
+          radioAplicadoM: punto.radioM,
+          messageId,
+          motivoManual: null,
+          registradoPor: null,
+          enlaceId: null,
+          dispositivoVerificado: null,
+          ipPais: null,
+          ipLat: null,
+          ipLng: null,
+          ipDistanciaM: null,
+          anomalias: [],
+          selfieSha256: null,
+          firmaDispositivo: null,
+        })
         await revisarTopeRegistros(client)
-        const row = insertado.rows[0] as
-          | { id: unknown; registrado_at: unknown }
-          | undefined
-        if (!row) throw new Error("reloj_registro_sin_fila")
-        const id = String(row.id)
         return {
           tipo: "registrado",
-          id,
-          folio: folioCorto(id),
+          id: insertado.id,
+          folio: folioCorto(insertado.id),
           punto: punto.nombre,
           distanciaM: elegido.distanciaM,
-          registradoAt: new Date(String(row.registrado_at)).toISOString(),
+          registradoAt: insertado.registradoAt,
         }
       } catch (error) {
         // Carrera de redelivery: otro turno insertó el mismo message_id.
@@ -985,10 +1006,10 @@ export async function registrarPorUbicacion(
 
 /**
  * Cambia el MODO de validación de TODOS los puntos del tenant (acción
- * masiva del dueño): ir a «doble» exige que ningún punto se quede sin
- * coordenadas (422 `puntos_sin_coordenadas` con la lista). UPDATE con
- * RETURNING (regla de la casa) + `updated_by`/`updated_at`/`version + 1` y
- * realtime tras la escritura.
+ * masiva del dueño): ir a «doble» o «blindado» exige que ningún punto se
+ * quede sin coordenadas (422 `puntos_sin_coordenadas` con la lista). UPDATE
+ * con RETURNING (regla de la casa) + `updated_by`/`updated_at`/
+ * `version + 1` y realtime tras la escritura.
  */
 export async function actualizarModoDeTodos(
   modo: ModoValidacion,
@@ -1006,7 +1027,7 @@ export async function actualizarModoDeTodos(
          hashtextextended(COALESCE(current_setting('app.tenant_id', true), ''), 0)
        )`
     )
-    if (modo === "doble") {
+    if (modo === "doble" || modo === "blindado") {
       const sinCoords = await client.query(
         `SELECT nombre FROM reloj_puntos_acceso
           WHERE lat IS NULL OR lng IS NULL
@@ -1017,7 +1038,7 @@ export async function actualizarModoDeTodos(
         throw new AppError(
           422,
           "puntos_sin_coordenadas",
-          `Estos puntos no tienen coordenadas y el doble factor las exige: ${nombres.join(", ")}. Configura su ubicación o deja el factor simple.`,
+          `Estos puntos no tienen coordenadas y el modo elegido las exige: ${nombres.join(", ")}. Configura su ubicación o deja el factor simple.`,
           { puntos: nombres }
         )
       }
@@ -1039,21 +1060,27 @@ export async function actualizarModoDeTodos(
 
 /**
  * Resumen de puntos ACTIVOS por modo: `total` = «el tenant usa el reloj»
- * (pista de ubicación suelta) y `simple` = hay puntos que registran con la
- * ubicación sola.
+ * (pista de ubicación suelta), `simple` = hay puntos que registran con la
+ * ubicación sola y `blindado` = hay puntos con captura en la PWA.
  */
 export async function resumenPuntosActivos(): Promise<{
   total: number
   simple: number
+  blindado: number
 }> {
   const result = await pool.query(
     `SELECT count(*)::int AS total,
-            count(*) FILTER (WHERE modo_validacion = 'simple')::int AS simple
+            count(*) FILTER (WHERE modo_validacion = 'simple')::int AS simple,
+            count(*) FILTER (WHERE modo_validacion = 'blindado')::int AS blindado
        FROM reloj_puntos_acceso
       WHERE activo`
   )
   const row = (result.rows[0] ?? {}) as Record<string, unknown>
-  return { total: Number(row.total ?? 0), simple: Number(row.simple ?? 0) }
+  return {
+    total: Number(row.total ?? 0),
+    simple: Number(row.simple ?? 0),
+    blindado: Number(row.blindado ?? 0),
+  }
 }
 
 /* -------------------------------- bitácora -------------------------------- */
@@ -1088,6 +1115,14 @@ interface BitacoraRow {
   radio_aplicado_m: number | string | null
   motivo_manual: string | null
   qr_emitido_at: Date | string | null
+  nivel: string | null
+  anomalias: unknown
+  hash: string | null
+  dispositivo_verificado: boolean | null
+  ip_pais: string | null
+  ip_distancia_m: number | string | null
+  altitud_m: number | string | null
+  selfie_id: string | null
 }
 
 function condicionesBitacora(
@@ -1108,6 +1143,9 @@ function condicionesBitacora(
   if (filtros.hastaIso) condiciones.push(`r.registrado_at < ${p(filtros.hastaIso)}`)
   if (filtros.puntoId) condiciones.push(`r.punto_acceso_id = ${p(filtros.puntoId)}::uuid`)
   if (filtros.metodo) condiciones.push(`r.metodo = ${p(filtros.metodo)}`)
+  if (filtros.soloAnomalias) {
+    condiciones.push("cardinality(r.anomalias) > 0")
+  }
   if (opciones.soloUserId) {
     condiciones.push(`r.user_id = ${p(opciones.soloUserId)}::uuid`)
   }
@@ -1137,9 +1175,13 @@ export async function listarBitacora(
             r.push_name, r.username, r.punto_acceso_id,
             p.nombre AS punto_nombre, p.codigo AS punto_codigo,
             r.lat, r.lng, r.precision_m, r.distancia_m, r.radio_aplicado_m,
-            r.motivo_manual, r.qr_emitido_at
+            r.motivo_manual, r.qr_emitido_at,
+            r.nivel, r.anomalias, r.hash, r.dispositivo_verificado,
+            r.ip_pais, r.ip_distancia_m, r.altitud_m,
+            sf.id AS selfie_id
        FROM reloj_registros r
        LEFT JOIN reloj_puntos_acceso p ON p.id = r.punto_acceso_id
+       LEFT JOIN reloj_selfies sf ON sf.registro_id = r.id
       ${condiciones.length > 0 ? `WHERE ${condiciones.join(" AND ")}` : ""}
       ORDER BY r.registrado_at DESC, r.id DESC
       LIMIT ${`$${params.push(limit)}`} OFFSET ${`$${params.push(offset)}`}`,

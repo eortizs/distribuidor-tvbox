@@ -34,6 +34,19 @@ export type NotificationKind =
   | "client_renewal_notice"
   /** Aviso del módulo SPEILink (cobro recibido, comprobante por revisar). */
   | "payment_order"
+  /**
+   * Aviso SOLO al admin: orden cobrada cuya renovación no llega a un estado
+   * terminal (p. ej. compra colgada «en curso» en el panel de licencias).
+   * [Literal requerido para compilar: app-notifications.tsx ya lo mapea;
+   * el cuerpo del aviso vive en el changeset sin commitear.]
+   */
+  | "renewal_stuck"
+  /**
+   * Aviso al PROPIETARIO del tenant: el modo blindado del reloj checador
+   * BLOQUEÓ un intento de registro (dispositivo no reconocido, velocidad
+   * imposible). Throttle en el módulo emisor.
+   */
+  | "reloj_alerta"
 
 export interface NotificationRow {
   id: string
@@ -65,6 +78,8 @@ const KINDS: readonly NotificationKind[] = [
   "reminder",
   "client_renewal_notice",
   "payment_order",
+  "renewal_stuck",
+  "reloj_alerta",
 ]
 
 function logError(context: string, error: unknown): void {
@@ -485,6 +500,39 @@ export function createAdminTransferEscalatedNotification(
       )
     )
     .catch((error: unknown) => logError("create_admin_transfer_escalated", error))
+}
+
+export interface RelojAlertaInput {
+  title: string
+  body: string
+}
+
+/**
+ * Aviso de campana del reloj checador (modo blindado): un intento de
+ * registro fue BLOQUEADO (dispositivo no reconocido, velocidad imposible).
+ * Va a los propietarios del tenant (RLS acota el SELECT de abajo al tenant
+ * del contexto) y el espejo de WhatsApp sale por `insertNotification` como
+ * el resto. Mejor esfuerzo: nunca lanza.
+ */
+export function createRelojAlertaNotification(input: RelojAlertaInput): void {
+  void pool
+    .query<{ id: string }>(`SELECT id FROM users WHERE role = 'propietario'`)
+    .then((result) =>
+      Promise.all(
+        result.rows.map((row) =>
+          insertNotification({
+            userId: String(row.id),
+            kind: "reloj_alerta",
+            title: input.title,
+            body: input.body,
+            userName: "",
+            expiresAt: null,
+            orderId: null,
+          })
+        )
+      )
+    )
+    .catch((error: unknown) => logError("create_reloj_alerta", error))
 }
 
 export interface AlertNotificationInput {

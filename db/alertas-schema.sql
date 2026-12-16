@@ -128,7 +128,8 @@ BEGIN
     ALTER TABLE notifications ADD CONSTRAINT notifications_kind_check
       CHECK (kind IN (
         'renewal_success', 'renewal_failed', 'transfer_rejected',
-        'alert_hit', 'reminder', 'client_renewal_notice', 'payment_order'
+        'alert_hit', 'reminder', 'client_renewal_notice', 'payment_order',
+        'reloj_alerta'
       ));
   END IF;
 END $$;

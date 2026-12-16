@@ -106,7 +106,7 @@ BEGIN
       CHECK (kind IN (
         'renewal_success', 'renewal_failed', 'transfer_rejected',
         'alert_hit', 'reminder', 'client_renewal_notice',
-        'payment_order'
+        'payment_order', 'reloj_alerta'
       ));
   END IF;
 END $$;

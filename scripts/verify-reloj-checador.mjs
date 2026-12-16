@@ -573,6 +573,70 @@ try {
     "23514"
   )
 
+  // ---------- tercer factor: padrón, enlaces, kiosco y cadena ----------
+  // modo blindado aceptado por el CHECK (la regla de coordenadas vive en la
+  // app, no en BD) y nivel 'kiosco' coherente con metodo='kiosco'.
+  await expectError(
+    "nivel 'kiosco' exige metodo 'kiosco' (23514)",
+    () =>
+      app.query(
+        `INSERT INTO reloj_registros
+            (tenant_id, punto_acceso_id, metodo, token, user_id, phone, nivel)
+          VALUES (current_setting('app.tenant_id', true)::uuid, '${puntoId}'::uuid, 'qr', $1, $2::uuid, $3, 'kiosco')`,
+        [TOKEN, userId, PHONE]
+      ),
+    "23514"
+  )
+
+  const kioscoInsert = await app.query(
+    `INSERT INTO reloj_kioscos (punto_acceso_id, token_sha256, activo, tenant_id)
+     VALUES ('${puntoId}'::uuid, repeat('a', 64), true, current_setting('app.tenant_id', true)::uuid)
+     RETURNING id::text AS id`
+  )
+  ok("kiosco creado (token sha256 único; sin DELETE: la limpieza es ROLLBACK)")
+
+  const enlaceInsert = await app.query(
+    `INSERT INTO reloj_enlaces
+       (token_sha256, user_id, phone, punto_acceso_id, qr_token, qr_emitido_at, expira_at, tenant_id)
+     VALUES (repeat('b', 64), $1::uuid, $2, '${puntoId}'::uuid, $3, now(), now() + interval '90 seconds', current_setting('app.tenant_id', true)::uuid)
+     RETURNING id::text AS id`,
+    [userId, PHONE, TOKEN]
+  )
+  ok("enlace efímero creado (solo sha256 del token)")
+  const enlaceId = enlaceInsert.rows[0].id
+
+  // Intento rechazado (apéndice-solo: UPDATE/DELETE revocados a la app).
+  const intento = await app.query(
+    `INSERT INTO reloj_intentos (user_id, phone, punto_acceso_id, enlace_id, motivo, senales, tenant_id)
+     VALUES ($1::uuid, $2, '${puntoId}'::uuid, $3::uuid, 'dispositivo_no_reconocido', '{"firma_valida":false}'::jsonb, current_setting('app.tenant_id', true)::uuid)
+     RETURNING id::text AS id`,
+    [userId, PHONE, enlaceId]
+  )
+  await expectError(
+    "intento rechazado es apéndice-solo (42501)",
+    () => app.query("UPDATE reloj_intentos SET motivo = 'otro' WHERE id = $1::uuid", [intento.rows[0].id]),
+    "42501"
+  )
+
+  // Poda fail-closed de las tablas nuevas (sin contexto → 0, sin borrar).
+  // Podas fail-closed por separado (podar_reloj_selfies es set-returning:
+  // con 0 filas una fila combinada desaparecería del result set).
+  const sinContexto = await app.query(
+    "SELECT podar_reloj_enlaces(30, 100) AS n, podar_reloj_intentos(1, 100) AS i"
+  )
+  const selfiesVacias = await app.query("SELECT * FROM podar_reloj_selfies(1)")
+  const podaSinCtx = sinContexto.rows[0]
+  if (
+    Number(podaSinCtx.n) !== 0 ||
+    Number(podaSinCtx.i) !== 0 ||
+    selfiesVacias.rows.length !== 0
+  ) {
+    fail("podas de enlaces/intentos/selfies NO son fail-closed sin contexto")
+  } else {
+    ok("podas de enlaces/intentos/selfies son fail-closed sin contexto")
+  }
+
+  // ---------- CHECK de forma del teléfono ----------
   await app.query("ROLLBACK")
 } catch (error) {
   await app.query("ROLLBACK").catch(() => {})

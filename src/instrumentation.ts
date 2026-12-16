@@ -59,6 +59,12 @@ export async function register(): Promise<void> {
   startAlertasScheduler()
   const { startVideoAgentRunner } = await import("@/server/videos/runner")
   startVideoAgentRunner()
+  // Mantenimiento diario del reloj checador (podas de enlaces, intentos y
+  // selfies; tick horario con guarda interna de 24 h).
+  const { startRelojMantenimiento } = await import(
+    "@/server/reloj-checador/mantenimiento"
+  )
+  startRelojMantenimiento()
   // El gateway es opcional: un fallo (auth corrupta, red caída) jamás debe
   // impedir que el servidor arranque — se registra y el panel sigue arriba.
   try {

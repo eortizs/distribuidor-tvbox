@@ -16,6 +16,17 @@
 import assert from "node:assert/strict"
 
 import {
+  ANOMALIAS_BLOQUEANTES,
+  RELOJ_CAPTURA_TTL_MS,
+  RELOJ_CONSENTIMIENTO_VERSION,
+  RELOJ_ENLACE_TTL_MS,
+  RELOJ_INTENTOS_RETENCION_DIAS,
+  RELOJ_IP_DISTANCIA_MAX_M,
+  RELOJ_PRECISION_SOSPECHOSA_M,
+  RELOJ_RETO_TTL_MS,
+  RELOJ_SELFIE_RETENCION_DIAS,
+  RELOJ_VELOCIDAD_DISTANCIA_MIN_M,
+  RELOJ_VELOCIDAD_MAX_KMH,
   RELOJ_AVISO_TOPE_UMBRAL,
   RELOJ_CODIGO_PUNTO_LONGITUD,
   RELOJ_MODO_DEFAULT,
@@ -46,6 +57,11 @@ import {
   TEXTO_UBICACION_ESTATICA,
   TEXTO_UBICACION_REQUERIDA,
   TEXTO_YA_REGISTRADO,
+  TEXTO_NO_EN_PADRON,
+  TEXTO_DISPOSITIVO_NO_RECONOCIDO,
+  TEXTO_CONSENTIMIENTO,
+  TEXTO_ENLACE_VENCIDO,
+  TEXTO_KIOSCO_NO_DISPONIBLE,
   avisoTopeRegistros,
   clasificarContenidoQr,
   distanciaMetros,
@@ -53,6 +69,22 @@ import {
   esEnlaceCortoMapa,
   esEnlaceMapa,
   esTokenReloj,
+  esTokenEnlace,
+  esTokenKiosco,
+  parseRutaEnlace,
+  parseRutaKiosco,
+  rutaEnlace,
+  rutaKiosco,
+  paqueteCanonico,
+  microGrados,
+  centesimasAltitud,
+  redondearEntero,
+  evaluarAnomalias,
+  validarPin,
+  textoEnlaceReloj,
+  textoCapturaConfirmada,
+  textoKioscoPinIncorrecto,
+  textoKioscoPinBloqueado,
   evaluarGeocerca,
   extraerCoordenadasDeMapa,
   coordenadasEtiqueta,
@@ -235,6 +267,7 @@ check("normalizarFiltrosBitacora: sin filtros → todo null", () => {
       hastaIso: null,
       puntoId: null,
       metodo: null,
+      soloAnomalias: false,
     })
   }
 })
@@ -264,6 +297,7 @@ check("normalizarFiltrosBitacora: «all» limpia los filtros", () => {
       hastaIso: null,
       puntoId: null,
       metodo: null,
+      soloAnomalias: false,
     })
   }
 })
@@ -287,7 +321,7 @@ check("normalizarFiltrosBitacora: fechas inválidas fallan cerrado", () => {
   assert.equal(invertido.ok, false)
 })
 
-check("normalizarFiltrosBitacora: punto exige uuid; método qr|ubicacion|manual", () => {
+check("normalizarFiltrosBitacora: punto exige uuid; método qr|ubicacion|manual|kiosco", () => {
   assert.equal(normalizarFiltrosBitacora({ punto: "no-es-uuid" }).ok, false)
   const conPunto = normalizarFiltrosBitacora({
     punto: "123E4567-E89B-12D3-A456-426614174000",
@@ -297,9 +331,9 @@ check("normalizarFiltrosBitacora: punto exige uuid; método qr|ubicacion|manual"
     assert.equal(conPunto.filtros.puntoId, "123e4567-e89b-12d3-a456-426614174000")
   }
   assert.equal(normalizarFiltrosBitacora({ metodo: "tarjeta" }).ok, false)
-  const conMetodo = normalizarFiltrosBitacora({ metodo: "manual" })
+  const conMetodo = normalizarFiltrosBitacora({ metodo: "kiosco" })
   assert.equal(conMetodo.ok, true)
-  if (conMetodo.ok) assert.equal(conMetodo.filtros.metodo, "manual")
+  if (conMetodo.ok) assert.equal(conMetodo.filtros.metodo, "kiosco")
 })
 
 /* --------------------------- validación de punto -------------------------- */
@@ -888,7 +922,7 @@ check("registro: las 2 tools del reloj existen y no se duplican", () => {
 check("registro: configurar_modo_reloj exige modo y SIN confirmar", () => {
   const tool = ASSISTANT_TOOLS.find((t) => t.function.name === "configurar_modo_reloj")
   assert.deepEqual(tool.function.parameters.required, ["modo"])
-  assert.deepEqual(tool.function.parameters.properties.modo.enum, ["doble", "simple"])
+  assert.deepEqual(tool.function.parameters.properties.modo.enum, ["doble", "simple", "blindado"])
   // Sin flag de confirmación a propósito (patrón de la casa: la petición
   // explícita del dueño ES la orden; el resultado describe qué quedó).
   assert.equal("confirmar" in tool.function.parameters.properties, false)
@@ -1039,6 +1073,356 @@ check("texto con enlace pegado entre palabras extrae igual", () => {
   // Pero el enlace limpio con espacios en las puntas sí (trim del campo).
   const limpio = extraerCoordenadasDeMapa(`  ${ENLACE_LARGO_REAL}  `)
   assert.ok(limpio !== null)
+})
+
+/* ------------------- modo blindado: dominio y anomalías ------------------- */
+
+check("normalizarModo acepta los TRES modos; desconocido → null", () => {
+  assert.equal(normalizarModo("blindado"), "blindado")
+  assert.equal(normalizarModo("doble"), "doble")
+  assert.equal(normalizarModo("simple"), "simple")
+  assert.equal(normalizarModo("flexible"), null)
+  assert.equal(normalizarModo(undefined), null)
+  assert.equal(modoEtiqueta("blindado"), "Blindado")
+  assert.equal(modoEtiqueta("simple"), "Factor simple")
+  assert.equal(modoEtiqueta("doble"), "Doble factor")
+  // El default NUNCA es blindado: desplegar no debilita nada.
+  assert.equal(RELOJ_MODO_DEFAULT, "doble")
+})
+
+check("validarPuntoInput: coordenadas OBLIGATORIAS en blindado (como doble)", () => {
+  const sinCoords = validarPuntoInput({ nombre: "Blindado", modo: "blindado" })
+  assert.equal(sinCoords.ok, false)
+  if (!sinCoords.ok) assert.equal(sinCoords.code, "coordenadas_requeridas")
+  const incompletas = validarPuntoInput({
+    nombre: "Blindado",
+    modo: "blindado",
+    lat: 19.4,
+  })
+  assert.equal(incompletas.ok, false)
+  if (!incompletas.ok) assert.equal(incompletas.code, "coordenadas_incompletas")
+  const completo = validarPuntoInput({
+    nombre: "Blindado",
+    modo: "blindado",
+    lat: 19.4,
+    lng: -99.1,
+    radioM: 120,
+  })
+  assert.equal(completo.ok, true)
+  if (completo.ok) assert.equal(completo.punto.modo, "blindado")
+  // El mensaje de modo inválido menciona los tres valores.
+  const invalido = validarPuntoInput({ nombre: "X", modo: "otro", lat: 1, lng: 1 })
+  assert.equal(invalido.ok, false)
+  if (!invalido.ok) assert.match(invalido.error, /blindado/)
+})
+
+check("elegirPuntoCercano sigue siendo EXCLUSIVO de simple (blindado no registra por ubicación)", () => {
+  const puntos = [
+    {
+      id: "1",
+      nombre: "Simple",
+      lat: 19.4,
+      lng: -99.1,
+      radioM: 150,
+      modo: "simple",
+      activo: true,
+    },
+    {
+      id: "2",
+      nombre: "Blindado",
+      lat: 19.4,
+      lng: -99.1,
+      radioM: 150,
+      modo: "blindado",
+      activo: true,
+    },
+  ]
+  const elegido = elegirPuntoCercano(puntos, 19.4001, -99.1001, 10)
+  assert.ok(elegido !== null)
+  if (elegido) assert.equal(elegido.punto.id, "1")
+})
+
+check("TTLs del blindado: 90 s enlace, 3 min captura, 60 s reto", () => {
+  assert.equal(RELOJ_ENLACE_TTL_MS, 90_000)
+  assert.equal(RELOJ_CAPTURA_TTL_MS, 180_000)
+  assert.equal(RELOJ_RETO_TTL_MS, 60_000)
+  assert.equal(RELOJ_PRECISION_SOSPECHOSA_M, 1)
+  assert.equal(RELOJ_IP_DISTANCIA_MAX_M, 200_000)
+  assert.equal(RELOJ_VELOCIDAD_MAX_KMH, 150)
+  assert.equal(RELOJ_VELOCIDAD_DISTANCIA_MIN_M, 5_000)
+  assert.equal(RELOJ_SELFIE_RETENCION_DIAS, 90)
+})
+
+const TOKEN_ENLACE = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+check("esTokenEnlace / esTokenKiosco: base64url de 32 bytes (43 chars)", () => {
+  assert.equal(TOKEN_ENLACE.length, 43)
+  assert.ok(esTokenEnlace(TOKEN_ENLACE))
+  assert.ok(esTokenKiosco(TOKEN_ENLACE))
+  assert.equal(esTokenEnlace(`${TOKEN_ENLACE}x`), false)
+  assert.equal(esTokenEnlace(TOKEN_ENLACE.slice(1)), false)
+  assert.equal(esTokenEnlace("con+simbolos/44_charsssssssssssssssssss"), false)
+  assert.equal(esTokenEnlace(""), false)
+  // Un token del QR (12 base62) jamás es un token de enlace.
+  assert.equal(esTokenEnlace("AbC123xYz789"), false)
+})
+
+check("parseRutaEnlace / parseRutaKiosco: forma EXACTA; segmentos malos → null", () => {
+  assert.equal(parseRutaEnlace(`/checar/${TOKEN_ENLACE}`), TOKEN_ENLACE)
+  assert.equal(parseRutaKiosco(`/kiosco/${TOKEN_ENLACE}`), TOKEN_ENLACE)
+  assert.equal(parseRutaEnlace(`/kiosco/${TOKEN_ENLACE}`), null)
+  assert.equal(parseRutaKiosco(`/checar/${TOKEN_ENLACE}`), null)
+  assert.equal(parseRutaEnlace("/checar/"), null)
+  assert.equal(parseRutaEnlace(`/checar/${TOKEN_ENLACE}/extra`), null)
+  assert.equal(parseRutaEnlace("/checar/%"), null)
+  assert.equal(parseRutaEnlace(`/chequeo/${TOKEN_ENLACE}`), null)
+  assert.equal(rutaEnlace(TOKEN_ENLACE), `/checar/${TOKEN_ENLACE}`)
+  assert.equal(rutaKiosco(TOKEN_ENLACE), `/kiosco/${TOKEN_ENLACE}`)
+})
+
+check("paqueteCanonico: JSON determinista con enteros normalizados", () => {
+  const base = {
+    reto: "RETODEPRUEBA12345678",
+    ts: 1_766_000_000_000,
+    lat: 19.432608123,
+    lng: -99.133209456,
+    accuracy: 12.34,
+    altitude: 2234.567,
+    selfieSha256: "a".repeat(64),
+  }
+  const canon = paqueteCanonico(base)
+  // Llaves en orden fijo, sin espacios; lat/lng en micro-grados.
+  assert.equal(
+    canon,
+    JSON.stringify({
+      reto: base.reto,
+      ts: base.ts,
+      lat: microGrados(base.lat),
+      lng: microGrados(base.lng),
+      accuracy: 123,
+      altitude: 223457,
+      selfieSha256: base.selfieSha256,
+    })
+  )
+  // Determinismo: dos llamadas idénticas producen el mismo string.
+  assert.equal(canon, paqueteCanonico(base))
+  // accuracy null y altitude null.
+  const sinExtras = paqueteCanonico({ ...base, accuracy: null, altitude: null })
+  assert.match(sinExtras, /"accuracy":null/)
+  assert.match(sinExtras, /"altitude":null/)
+  // redondeo floor(x+0.5) idéntico en PG y JS: empates a la par van arriba.
+  assert.equal(redondearEntero(2.5), 3)
+  assert.equal(redondearEntero(-2.5), -2) // floor(-2.0) = -2 (no -3)
+  assert.equal(redondearEntero(2.4), 2)
+  assert.equal(centesimasAltitud(2234.567), 223457)
+})
+
+check("evaluarAnomalias: velocidad imposible BLOQUEA (doble señal)", () => {
+  const ahora = Date.parse("2026-12-16T12:00:00.000Z")
+  // 40 km en 30 min = 80 km/h → no bloquea (dentro de 150).
+  const razonable = evaluarAnomalias({
+    accuracyM: 15,
+    altitudeM: 2234,
+    ip: { lat: 19.4, lng: -99.1, pais: "MX" },
+    ipPaisPrevia: "MX",
+    gps: { lat: 19.4, lng: -99.1 },
+    previo: {
+      lat: 20.0,
+      lng: -99.0,
+      registradoAt: new Date(ahora - 30 * 60_000).toISOString(),
+    },
+    huellaDistinta: false,
+    ahora,
+  })
+  assert.deepEqual(razonable.motivos, [])
+  assert.equal(razonable.bloquea, false)
+  // 400 km en 30 min = 800 km/h → velocidad imposible (y distancia > 5 km).
+  const imposible = evaluarAnomalias({
+    accuracyM: 15,
+    altitudeM: 2234,
+    ip: { lat: 19.4, lng: -99.1, pais: "MX" },
+    ipPaisPrevia: "MX",
+    gps: { lat: 21.0, lng: -96.0 },
+    previo: {
+      lat: 18.5,
+      lng: -99.5,
+      registradoAt: new Date(ahora - 30 * 60_000).toISOString(),
+    },
+    huellaDistinta: false,
+    ahora,
+  })
+  // El GPS del caso (21.0, -96.0) también queda a > 200 km de la IP de
+  // prueba: la bandera ip_lejos se suma, pero NO bloquea.
+  assert.deepEqual(imposible.motivos, ["velocidad_imposible", "ip_lejos"])
+  assert.equal(imposible.bloquea, true)
+  // Distancia > 5 km pero lenta → NO bloquea (viaje legítimo).
+  const lento = evaluarAnomalias({
+    accuracyM: 15,
+    altitudeM: 2234,
+    ip: { lat: 19.4, lng: -99.1, pais: "MX" },
+    ipPaisPrevia: "MX",
+    gps: { lat: 21.0, lng: -96.0 },
+    previo: {
+      lat: 18.5,
+      lng: -99.5,
+      registradoAt: new Date(ahora - 10 * 3_600_000).toISOString(),
+    },
+    huellaDistinta: false,
+    ahora,
+  })
+  assert.equal(lento.bloquea, false)
+  // La IP de prueba sigue lejos del GPS del viaje: solo la bandera.
+  assert.deepEqual(lento.motivos, ["ip_lejos"])
+  // Sin registro previo: jamás evalúa velocidad.
+  const sinPrevia = evaluarAnomalias({
+    accuracyM: 15,
+    altitudeM: 2234,
+    ip: null,
+    ipPaisPrevia: null,
+    gps: { lat: 21.0, lng: -96.0 },
+    previo: null,
+    huellaDistinta: false,
+    ahora,
+  })
+  assert.equal(sinPrevia.bloquea, false)
+  assert.deepEqual(sinPrevia.motivos, ["ip_no_verificada"])
+})
+
+check("evaluarAnomalias: las ambiguas SOLO MARCAN (banderas)", () => {
+  const ahora = Date.parse("2026-12-16T12:00:00.000Z")
+  const r = evaluarAnomalias({
+    accuracyM: 1, // ≤ RELOJ_PRECISION_SOSPECHOSA_M
+    altitudeM: 0, // altitud ausente/cero
+    ip: { lat: 30.0, lng: -110.0, pais: "US" }, // lejos y otro país
+    ipPaisPrevia: "MX",
+    gps: { lat: 19.4, lng: -99.1 },
+    previo: {
+      lat: 19.4,
+      lng: -99.1,
+      registradoAt: new Date(ahora - 60_000).toISOString(),
+    },
+    huellaDistinta: true,
+    ahora,
+  })
+  assert.deepEqual(r.motivos, [
+    "precision_sospechosa",
+    "altitud_ausente",
+    "ip_lejos",
+    "ip_otro_pais",
+    "huella_distinta",
+  ])
+  assert.equal(r.bloquea, false)
+  // IP sin cabeceras → ip_no_verificada (nunca bloqueo).
+  const sinIp = evaluarAnomalias({
+    accuracyM: 30,
+    altitudeM: 100,
+    ip: null,
+    ipPaisPrevia: null,
+    gps: { lat: 19.4, lng: -99.1 },
+    previo: null,
+    huellaDistinta: false,
+    ahora,
+  })
+  assert.deepEqual(sinIp.motivos, ["ip_no_verificada"])
+  // Solo las señales de ANOMALIAS_BLOQUEANTES bloquean.
+  assert.deepEqual(ANOMALIAS_BLOQUEANTES, ["velocidad_imposible"])
+})
+
+check("validarPin: 4–8 dígitos exactos", () => {
+  assert.equal(validarPin("1234").ok, true)
+  assert.equal(validarPin("  998877 ").ok, true) // recorta no-dígitos
+  assert.equal(validarPin("123").ok, false)
+  assert.equal(validarPin("123456789").ok, false)
+  assert.equal(validarPin("").ok, false)
+  assert.equal(validarPin(undefined).ok, false)
+})
+
+check("textos del blindado: enlace, padrón, dispositivo, consentimiento y kiosco", () => {
+  const enlace = textoEnlaceReloj({
+    punto: "Recepción",
+    url: "https://tvbox.spei.link/checar/X",
+    segundos: 90,
+  })
+  assert.match(enlace, /Recepción/)
+  assert.match(enlace, /90 segundos/)
+  assert.match(enlace, /https:\/\/tvbox\.spei\.link\/checar\/X/)
+  assert.match(enlace, /UNA sola vez/)
+  assert.match(TEXTO_NO_EN_PADRON, /encargado/)
+  assert.match(TEXTO_DISPOSITIVO_NO_RECONOCIDO, /dispositivo/)
+  assert.match(TEXTO_CONSENTIMIENTO, /selfie/)
+  assert.match(TEXTO_CONSENTIMIENTO, /Puedes negarte/)
+  assert.match(TEXTO_ENLACE_VENCIDO, /QR/)
+  assert.equal(RELOJ_CONSENTIMIENTO_VERSION, "v1")
+  const confirmada = textoCapturaConfirmada({
+    folio: "ABCD1234",
+    horaCdmx: "16 ene 2026, 8:05:00 a.m.",
+  })
+  assert.match(confirmada, /Folio ABCD1234/)
+  assert.match(textoKioscoPinIncorrecto(3), /3 intentos/)
+  assert.match(textoKioscoPinBloqueado(15), /15 minutos/)
+  assert.match(TEXTO_KIOSCO_NO_DISPONIBLE, /kiosco/)
+})
+
+check("filaBitacoraDe: nivel, anomalías, hash, selfie y dispositivo", () => {
+  const hash = "b".repeat(64)
+  const fila = filaBitacoraDe({
+    id: "01234567-89ab-4cde-8f01-23456789abcd",
+    metodo: "qr",
+    registrado_at: "2026-12-16T18:00:00.000Z",
+    user_id: "11111111-2222-4333-8444-555555555555",
+    username: "sucursal",
+    phone: "525511122233",
+    push_name: "Ana",
+    punto_id: "22222222-3333-4444-8555-666666666666",
+    punto_nombre: "Entrada",
+    punto_codigo: "Ab9CdE",
+    lat: 19.4,
+    lng: -99.1,
+    precision_m: 12,
+    distancia_m: 42,
+    radio_aplicado_m: 150,
+    motivo_manual: null,
+    qr_emitido_at: "2026-12-16T17:30:00.000Z",
+    nivel: "blindado",
+    anomalias: ["altitud_ausente", "ip_no_verificada"],
+    hash,
+    selfie_id: "33333333-4444-4555-8666-777777777777",
+    dispositivo_verificado: true,
+    ip_pais: "MX",
+    ip_distancia_m: 250_000,
+    altitud_m: 2234.5,
+  })
+  assert.equal(fila.nivel, "blindado")
+  assert.deepEqual(fila.anomalias, ["altitud_ausente", "ip_no_verificada"])
+  assert.equal(fila.hash, hash)
+  assert.equal(fila.selfieDisponible, true)
+  assert.equal(fila.dispositivoVerificado, true)
+  assert.equal(fila.ipPais, "MX")
+  assert.equal(fila.ipDistanciaM, 250_000)
+  assert.equal(fila.altitudM, 2234.5)
+  // Histórico sin nivel: null, sin anomalías, sin selfie.
+  const historica = filaBitacoraDe({
+    id: "01234567-89ab-4cde-8f01-23456789abce",
+    metodo: "qr",
+    registrado_at: "2026-01-01T18:00:00.000Z",
+    user_id: "11111111-2222-4333-8444-555555555555",
+    phone: "525511122233",
+  })
+  assert.equal(historica.nivel, null)
+  assert.deepEqual(historica.anomalias, [])
+  assert.equal(historica.hash, null)
+  assert.equal(historica.selfieDisponible, false)
+  assert.equal(historica.dispositivoVerificado, null)
+  // metodo kiosco mapea con etiqueta propia.
+  const kiosco = filaBitacoraDe({
+    id: "01234567-89ab-4cde-8f01-23456789abcf",
+    metodo: "kiosco",
+    registrado_at: "2026-12-16T19:00:00.000Z",
+    user_id: "11111111-2222-4333-8444-555555555555",
+    phone: "525511122233",
+    nivel: "kiosco",
+  })
+  assert.equal(kiosco.metodo, "kiosco")
+  assert.equal(kiosco.metodoEtiqueta, "Kiosco")
 })
 
 console.log(`\n${passed} pruebas OK`)

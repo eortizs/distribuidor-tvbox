@@ -80,12 +80,14 @@ import {
 import {
   clasificarContenidoQr,
   nombreVisibleReloj,
+  RELOJ_ENLACE_TTL_MS,
   RELOJ_NOMBRE_SIN_RESERVA,
   RELOJ_PENDIENTE_MS,
   RELOJ_PENDIENTES_MAX,
   RELOJ_UBICACION_VIGENCIA_MS,
   TEXTO_ERROR_REGISTRO,
   TEXTO_MUY_PRONTO,
+  TEXTO_NO_EN_PADRON,
   TEXTO_PUNTO_INACTIVO,
   TEXTO_PUNTO_SIN_COORDENADAS,
   TEXTO_QR_AJENO,
@@ -94,6 +96,7 @@ import {
   TEXTO_UBICACION_REQUERIDA,
   TEXTO_YA_REGISTRADO,
   textoEnfriamiento,
+  textoEnlaceReloj,
   textoFueraDeRango,
   textoPistaRegistro,
   textoRegistroQr,
@@ -1243,8 +1246,15 @@ async function responderRegistroReloj(input: {
   distanciaLog: number | null
   ramaEntrante: string
   metodo: "qr" | "ubicacion"
+  /**
+   * Versión REDACTADA de la respuesta para la bitácora (`wa_message_log`):
+   * el enlace efímero del modo blindado va como `<enlace>` — el crudo solo
+   * vive en el mensaje de WhatsApp, jamás en logs ni BD.
+   */
+  respuestaLog?: string
 }): Promise<void> {
   const { session, jid, phone, userId } = input
+  const aLog = input.respuestaLog ?? input.respuesta
   const { logWhatsAppMessageDetached } = await import("./service")
   logWhatsAppMessageDetached({
     direction: "in",
@@ -1264,7 +1274,7 @@ async function responderRegistroReloj(input: {
     direction: "out",
     userId,
     phone,
-    text: input.respuesta,
+    text: aLog,
     meta: {
       jid,
       source: "reloj_checador",
@@ -1367,6 +1377,8 @@ async function manejarQrReloj(input: {
   let respuesta: string
   let resultadoLog: string
   let distanciaLog: number | null = null
+  /** Respuesta REDACTADA para la bitácora (el enlace va como `<enlace>`). */
+  let respuestaLog: string | undefined
   try {
     const { prevalidarToken, registrarPorQr } = await import(
       "@/server/reloj-checador/repository"
@@ -1401,6 +1413,54 @@ async function manejarQrReloj(input: {
                 : TEXTO_QR_AJENO
           resultadoLog = `invalido:${pre.motivo}`
           break
+      }
+    } else if (pre.punto.modo === "blindado") {
+      // TERCER FACTOR (plan reloj-checador-tercer-factor-blindado): la foto
+      // del QR ya no registra — entrega el ENLACE efímero de un solo uso y
+      // el registro se completa en la PWA. Sin pendiente en memoria y sin
+      // ubicación en vivo de WhatsApp (el GPS del navegador la sustituye).
+      const { emitirEnlace } = await import("@/server/reloj-checador/enlaces")
+      const emision = await emitirEnlace({
+        token,
+        userId: user.id,
+        phone,
+        pushName: nombre === RELOJ_NOMBRE_SIN_RESERVA ? null : nombre,
+        username: user.username,
+      })
+      if (emision.tipo === "emitido") {
+        respuesta = textoEnlaceReloj({
+          punto: emision.enlace.puntoNombre,
+          url: emision.enlace.url,
+          segundos: Math.round(RELOJ_ENLACE_TTL_MS / 1000),
+        })
+        resultadoLog = emision.enlace.reutilizado
+          ? "enlace_reutilizado"
+          : "enlace_emitido"
+        // La bitácora lleva el enlace REDACTADO: `<enlace>` (el crudo solo
+        // vive en el mensaje; jamás en wa_message_log ni logs).
+        respuestaLog = respuesta.replace(emision.enlace.url, "<enlace>")
+        logInfo("whatsapp.reloj_enlace_emitido", {
+          tenant: session.tenantId,
+          phone: maskNumber(phone),
+          punto: emision.enlace.puntoNombre,
+          reutilizado: emision.enlace.reutilizado,
+        })
+      } else if (emision.tipo === "fuera_padron") {
+        respuesta = TEXTO_NO_EN_PADRON
+        resultadoLog = "fuera_padron"
+      } else {
+        ;({ texto: respuesta, etiqueta: resultadoLog } = respuestaDeResultadoQr(
+          emision.tipo === "vencido"
+            ? { tipo: "vencido" }
+            : emision.tipo === "agotado"
+              ? { tipo: "agotado" }
+              : emision.tipo === "ya_registrado"
+                ? { tipo: "ya_registrado" }
+                : emision.tipo === "muy_pronto"
+                  ? { tipo: "muy_pronto" }
+                  : { tipo: "invalido", motivo: "desconocido" },
+          nombre
+        ))
       }
     } else {
       // Ubicación EN VIVO vigente (≤ RELOJ_UBICACION_VIGENCIA_MS): en doble
@@ -1449,6 +1509,7 @@ async function manejarQrReloj(input: {
     userId: user.id,
     textoEntrante: messageText || `[archivo: ${mediaMime}]`,
     respuesta,
+    respuestaLog,
     resultadoLog,
     distanciaLog,
     ramaEntrante: "reloj_qr",

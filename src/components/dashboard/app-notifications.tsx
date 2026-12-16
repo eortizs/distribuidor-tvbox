@@ -114,6 +114,8 @@ const KIND_BADGE: Record<
   reminder: { label: "Recordatorio", variant: "primary-light" },
   client_renewal_notice: { label: "Cliente", variant: "info-light" },
   payment_order: { label: "Cobro", variant: "primary-light" },
+  renewal_stuck: { label: "Atascada", variant: "warning-light" },
+  reloj_alerta: { label: "Reloj", variant: "warning-light" },
 }
 
 const SKELETON_ROWS = 4

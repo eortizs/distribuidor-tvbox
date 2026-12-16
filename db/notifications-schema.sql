@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS notifications (
   id         uuid PRIMARY KEY,
   user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   kind       text NOT NULL CHECK (kind IN (
-               'renewal_success', 'renewal_failed', 'transfer_rejected'
+               'renewal_success', 'renewal_failed', 'transfer_rejected',
+               'reloj_alerta'
              )),
   title      text NOT NULL,
   body       text NOT NULL DEFAULT '',

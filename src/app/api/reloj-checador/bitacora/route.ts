@@ -30,6 +30,7 @@ export async function GET(request: Request) {
       hasta: params.get("hasta") ?? undefined,
       punto: params.get("punto") ?? undefined,
       metodo: params.get("metodo") ?? undefined,
+      soloAnomalias: params.get("soloAnomalias") ?? undefined,
     })
     if (!filtros.ok) {
       throw new AppError(422, "filtros_invalidos", filtros.error)

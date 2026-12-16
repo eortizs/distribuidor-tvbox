@@ -917,7 +917,7 @@ export const ASSISTANT_TOOLS = [
     function: {
       name: "consultar_puntos_reloj",
       description:
-        "Lista los puntos de acceso del reloj checador (módulo Reloj checador): nombre, código de soporte, modo de validación (doble factor / factor simple), si está activo, radio de la geocerca y si tiene coordenadas, más un resumen. Llámala SIEMPRE antes de configurar_modo_reloj para resolver el punto exacto.",
+        "Lista los puntos de acceso del reloj checador (módulo Reloj checador): nombre, código de soporte, modo de validación (doble factor / factor simple / blindado), si está activo, radio de la geocerca y si tiene coordenadas, más un resumen. Llámala SIEMPRE antes de configurar_modo_reloj para resolver el punto exacto.",
       parameters: {
         type: "object",
         properties: {},
@@ -930,13 +930,13 @@ export const ASSISTANT_TOOLS = [
     function: {
       name: "configurar_modo_reloj",
       description:
-        "Cambia el MODO de validación de un punto de acceso del reloj checador o de TODOS (es un cambio de seguridad: solo cuando el usuario lo pida de forma explícita). «doble» = el trabajador registra con la foto del QR Y su ubicación en tiempo real (el punto exige coordenadas); «simple» = registra con cualquiera de los dos (coordenadas opcionales; la ubicación sola 1 vez cada 2 h por punto). Sin `punto` aplica a TODOS los puntos.",
+        "Cambia el MODO de validación de un punto de acceso del reloj checador o de TODOS (es un cambio de seguridad: solo cuando el usuario lo pida de forma explícita). «doble» = el trabajador registra con la foto del QR Y su ubicación en tiempo real (el punto exige coordenadas); «simple» = registra con cualquiera de los dos (coordenadas opcionales; la ubicación sola 1 vez cada 2 h por punto); «blindado» = el MODO MÁS ESTRICTO: el QR entrega un enlace de un solo uso y el registro se completa en una página con selfie en vivo, GPS y dispositivo autorizado — exige coordenadas Y el trabajador dado de alta en el padrón (pestaña Trabajadores). Sin `punto` aplica a TODOS los puntos.",
       parameters: {
         type: "object",
         properties: {
           modo: {
             type: "string",
-            enum: ["doble", "simple"],
+            enum: ["doble", "simple", "blindado"],
             description: "Modo de validación a aplicar.",
           },
           punto: {
@@ -2405,6 +2405,7 @@ async function consultarPuntosReloj(userId: string) {
       activos: puntos.filter((punto) => punto.activo).length,
       doble: puntos.filter((punto) => punto.modo === "doble").length,
       simple: puntos.filter((punto) => punto.modo === "simple").length,
+      blindado: puntos.filter((punto) => punto.modo === "blindado").length,
       sin_coordenadas: puntos.filter(
         (punto) => punto.lat === null || punto.lng === null
       ).length,
@@ -2457,7 +2458,7 @@ async function configurarModoRelojTool(args: ToolCallArgs, userId: string) {
     throw new AppError(
       422,
       "validation_error",
-      "Falta `modo`: el modo de validación a aplicar (doble o simple)."
+      "Falta `modo`: el modo de validación a aplicar (doble, simple o blindado)."
     )
   }
   const puntos = await listarPuntos()
@@ -2472,12 +2473,13 @@ async function configurarModoRelojTool(args: ToolCallArgs, userId: string) {
   if (ref) {
     const punto = await resolverPuntoRelojFlexible(ref, puntos)
     // Misma guardia que la acción masiva y `validarPuntoInput`: ir a doble
-    // con el punto sin coordenadas lo dejaría bloqueado (422 al emitir QR).
-    if (modo === "doble" && (punto.lat === null || punto.lng === null)) {
+    // o blindado con el punto sin coordenadas lo dejaría bloqueado (422 al
+    // emitir QR).
+    if (modo !== "simple" && (punto.lat === null || punto.lng === null)) {
       throw new AppError(
         422,
         "puntos_sin_coordenadas",
-        `«${punto.nombre}» no tiene coordenadas y el doble factor las exige. Configura su enlace de Google Maps en Reloj checador antes de cambiarlo a doble, o aplica factor simple.`
+        `«${punto.nombre}» no tiene coordenadas y el modo ${modoEtiqueta(modo)} las exige. Configura su enlace de Google Maps en Reloj checador antes de cambiarlo, o aplica factor simple.`
       )
     }
     // Mezcla en el servidor: solo cambia el modo, nada más.

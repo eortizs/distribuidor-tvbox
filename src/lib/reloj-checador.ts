@@ -47,25 +47,106 @@ export const RELOJ_UBICACION_VIGENCIA_MS = 900_000
  */
 export const RELOJ_UBICACION_ENFRIAMIENTO_MS = 7_200_000
 
+/* ----------------- modo blindado: enlace, captura y cadena ---------------- */
+
+/** Vigencia del enlace efímero para ABRIRLO (90 s desde la emisión). */
+export const RELOJ_ENLACE_TTL_MS = 90_000
+
+/** Vigencia de la sesión de captura tras abrir el enlace (3 min). */
+export const RELOJ_CAPTURA_TTL_MS = 180_000
+
+/** Vigencia del reto criptográfico que firma el dispositivo (60 s). */
+export const RELOJ_RETO_TTL_MS = 60_000
+
+/** Enlaces efímeros por minuto por teléfono (bucket del gateway). */
+export const RELOJ_ENLACE_RATE_MAX = 3
+
+/**
+ * Tope de reintentos del PIN del kiosco antes del bloqueo temporal.
+ */
+export const RELOJ_PIN_INTENTOS_MAX = 5
+
+/** Ventana de bloqueo del PIN tras agotar los reintentos (15 min). */
+export const RELOJ_PIN_BLOQUEO_MS = 900_000
+
+/** Versión del texto de consentimiento mostrado en la PWA (se guarda en el padrón). */
+export const RELOJ_CONSENTIMIENTO_VERSION = "v1"
+
+/** Retención de la SELFIE en días: después se purga el binario (queda su sha256). */
+export const RELOJ_SELFIE_RETENCION_DIAS = 90
+
+/** Tope de bytes de la selfie JPEG (≈80 KB: la cámara se re-escala). */
+export const RELOJ_SELFIE_MAX_BYTES = 120_000
+
+/** Retención de la bitácora de INTENTOS RECHAZADOS (días). */
+export const RELOJ_INTENTOS_RETENCION_DIAS = 180
+
+/** Tope de filas de `reloj_intentos` por tenant (poda de las más viejas). */
+export const RELOJ_INTENTOS_MAX = 100_000
+
+/** Umbral sospechoso de precisión GPS del navegador (metros). */
+export const RELOJ_PRECISION_SOSPECHOSA_M = 1
+
+/** Distancia IP↔GPS a partir de la que se marca la bandera (metros). */
+export const RELOJ_IP_DISTANCIA_MAX_M = 200_000
+
+/** Velocidad implícita máxima entre registros del mismo trabajador (km/h). */
+export const RELOJ_VELOCIDAD_MAX_KMH = 150
+
+/** Distancia mínima entre registros para EVALUAR velocidad (metros). */
+export const RELOJ_VELOCIDAD_DISTANCIA_MIN_M = 5_000
+
+/** Nivel de un registro de la bitácora (NULL = histórico sin nivel). */
+export type NivelRegistro = "simple" | "doble" | "blindado" | "kiosco"
+
+/**
+ * Motivos de anomalía del modo blindado. Los que BLOQUEAN son solo las
+ * señales inequívocas (velocidad imposible, dispositivo no reconocido —
+ * este último lo decide el repositorio, no esta función); el resto son
+ * banderas que registran con aviso.
+ */
+export type MotivoAnomalia =
+  | "velocidad_imposible"
+  | "precision_sospechosa"
+  | "altitud_ausente"
+  | "ip_lejos"
+  | "ip_otro_pais"
+  | "ip_no_verificada"
+  | "huella_distinta"
+
+/** Anomalías que SIEMPRE bloquean el registro (señales inequívocas). */
+export const ANOMALIAS_BLOQUEANTES: readonly MotivoAnomalia[] = [
+  "velocidad_imposible",
+]
+
 /* ----------------------- modo de validación del punto ---------------------- */
 
 /**
  * Modo de validación de un punto de acceso: «doble» exige el QR más la
- * ubicación en vivo (geocerca); «simple» registra con CUALQUIERA de los dos.
+ * ubicación en vivo (geocerca); «simple» registra con CUALQUIERA de los dos;
+ * «blindado» (tercer factor, plan reloj-checador-tercer-factor-blindado)
+ * sustituye la ubicación de WhatsApp por la captura en la PWA: enlace
+ * efímero + cámara en vivo + dispositivo enrolado + cadena de integridad.
  */
-export type ModoValidacion = "doble" | "simple"
+export type ModoValidacion = "doble" | "simple" | "blindado"
 
 /** Modo de nacimiento de todo punto (desplegar no debilita nada). */
 export const RELOJ_MODO_DEFAULT: ModoValidacion = "doble"
 
 /** Fail-closed: valor desconocido → null (el llamador decide el default). */
 export function normalizarModo(raw: unknown): ModoValidacion | null {
-  return raw === "doble" || raw === "simple" ? raw : null
+  return raw === "doble" || raw === "simple" || raw === "blindado"
+    ? raw
+    : null
 }
 
 /** Etiqueta visible del modo (badges y textos del robot). */
 export function modoEtiqueta(modo: ModoValidacion): string {
-  return modo === "simple" ? "Factor simple" : "Doble factor"
+  return modo === "simple"
+    ? "Factor simple"
+    : modo === "blindado"
+      ? "Blindado"
+      : "Doble factor"
 }
 
 /** Tope de la precisión del GPS que la tolerancia de la geocerca suma. */
@@ -129,7 +210,7 @@ export const RELOJ_TZ = "America/Mexico_City"
 /** Nombre de reserva cuando WhatsApp y el perfil no traen nombre. */
 export const RELOJ_NOMBRE_SIN_RESERVA = "Sin nombre"
 
-export type MetodoRegistro = "qr" | "ubicacion" | "manual"
+export type MetodoRegistro = "qr" | "ubicacion" | "manual" | "kiosco"
 
 /* ------------------------- tokens y clasificación ------------------------- */
 
@@ -227,6 +308,237 @@ export function clasificarContenidoQr(contenido: string | null): ContenidoQr {
   if (esTokenReloj(contenido)) return "reloj"
   if (esCadenaValida(contenido)) return "generador"
   return "ajeno"
+}
+
+/* --------------------- enlace efímero y kiosco (rutas) --------------------- */
+
+/** Prefijo de la ruta pública de captura blindada. */
+export const RELOJ_RUTA_ENLACE = "/checar/"
+
+/** Prefijo de la ruta pública del kiosco. */
+export const RELOJ_RUTA_KIOSCO = "/kiosco/"
+
+/** Token del enlace/kiosco: base64url de 32 bytes (43 chars, 256 bits). */
+const RELOJ_TOKEN_URL_RE = /^[A-Za-z0-9_-]{43}$/
+
+/** ¿La cadena tiene la forma exacta de un token de enlace efímero? */
+export function esTokenEnlace(cadena: string): boolean {
+  return typeof cadena === "string" && RELOJ_TOKEN_URL_RE.test(cadena)
+}
+
+/** ¿La cadena tiene la forma exacta de un token de kiosco? */
+export function esTokenKiosco(cadena: string): boolean {
+  return esTokenEnlace(cadena)
+}
+
+/**
+ * Token de la ruta `/checar/<token>`; null si no es la ruta o el segmento
+ * no tiene la forma EXACTA (el proxy la valida antes de que Next decodifique
+ * el param: un segmento malformado como `/%` lanzaría URIError → 500).
+ */
+export function parseRutaEnlace(pathname: string): string | null {
+  if (!pathname.startsWith(RELOJ_RUTA_ENLACE)) return null
+  const token = pathname.slice(RELOJ_RUTA_ENLACE.length)
+  return esTokenEnlace(token) ? token : null
+}
+
+/** Token de la ruta `/kiosco/<token>`; null si no corresponde (misma forma). */
+export function parseRutaKiosco(pathname: string): string | null {
+  if (!pathname.startsWith(RELOJ_RUTA_KIOSCO)) return null
+  const token = pathname.slice(RELOJ_RUTA_KIOSCO.length)
+  return esTokenKiosco(token) ? token : null
+}
+
+export function rutaEnlace(token: string): string {
+  return `${RELOJ_RUTA_ENLACE}${token}`
+}
+
+export function rutaKiosco(token: string): string {
+  return `${RELOJ_RUTA_KIOSCO}${token}`
+}
+
+/* ------------------------- paquete firmado (blindado) ---------------------- */
+
+/**
+ * Paquete de captura que el navegador firma con la llave del dispositivo y
+ * el servidor verifica. `ts` en ms de época; coordenadas del GPS del
+ * navegador; `selfieSha256` hex del JPEG enviado en el mismo turno.
+ */
+export interface PaqueteCaptura {
+  reto: string
+  ts: number
+  lat: number
+  lng: number
+  /** Precisión del GPS en metros (null si el navegador no la dio). */
+  accuracy: number | null
+  /** Altitud del GPS en metros (null si el navegador no la dio). */
+  altitude: number | null
+  selfieSha256: string
+}
+
+/**
+ * Redondeo a entero MEDIO HACIA ARRIBA: `Math.floor(x + 0.5)` — el mismo
+ * cálculo `floor(x + 0.5)` de PostgreSQL. La cadena de integridad se
+ * calcula en TypeScript (insertar/verificar) y en SQL (backfill) sobre los
+ * MISMOS enteros: `round(float8)` de PG rompe empates a la PAR (2.5 → 2) y
+ * `Math.round` de JS hacia arriba (2.5 → 3), así que ni uno ni otro sirve
+ * de puente; `floor(x + 0.5)` es bit-exact idéntico en los dos motores.
+ */
+export function redondearEntero(valor: number): number {
+  return Math.floor(valor + 0.5)
+}
+
+/** Micro-grados exactos de una coordenada (redondeo determinista). */
+export function microGrados(valor: number): number {
+  return redondearEntero(valor * 1e6)
+}
+
+/** Centésimas de metro exactas de una altitud (redondeo determinista). */
+export function centesimasAltitud(valor: number): number {
+  return redondearEntero(valor * 100)
+}
+
+/**
+ * Cadena canónica del paquete: JSON determinista con llaves en ORDEN FIJO
+ * y números normalizados a enteros (micro-grados / centésimas), sin espacios.
+ * El cliente firma ESTE string y el servidor lo reconstruye byte a byte para
+ * verificar — cualquier diferencia de formato invalida la firma.
+ */
+export function paqueteCanonico(paquete: PaqueteCaptura): string {
+  return JSON.stringify({
+    reto: String(paquete.reto),
+    ts: Math.trunc(paquete.ts),
+    lat: microGrados(paquete.lat),
+    lng: microGrados(paquete.lng),
+    accuracy:
+      paquete.accuracy === null || !Number.isFinite(paquete.accuracy)
+        ? null
+        : redondearEntero(paquete.accuracy * 10),
+    altitude:
+      paquete.altitude === null || !Number.isFinite(paquete.altitude)
+        ? null
+        : centesimasAltitud(paquete.altitude),
+    selfieSha256: String(paquete.selfieSha256),
+  })
+}
+
+/* ------------------------- anomalías del modo blindado --------------------- */
+
+export interface EntradaAnomalias {
+  /** Precisión del GPS del navegador en metros (null si no la dio). */
+  accuracyM: number | null
+  /** Altitud del GPS en metros (null si el navegador no la dio). */
+  altitudeM: number | null
+  /** Coordenadas inferidas de las cabeceras de Cloudflare (null si faltan). */
+  ip: { lat: number; lng: number; pais: string | null } | null
+  /** País IP del registro PREVIO del mismo trabajador (línea base). */
+  ipPaisPrevia: string | null
+  /** GPS actual del navegador (siempre presente al confirmar). */
+  gps: { lat: number; lng: number }
+  /** Último registro CON coordenadas del mismo trabajador (null si no hay). */
+  previo: { lat: number; lng: number; registradoAt: string } | null
+  /** La huella de características del dispositivo difiere de la enrolada. */
+  huellaDistinta: boolean
+  /** Instante de la evaluación (ms de época). */
+  ahora: number
+}
+
+export interface ResultadoAnomalias {
+  /** true solo con señales inequívocas (ANOMALIAS_BLOQUEANTES). */
+  bloquea: boolean
+  /** Todos los motivos detectados, en orden determinista. */
+  motivos: MotivoAnomalia[]
+}
+
+/**
+ * Evalúa las anomalías mixtas del modo blindado (regla pura del plan):
+ * BLOQUEAN solo las señales inequívocas — velocidad imposible entre el
+ * registro previo del mismo trabajador y este (distancia > 5 km Y velocidad
+ * implícita > 150 km/h). Las ambiguas (precisión ≤ 1 m, altitud ausente o
+ * cero, IP a más de 200 km o en otro país, IP sin cabeceras de Cloudflare,
+ * huella de características distinta) solo MARCAN con bandera.
+ */
+export function evaluarAnomalias(input: EntradaAnomalias): ResultadoAnomalias {
+  const motivos: MotivoAnomalia[] = []
+
+  if (
+    input.previo !== null &&
+    input.previo.registradoAt !== ""
+  ) {
+    const distancia = distanciaMetros(
+      input.gps.lat,
+      input.gps.lng,
+      input.previo.lat,
+      input.previo.lng
+    )
+    const horas = (input.ahora - new Date(input.previo.registradoAt).getTime()) / 3_600_000
+    if (
+      distancia > RELOJ_VELOCIDAD_DISTANCIA_MIN_M &&
+      horas > 0 &&
+      (distancia / 1000) / horas > RELOJ_VELOCIDAD_MAX_KMH
+    ) {
+      motivos.push("velocidad_imposible")
+    }
+  }
+
+  if (
+    input.accuracyM !== null &&
+    Number.isFinite(input.accuracyM) &&
+    input.accuracyM > 0 &&
+    input.accuracyM <= RELOJ_PRECISION_SOSPECHOSA_M
+  ) {
+    motivos.push("precision_sospechosa")
+  }
+
+  if (input.altitudeM === null || (Number.isFinite(input.altitudeM) && input.altitudeM === 0)) {
+    motivos.push("altitud_ausente")
+  }
+
+  if (input.ip === null) {
+    motivos.push("ip_no_verificada")
+  } else {
+    const distanciaIp = distanciaMetros(
+      input.gps.lat,
+      input.gps.lng,
+      input.ip.lat,
+      input.ip.lng
+    )
+    if (distanciaIp > RELOJ_IP_DISTANCIA_MAX_M) {
+      motivos.push("ip_lejos")
+    }
+    if (
+      input.ipPaisPrevia !== null &&
+      input.ip.pais !== null &&
+      input.ip.pais !== input.ipPaisPrevia
+    ) {
+      motivos.push("ip_otro_pais")
+    }
+  }
+
+  if (input.huellaDistinta) {
+    motivos.push("huella_distinta")
+  }
+
+  const bloquea = motivos.some((motivo) =>
+    (ANOMALIAS_BLOQUEANTES as readonly string[]).includes(motivo)
+  )
+  return { bloquea, motivos }
+}
+
+/* --------------------------------- PIN ------------------------------------ */
+
+/** PIN del kiosco: 4 a 8 dígitos (forma; el hash vive en el padrón). */
+export function validarPin(raw: unknown): { ok: true; pin: string } | { ok: false; error: string } {
+  const pin = typeof raw === "string" ? raw.replace(/\D+/g, "") : ""
+  if (pin.length < 4 || pin.length > 8) {
+    return { ok: false, error: "El PIN debe tener entre 4 y 8 dígitos." }
+  }
+  return { ok: true, pin }
+}
+
+/** Forma del PIN tal como la escribe el trabajador (4–8 dígitos exactos). */
+export function esPinForma(cadena: string): boolean {
+  return typeof cadena === "string" && /^[0-9]{4,8}$/.test(cadena)
 }
 
 /* --------------------------------- folio ---------------------------------- */
@@ -367,6 +679,8 @@ export interface FiltrosBitacoraNormalizados {
   hastaIso: string | null
   puntoId: string | null
   metodo: MetodoRegistro | null
+  /** Solo filas CON anomalías registradas (filtro «Con anomalías»). */
+  soloAnomalias: boolean
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -387,6 +701,7 @@ export function normalizarFiltrosBitacora(raw: {
   hasta?: unknown
   punto?: unknown
   metodo?: unknown
+  soloAnomalias?: unknown
 }): ResultadoFiltros {
   const texto = (valor: unknown): string =>
     typeof valor === "string" ? valor.trim() : ""
@@ -426,8 +741,16 @@ export function normalizarFiltrosBitacora(raw: {
   let metodo: MetodoRegistro | null = null
   const metodoCrudo = texto(raw.metodo)
   if (metodoCrudo.length > 0 && metodoCrudo !== "all") {
-    if (metodoCrudo !== "qr" && metodoCrudo !== "ubicacion" && metodoCrudo !== "manual") {
-      return { ok: false, error: "El método indicado no es válido (qr, ubicacion o manual)." }
+    if (
+      metodoCrudo !== "qr" &&
+      metodoCrudo !== "ubicacion" &&
+      metodoCrudo !== "manual" &&
+      metodoCrudo !== "kiosco"
+    ) {
+      return {
+        ok: false,
+        error: "El método indicado no es válido (qr, ubicacion, manual o kiosco).",
+      }
     }
     metodo = metodoCrudo
   }
@@ -440,6 +763,7 @@ export function normalizarFiltrosBitacora(raw: {
       hastaIso: hasta === null ? null : rangoDiaCdmx(hasta).hastaIso,
       puntoId,
       metodo,
+      soloAnomalias: raw.soloAnomalias === true || raw.soloAnomalias === "1",
     },
   }
 }
@@ -463,10 +787,11 @@ export type ResultadoPunto =
 /**
  * Valida la forma de un punto de acceso: nombre 1–80, modo de validación
  * («doble» por omisión) y coordenadas SEGÚN EL MODO: obligatorias en
- * «doble» (ambas, en rango y no el marcador (0,0) — sin ellas el punto no
- * puede registrar: fail-closed) y OPCIONALES en «simple» (si viene una,
- * debe venir la otra y pasar los mismos rangos). `radioM` entero entre 10
- * y 5000 (default 150). `activo` booleano (default true).
+ * «doble» Y «blindado» (ambas, en rango y no el marcador (0,0) — sin ellas
+ * el punto no puede validar posición: fail-closed) y OPCIONALES en
+ * «simple» (si viene una, debe venir la otra y pasar los mismos rangos).
+ * `radioM` entero entre 10 y 5000 (default 150). `activo` booleano
+ * (default true).
  */
 export function validarPuntoInput(raw: {
   nombre?: unknown
@@ -494,7 +819,7 @@ export function validarPuntoInput(raw: {
     return {
       ok: false,
       code: "modo_invalido",
-      error: "El modo de validación no es válido (doble o simple).",
+      error: "El modo de validación no es válido (doble, simple o blindado).",
     }
   }
   const numero = (valor: unknown): number | null =>
@@ -504,7 +829,7 @@ export function validarPuntoInput(raw: {
   if (lat === null || lng === null) {
     if (lat === null && lng === null) {
       // Solo el modo simple puede nacer sin coordenadas.
-      if (modo === "doble") {
+      if (modo !== "simple") {
         return {
           ok: false,
           code: "coordenadas_requeridas",
@@ -758,7 +1083,13 @@ export function nombreVisibleReloj(input: {
 }
 
 export function metodoEtiqueta(metodo: MetodoRegistro): string {
-  return metodo === "qr" ? "QR" : metodo === "manual" ? "Manual" : "Ubicación"
+  return metodo === "qr"
+    ? "QR"
+    : metodo === "manual"
+      ? "Manual"
+      : metodo === "kiosco"
+        ? "Kiosco"
+        : "Ubicación"
 }
 
 /** Texto de confirmación de un registro por QR (sin aviso CANCELAR). */
@@ -883,6 +1214,75 @@ export const TEXTO_REGISTRO_MANUAL =
 export const TEXTO_ERROR_REGISTRO =
   "No pude registrar tu acceso en este momento. Inténtalo de nuevo en unos minutos."
 
+/* --------------------- textos del modo blindado --------------------------- */
+
+/**
+ * Respuesta del bot al fotografiar el QR de un punto BLINDADO: el enlace
+ * efímero (un solo uso) para completar el registro en la PWA. El enlace se
+ * compone con el origen público del tenant; aquí solo el texto.
+ */
+export function textoEnlaceReloj(input: {
+  punto: string
+  url: string
+  segundos: number
+}): string {
+  const segundosNormalizados = Math.max(30, Math.round(input.segundos))
+  return `Recibí tu foto del QR de ${input.punto}. Abre este enlace en los próximos ${segundosNormalizados} segundos para completar tu registro con verificación de seguridad (cámara, GPS y dispositivo): ${input.url}
+
+El enlace funciona UNA sola vez. Si se vence, vuelve a fotografiar el QR.`
+}
+
+/** El teléfono no está en el padrón activo del tenant (o está dado de baja). */
+export const TEXTO_NO_EN_PADRON =
+  "No estás dado de alta en el registro de acceso de este negocio. Habla con el encargado para que te dé de alta en la lista de trabajadores."
+
+/** El enlace efímero ya venció o ya se usó (la página muestra este estado). */
+export const TEXTO_ENLACE_VENCIDO =
+  "Este enlace de registro ya no está vigente. Vuelve a fotografiar el QR del punto de acceso y se te dará uno nuevo."
+
+/** El dispositivo no está enrolado a este trabajador (bloqueo inequívoco). */
+export const TEXTO_DISPOSITIVO_NO_RECONOCIDO =
+  "Este dispositivo no está autorizado para registrar tu acceso. Si cambiaste de teléfono, pide al encargado que restaure tu dispositivo desde el panel."
+
+/** Consentimiento mostrado UNA vez en la PWA antes de la captura (v1). */
+export const TEXTO_CONSENTIMIENTO =
+  "Para registrar tu acceso, esta pantalla tomará tu ubicación GPS y una selfie con la cámara, y las guardará junto con la fecha, la hora y una identificación de tu dispositivo, como evidencia del registro de entrada y salida. Los datos son visibles solo para el encargado del negocio. Puedes negarte y pedir que te registren a mano; en ese caso cierra esta pantalla."
+
+/** Confirmación visible en la página tras un registro blindado exitoso. */
+export function textoCapturaConfirmada(input: {
+  folio: string
+  horaCdmx: string
+}): string {
+  return `Acceso registrado. Folio ${input.folio} · ${input.horaCdmx}. Recibirás la confirmación por WhatsApp.`
+}
+
+/** El token de kiosco no corresponde a un punto activo (o fue revocado). */
+export const TEXTO_KIOSCO_NO_DISPONIBLE =
+  "Este kiosco no está disponible. Consulta con el encargado del negocio."
+
+/** El kiosco no tiene trabajadores activos en el padrón. */
+export const TEXTO_KIOSCO_SIN_TRABAJADORES =
+  "El encargado aún no ha dado de alta trabajadores en el registro de acceso."
+
+/** PIN incorrecto en el kiosco (con intentos restantes). */
+export function textoKioscoPinIncorrecto(restantes: number): string {
+  return `PIN incorrecto. Te quedan ${Math.max(1, restantes)} intento${restantes === 1 ? "" : "s"} antes del bloqueo temporal.`
+}
+
+/** PIN bloqueado temporalmente tras agotar los reintentos. */
+export function textoKioscoPinBloqueado(minutos: number): string {
+  const plazo = Math.max(1, Math.round(minutos))
+  return `Demasiados intentos incorrectos. Espera ${plazo} minuto${plazo === 1 ? "" : "s"} e inténtalo de nuevo, o pide al encargado que restablezca tu PIN.`
+}
+
+/** Código de activación del PIN enviado por WhatsApp la primera vez. */
+export const TEXTO_KIOSCO_CODIGO_ENVIADO =
+  "Te enviamos un código de 6 dígitos por WhatsApp. Escríbelo aquí para crear tu PIN del kiosco."
+
+/** Código de activación incorrecto. */
+export const TEXTO_KIOSCO_CODIGO_INCORRECTO =
+  "El código no es correcto. Revisa el mensaje de WhatsApp e inténtalo de nuevo."
+
 /* ----------------------------- filas y avisos ----------------------------- */
 
 /** Fila de la bitácora (forma serializable para UI y PDF). */
@@ -916,6 +1316,22 @@ export interface FilaBitacora {
   /** Motivo capturado por el propietario en el registro manual. */
   motivoManual: string | null
   qrEmitidoAt: string | null
+  /** Nivel de validación con que se registró (null = histórico). */
+  nivel: NivelRegistro | null
+  /** Anomalías marcadas por el modo blindado (vacío en los demás). */
+  anomalias: string[]
+  /** Hash de la cadena de integridad (64 hex; se muestra recortado). */
+  hash: string | null
+  /** Hay selfie guardada para este registro (la imagen sirve por URL). */
+  selfieDisponible: boolean
+  /** La firma del dispositivo se verificó (null = modo sin dispositivo). */
+  dispositivoVerificado: boolean | null
+  /** País de la IP al registrar (cabeceras de Cloudflare; null sin ellas). */
+  ipPais: string | null
+  /** Distancia IP↔GPS medida al registrar (metros; null sin cabeceras). */
+  ipDistanciaM: number | null
+  /** Altitud del GPS del navegador al registrar (metros; null sin ella). */
+  altitudM: number | null
 }
 
 /** Forma cruda que entrega el SELECT del repositorio. */
@@ -937,12 +1353,40 @@ export interface FilaBitacoraCruda {
   radio_aplicado_m?: number | string | null
   motivo_manual?: string | null
   qr_emitido_at?: Date | string | null
+  nivel?: string | null
+  anomalias?: unknown
+  hash?: string | null
+  selfie_id?: string | null
+  dispositivo_verificado?: boolean | null
+  ip_pais?: string | null
+  ip_distancia_m?: number | string | null
+  altitud_m?: number | string | null
 }
 
 function metodoDe(row: Pick<FilaBitacoraCruda, "metodo">): MetodoRegistro {
-  return row.metodo === "ubicacion" || row.metodo === "manual"
+  return row.metodo === "ubicacion" ||
+    row.metodo === "manual" ||
+    row.metodo === "kiosco"
     ? row.metodo
     : "qr"
+}
+
+function nivelDe(row: Pick<FilaBitacoraCruda, "nivel">): NivelRegistro | null {
+  const nivel = typeof row.nivel === "string" ? row.nivel : null
+  return nivel === "simple" ||
+    nivel === "doble" ||
+    nivel === "blindado" ||
+    nivel === "kiosco"
+    ? nivel
+    : null
+}
+
+/** Anomalías guardadas como text[]; tolera jsonb y arreglo directo. */
+function anomaliasDe(valor: unknown): string[] {
+  if (!Array.isArray(valor)) return []
+  return valor
+    .filter((item): item is string => typeof item === "string")
+    .slice(0, 12)
 }
 
 /** Mapea una fila cruda a la forma de UI/PDF (fuente única del formato). */
@@ -1022,6 +1466,30 @@ export function filaBitacoraDe(row: FilaBitacoraCruda): FilaBitacora {
     qrEmitidoAt: row.qr_emitido_at
       ? new Date(row.qr_emitido_at).toISOString()
       : null,
+    nivel: nivelDe(row),
+    anomalias: anomaliasDe(row.anomalias),
+    hash:
+      typeof row.hash === "string" && /^[0-9a-f]{64}$/.test(row.hash)
+        ? row.hash
+        : null,
+    selfieDisponible:
+      typeof row.selfie_id === "string" && row.selfie_id.length > 0,
+    dispositivoVerificado:
+      row.dispositivo_verificado === null || row.dispositivo_verificado === undefined
+        ? null
+        : row.dispositivo_verificado === true,
+    ipPais:
+      typeof row.ip_pais === "string" && row.ip_pais.length > 0
+        ? row.ip_pais
+        : null,
+    ipDistanciaM:
+      row.ip_distancia_m === null || row.ip_distancia_m === undefined
+        ? null
+        : Number(row.ip_distancia_m),
+    altitudM:
+      row.altitud_m === null || row.altitud_m === undefined
+        ? null
+        : Number(row.altitud_m),
   }
 }
 
