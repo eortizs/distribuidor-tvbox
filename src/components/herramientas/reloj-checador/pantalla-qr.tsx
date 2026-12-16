@@ -54,11 +54,9 @@ export function PantallaQrPunto({
   const [emision, setEmision] = React.useState<Emision | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [cargando, setCargando] = React.useState(true)
-  const [ultimoPedidoAt, setUltimoPedidoAt] = React.useState<number>(() => Date.now())
   const [ahora, setAhora] = React.useState(() => Date.now())
 
   const pedir = React.useCallback(async (): Promise<void> => {
-    setUltimoPedidoAt(Date.now())
     try {
       const res = await fetch("/api/reloj-checador/qr", {
         method: "POST",
@@ -120,7 +118,8 @@ export function PantallaQrPunto({
     }
   }, [pedir])
 
-  // Reloj de la cuenta regresiva (1 s).
+  // Reloj de vigencia (1 s): al vencer el token el QR se retira (jamás
+  // se muestra uno vencido como válido).
   React.useEffect(() => {
     const intervalo = window.setInterval(() => setAhora(Date.now()), 1_000)
     return () => window.clearInterval(intervalo)
@@ -142,19 +141,8 @@ export function PantallaQrPunto({
   return (
     <Card>
       <CardContent className="flex flex-col items-center gap-4 py-4">
-        <div className="flex flex-col items-center gap-0.5">
-          <p className="text-lg font-semibold tracking-tight">{nombre}</p>
-          <p className="text-muted-foreground text-sm">
-            Fotografía el código por WhatsApp al chat del agente para
-            registrar tu acceso.
-          </p>
-        </div>
-
         {!montado || (cargando && emision === null) ? (
-          <>
-            <Skeleton className="size-72 rounded-lg" aria-hidden="true" />
-            <Skeleton className="h-7 w-44" aria-hidden="true" />
-          </>
+          <Skeleton className="size-72 rounded-lg" aria-hidden="true" />
         ) : error !== null ? (
           <div className="flex flex-col items-center gap-3 py-6">
             <WifiOffIcon className="text-muted-foreground size-8" aria-hidden="true" />
@@ -176,28 +164,16 @@ export function PantallaQrPunto({
             </p>
           </div>
         ) : (
-          <>
-            <svg
-              role="img"
-              aria-label={`Código QR del punto de acceso ${nombre}`}
-              viewBox={`0 0 ${LADO_SVG} ${LADO_SVG}`}
-              className="size-72 max-w-full shrink-0 rounded-lg"
-              shapeRendering="crispEdges"
-            >
-              <rect width={LADO_SVG} height={LADO_SVG} fill="#fff" />
-              <path d={ruta} fill="#000" />
-            </svg>
-            <p className="font-mono text-lg font-medium tracking-widest text-foreground">
-              {emision.token}
-            </p>
-            <p className="text-muted-foreground text-sm tabular-nums">
-              Se renueva en {restante} s · vigente hasta{" "}
-              {new Date(emision.expiraAt).toLocaleTimeString("es-MX", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </p>
-          </>
+          <svg
+            role="img"
+            aria-label={`Código QR del punto de acceso ${nombre}`}
+            viewBox={`0 0 ${LADO_SVG} ${LADO_SVG}`}
+            className="size-72 max-w-full shrink-0 rounded-lg"
+            shapeRendering="crispEdges"
+          >
+            <rect width={LADO_SVG} height={LADO_SVG} fill="#fff" />
+            <path d={ruta} fill="#000" />
+          </svg>
         )}
       </CardContent>
     </Card>
