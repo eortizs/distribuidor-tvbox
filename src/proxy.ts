@@ -13,10 +13,6 @@ import {
 import { handleAffiliateShortRequest } from "@/server/afiliados/proxy"
 import { PAIRING_LINK_PATH_PREFIX, parsePairingLinkPath } from "@/lib/whatsapp-pairing-link"
 import {
-  parseRutaEnlace,
-  parseRutaKiosco,
-} from "@/lib/reloj-checador"
-import {
   modulesForKind,
   routeModuleForPath,
   tenantAllows,
@@ -40,9 +36,7 @@ const PUBLIC_PATHS = new Set(["/login", "/register", "/onboarding/continuar"])
 function isPublicPage(pathname: string): boolean {
   return (
     PUBLIC_PATHS.has(pathname) ||
-    parsePairingLinkPath(pathname) !== null ||
-    parseRutaEnlace(pathname) !== null ||
-    parseRutaKiosco(pathname) !== null
+    parsePairingLinkPath(pathname) !== null
   )
 }
 /**
@@ -272,16 +266,6 @@ export async function proxy(request: NextRequest) {
   // token se valida aquí, antes de que Next decodifique el param (un
   // segmento malformado como `/%` lanzaría URIError → 500 en la página).
   if (pathname.startsWith(PAIRING_LINK_PATH_PREFIX) && !parsePairingLinkPath(pathname)) {
-    return neutral404()
-  }
-
-  // Enlace efímero de captura blindada y kiosco del reloj checador: la
-  // forma EXACTA del token se valida aquí (404 real ante segmentos
-  // malformados, mismo motivo que el pairing).
-  if (pathname.startsWith("/checar/") && !parseRutaEnlace(pathname)) {
-    return neutral404()
-  }
-  if (pathname.startsWith("/kiosco/") && !parseRutaKiosco(pathname)) {
     return neutral404()
   }
 

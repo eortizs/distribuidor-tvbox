@@ -124,12 +124,6 @@ export const WHATSAPP_KIND_POSTIT = "postit"
  */
 export const WHATSAPP_KIND_LOYALTY_INVITE = "loyalty_invite"
 
-/**
- * Kind de la CONFIRMACIÓN de registro blindado del reloj checador (directo
- * al trabajador desde la PWA de captura): sin link al panel (outbox.ts).
- */
-export const WHATSAPP_KIND_RELOJ_CONFIRMACION = "reloj_confirmacion"
-
 /** Inserta la fila de salida compartida por todos los escritores de la cola. */
 async function insertOutboxRow(input: {
   userId: string

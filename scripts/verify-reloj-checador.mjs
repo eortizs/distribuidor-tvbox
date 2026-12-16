@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Verificación SQL del RELOJ CHECADOR — bajo demanda; NO va en la cadena de
- * despliegue. Corre SOLO contra una BD `*_staging`, SOLO con el ROL DE LA
- * APP (speilink_app, RLS efectivo) dentro de una transacción que termina en
- * ROLLBACK: no deja nada en la base. Afirma, con las MISMAS sentencias de
- * src/server/reloj-checador/repository.ts y del gateway:
+ * Verificación SQL del RELOJ CHECADOR versión LITE — bajo demanda; NO va en
+ * la cadena de despliegue. Corre SOLO contra una BD `*_staging`, SOLO con el
+ * ROL DE LA APP (speilink_app, RLS efectivo) dentro de una transacción que
+ * termina en ROLLBACK: no deja nada en la base. Afirma, con las MISMAS
+ * sentencias de src/server/reloj-checador/repository.ts y del gateway:
  *   1. RLS habilitado y aislamiento A/B en las tres tablas (sin contexto y
  *      contexto ajeno → 0 filas; WITH CHECK rechaza tenant ajeno).
  *   2. Apéndice-solo: REVOKE UPDATE/DELETE en `reloj_registros` (42501) y
@@ -13,11 +13,13 @@
  *      redelivery por `message_id` (23505 en duplicado directo; el INSERT del
  *      repositorio con ON CONFLICT DO NOTHING devuelve 0 filas).
  *   4. CHECK de coherencia: `metodo='qr'` exige token y viceversa (23514);
- *      `metodo IN ('qr','ubicacion','manual')`;
+ *      `metodo IN ('qr','ubicacion','manual','kiosco')` (histórico);
  *      `(metodo='manual') = (motivo_manual IS NOT NULL)` con 1–200 chars;
  *      `radio_m` del punto entre 10 y 5000 (default 150).
- *   5. Geocerca: `distancia_m`/`radio_aplicado_m`/`precision_m` persisten y
- *      el INSERT manual (token NULL, motivo, registrado_por) pasa.
+ *   5. Lite: el modo del punto es UN solo valor escribible 'simple' (default
+ *      y CHECK); un punto SIN coordenadas registra por QR (coords de
+ *      evidencia opcionales); la ubicación sola guarda radio/distancia y el
+ *      enfriamiento cuenta SOLO metodo='ubicacion'; el INSERT manual pasa.
  *   6. Trigger `set_tenant_id`: la fila nace con el tenant del contexto.
  *   7. Poda fail-closed (`podar_reloj_tokens` / `podar_reloj_registros`
  *      devuelven 0 y no borran sin contexto) y poda real en contexto de
@@ -295,7 +297,7 @@ try {
     "23514"
   )
 
-  // ---------- Doble factor: valores de metodo, motivo↔método y geocerca ----
+  // ---------- Lite: geocerca como evidencia, motivo↔método y manual ------
   const geocerca = await registro({
     token: "Geo12xYzLoca",
     message_id: "reloj-verify-geo",
@@ -379,25 +381,28 @@ try {
   } else {
     ok("el INSERT manual pasa con motivo, autor, WhatsApp del trabajador y sin token/coords")
   }
-  // ---------- Modo de validación del punto (plan modo-validacion) ----------
+  // ---------- Modo del punto (Lite: UN solo valor escribible 'simple') -----
   const columnaModo = await app.query(
     `SELECT data_type, column_default FROM information_schema.columns
       WHERE table_name = 'reloj_puntos_acceso' AND column_name = 'modo_validacion'`
   )
   if (columnaModo.rows[0]?.data_type !== "text") {
     fail("reloj_puntos_acceso.modo_validacion no existe como text")
-  } else if (!/^'doble'::(character varying|text)$/.test(String(columnaModo.rows[0]?.column_default ?? ""))) {
-    fail(`el default del modo es ${columnaModo.rows[0]?.column_default} (debe ser 'doble')`)
+  } else if (!/^'simple'::(character varying|text)$/.test(String(columnaModo.rows[0]?.column_default ?? ""))) {
+    fail(`el default del modo es ${columnaModo.rows[0]?.column_default} (debe ser 'simple')`)
   } else {
-    ok("modo_validacion existe con default 'doble' (desplegar no debilita nada)")
+    ok("modo_validacion existe con default 'simple' (único valor de Lite)")
   }
   const checkModo = await app.query(
-    `SELECT 1 FROM pg_constraint
+    `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
       WHERE conname = 'reloj_puntos_modo_chk'
         AND conrelid = 'reloj_puntos_acceso'::regclass`
   )
-  if (checkModo.rows.length !== 1) fail("falta el CHECK reloj_puntos_modo_chk")
-  else ok("CHECK reloj_puntos_modo_chk presente")
+  if (checkModo.rows.length !== 1 || !/modo_validacion = 'simple'/.test(String(checkModo.rows[0]?.def ?? ""))) {
+    fail(`el CHECK reloj_puntos_modo_chk no es CHECK (modo_validacion = 'simple'): ${JSON.stringify(checkModo.rows)}`)
+  } else {
+    ok("CHECK reloj_puntos_modo_chk es CHECK (modo_validacion = 'simple')")
+  }
   await expectError(
     "modo_validacion fuera del dominio rechazado (23514)",
     () =>
@@ -407,23 +412,36 @@ try {
       ),
     "23514"
   )
-  // El punto del verificador nació 'doble' (sin modo explícito).
+  await expectError(
+    "volver a 'doble' (retirado) rechazado por el CHECK (23514)",
+    () =>
+      app.query(
+        "UPDATE reloj_puntos_acceso SET modo_validacion = 'doble' WHERE id = $1::uuid",
+        [puntoId]
+      ),
+    "23514"
+  )
+  await expectError(
+    "ir a 'blindado' (retirado) rechazado por el CHECK (23514)",
+    () =>
+      app.query(
+        "UPDATE reloj_puntos_acceso SET modo_validacion = 'blindado' WHERE id = $1::uuid",
+        [puntoId]
+      ),
+    "23514"
+  )
+  // El punto del verificador nació 'simple' (default Lite).
   const modoNacimiento = await app.query(
     "SELECT modo_validacion AS modo FROM reloj_puntos_acceso WHERE id = $1::uuid",
     [puntoId]
   )
-  if (modoNacimiento.rows[0]?.modo !== "doble") {
-    fail(`el punto nació en modo ${modoNacimiento.rows[0]?.modo} (debe ser 'doble')`)
+  if (modoNacimiento.rows[0]?.modo !== "simple") {
+    fail(`el punto nació en modo ${modoNacimiento.rows[0]?.modo} (debe ser 'simple')`)
   } else {
-    ok("los puntos existentes nacen en 'doble'")
+    ok("los puntos nacen en 'simple' (Lite)")
   }
 
-  // ---------- Registro por UBICACIÓN SOLA (factor simple) ----------
-  await app.query(
-    `UPDATE reloj_puntos_acceso SET modo_validacion = 'simple', version = version + 1
-      WHERE id = $1::uuid`,
-    [puntoId]
-  )
+  // ---------- Registro por UBICACIÓN SOLA (Lite) ----------
   // INSERT ESPEJO de `registrarPorUbicacion`: metodo='ubicacion', token
   // NULL, punto asignado y evidencia (coords del trabajador + distancia).
   const ubicacion = await app.query(
@@ -496,26 +514,51 @@ try {
   } else {
     fail("el enfriamiento está contando registros que no son de ubicación")
   }
-  // Cambio de modo con RETURNING (espejo de `actualizarModoDeTodos`).
-  const versionAntes = await app.query(
-    "SELECT version FROM reloj_puntos_acceso WHERE id = $1::uuid",
-    [puntoId]
+
+  // ---------- Lite: un punto SIN coordenadas registra por QR ----------
+  // Coordenadas de evidencia opcionales: el punto sin lat/lng emite QR y el
+  // registro QR pasa (la geocerca guarda NULL sin coords del trabajador).
+  const puntoSinCoords = await app.query(
+    `INSERT INTO reloj_puntos_acceso (codigo, nombre, activo, created_by, updated_by)
+     VALUES ($1, $2, true, $3::uuid, $3::uuid)
+     RETURNING id::text AS id`,
+    ["Zz9TeC", "Punto sin GPS (Lite)", userId]
   )
-  const modoTodos = await app.query(
-    `UPDATE reloj_puntos_acceso
-        SET modo_validacion = 'doble', version = version + 1
-      WHERE id = $1::uuid
-      RETURNING id, modo_validacion, version`,
-    [puntoId]
+  const qrSinCoords = await app.query(
+    `INSERT INTO reloj_registros
+        (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone, message_id)
+      VALUES ($1::uuid, 'qr', $2, now(), $3::uuid, $4, 'reloj-verify-sin-coords')
+      RETURNING id, lat, lng, distancia_m`,
+    [puntoSinCoords.rows[0].id, "SinCoo12xYz3", userId, PHONE]
   )
   if (
-    modoTodos.rows.length !== 1 ||
-    modoTodos.rows[0]?.modo_validacion !== "doble" ||
-    Number(modoTodos.rows[0]?.version) !== Number(versionAntes.rows[0]?.version) + 1
+    qrSinCoords.rows[0]?.lat !== null ||
+    qrSinCoords.rows[0]?.lng !== null ||
+    qrSinCoords.rows[0]?.distancia_m !== null
   ) {
-    fail(`el cambio de modo masivo no devolvió la fila: ${JSON.stringify(modoTodos.rows)}`)
+    fail("el registro QR en punto sin coordenadas no nace con evidencia NULL")
   } else {
-    ok("el UPDATE de modo con RETURNING devuelve la fila y sube la versión")
+    ok("un punto SIN coordenadas registra por QR con evidencia NULL (Lite)")
+  }
+  // Y una ubicación SOLA con coordenadas del punto guarda radio/distancia
+  // incluso cuando el trabajador queda fuera del radio (evidencia, no
+  // rechazo — el rechazo por radio era del doble factor RETIRADO).
+  const ubicFuera = await app.query(
+    `INSERT INTO reloj_registros
+        (punto_acceso_id, metodo, token, user_id, phone, push_name, username,
+          lat, lng, precision_m, distancia_m, radio_aplicado_m, message_id)
+      VALUES ($1::uuid, 'ubicacion', NULL, $2::uuid, $3, 'Prueba',
+              'prueba@reloj.test', 19.5000, -99.2000, 12, 260, 150, $4)
+      RETURNING id, distancia_m, radio_aplicado_m`,
+    [puntoId, userId, PHONE, "reloj-verify-ub-fuera"]
+  )
+  if (
+    Number(ubicFuera.rows[0]?.distancia_m) !== 260 ||
+    Number(ubicFuera.rows[0]?.radio_aplicado_m) !== 150
+  ) {
+    fail("la evidencia fuera de radio no persiste (distancia/radio)")
+  } else {
+    ok("la ubicación sola guarda evidencia incluso fuera del radio (Lite)")
   }
 
   // La fila más reciente (para la aserción de poda de más abajo): el manual
@@ -573,70 +616,6 @@ try {
     "23514"
   )
 
-  // ---------- tercer factor: padrón, enlaces, kiosco y cadena ----------
-  // modo blindado aceptado por el CHECK (la regla de coordenadas vive en la
-  // app, no en BD) y nivel 'kiosco' coherente con metodo='kiosco'.
-  await expectError(
-    "nivel 'kiosco' exige metodo 'kiosco' (23514)",
-    () =>
-      app.query(
-        `INSERT INTO reloj_registros
-            (tenant_id, punto_acceso_id, metodo, token, user_id, phone, nivel)
-          VALUES (current_setting('app.tenant_id', true)::uuid, '${puntoId}'::uuid, 'qr', $1, $2::uuid, $3, 'kiosco')`,
-        [TOKEN, userId, PHONE]
-      ),
-    "23514"
-  )
-
-  const kioscoInsert = await app.query(
-    `INSERT INTO reloj_kioscos (punto_acceso_id, token_sha256, activo, tenant_id)
-     VALUES ('${puntoId}'::uuid, repeat('a', 64), true, current_setting('app.tenant_id', true)::uuid)
-     RETURNING id::text AS id`
-  )
-  ok("kiosco creado (token sha256 único; sin DELETE: la limpieza es ROLLBACK)")
-
-  const enlaceInsert = await app.query(
-    `INSERT INTO reloj_enlaces
-       (token_sha256, user_id, phone, punto_acceso_id, qr_token, qr_emitido_at, expira_at, tenant_id)
-     VALUES (repeat('b', 64), $1::uuid, $2, '${puntoId}'::uuid, $3, now(), now() + interval '90 seconds', current_setting('app.tenant_id', true)::uuid)
-     RETURNING id::text AS id`,
-    [userId, PHONE, TOKEN]
-  )
-  ok("enlace efímero creado (solo sha256 del token)")
-  const enlaceId = enlaceInsert.rows[0].id
-
-  // Intento rechazado (apéndice-solo: UPDATE/DELETE revocados a la app).
-  const intento = await app.query(
-    `INSERT INTO reloj_intentos (user_id, phone, punto_acceso_id, enlace_id, motivo, senales, tenant_id)
-     VALUES ($1::uuid, $2, '${puntoId}'::uuid, $3::uuid, 'dispositivo_no_reconocido', '{"firma_valida":false}'::jsonb, current_setting('app.tenant_id', true)::uuid)
-     RETURNING id::text AS id`,
-    [userId, PHONE, enlaceId]
-  )
-  await expectError(
-    "intento rechazado es apéndice-solo (42501)",
-    () => app.query("UPDATE reloj_intentos SET motivo = 'otro' WHERE id = $1::uuid", [intento.rows[0].id]),
-    "42501"
-  )
-
-  // Poda fail-closed de las tablas nuevas (sin contexto → 0, sin borrar).
-  // Podas fail-closed por separado (podar_reloj_selfies es set-returning:
-  // con 0 filas una fila combinada desaparecería del result set).
-  const sinContexto = await app.query(
-    "SELECT podar_reloj_enlaces(30, 100) AS n, podar_reloj_intentos(1, 100) AS i"
-  )
-  const selfiesVacias = await app.query("SELECT * FROM podar_reloj_selfies(1)")
-  const podaSinCtx = sinContexto.rows[0]
-  if (
-    Number(podaSinCtx.n) !== 0 ||
-    Number(podaSinCtx.i) !== 0 ||
-    selfiesVacias.rows.length !== 0
-  ) {
-    fail("podas de enlaces/intentos/selfies NO son fail-closed sin contexto")
-  } else {
-    ok("podas de enlaces/intentos/selfies son fail-closed sin contexto")
-  }
-
-  // ---------- CHECK de forma del teléfono ----------
   await app.query("ROLLBACK")
 } catch (error) {
   await app.query("ROLLBACK").catch(() => {})

@@ -42,9 +42,9 @@ export type NotificationKind =
    */
   | "renewal_stuck"
   /**
-   * Aviso al PROPIETARIO del tenant: el modo blindado del reloj checador
-   * BLOQUEÓ un intento de registro (dispositivo no reconocido, velocidad
-   * imposible). Throttle en el módulo emisor.
+   * Kind HISTÓRICO del modo blindado del reloj checador (RETIRADO en la
+   * versión Lite): el código ya no lo crea, pero se conserva para que las
+   * campanas viejas sigan parseando y mostrando su etiqueta.
    */
   | "reloj_alerta"
 
@@ -500,39 +500,6 @@ export function createAdminTransferEscalatedNotification(
       )
     )
     .catch((error: unknown) => logError("create_admin_transfer_escalated", error))
-}
-
-export interface RelojAlertaInput {
-  title: string
-  body: string
-}
-
-/**
- * Aviso de campana del reloj checador (modo blindado): un intento de
- * registro fue BLOQUEADO (dispositivo no reconocido, velocidad imposible).
- * Va a los propietarios del tenant (RLS acota el SELECT de abajo al tenant
- * del contexto) y el espejo de WhatsApp sale por `insertNotification` como
- * el resto. Mejor esfuerzo: nunca lanza.
- */
-export function createRelojAlertaNotification(input: RelojAlertaInput): void {
-  void pool
-    .query<{ id: string }>(`SELECT id FROM users WHERE role = 'propietario'`)
-    .then((result) =>
-      Promise.all(
-        result.rows.map((row) =>
-          insertNotification({
-            userId: String(row.id),
-            kind: "reloj_alerta",
-            title: input.title,
-            body: input.body,
-            userName: "",
-            expiresAt: null,
-            orderId: null,
-          })
-        )
-      )
-    )
-    .catch((error: unknown) => logError("create_reloj_alerta", error))
 }
 
 export interface AlertNotificationInput {

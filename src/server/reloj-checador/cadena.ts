@@ -9,11 +9,13 @@ import {
 } from "@/lib/reloj-checador"
 
 /*
- * Cadena de integridad de la bitácora del reloj checador (tercer factor
- * «blindado»): cada registro lleva su sha256 encadenado con el del anterior
- * y el ancla vive en `reloj_cadena` (una fila por tenant), de modo que la
- * poda de la bitácora no rompe la verificación — solo hace avanzar el ancla
- * (podar_reloj_registros la actualiza dentro de la poda).
+ * Cadena de integridad de la bitácora del reloj checador: cada registro
+ * lleva su sha256 encadenado con el del anterior y el ancla vive en
+ * `reloj_cadena` (una fila por tenant), de modo que la poda de la bitácora
+ * no rompe la verificación — solo hace avanzar el ancla
+ * (podar_reloj_registros la actualiza dentro de la poda). Se conserva
+ * íntegra en la versión LITE (plan reloj-checador-lite): QR, ubicación y
+ * registro manual pasan por aquí.
  *
  * FORMATO (contrato compartido con el backfill SQL de
  * db/reloj-checador-blindado-schema.sql — cambiarlo invalida TODA la
@@ -112,14 +114,11 @@ export interface RegistroConCadena
   username: string | null
   motivoManual: string | null
   registradoPor: string | null
-  enlaceId: string | null
-  dispositivoVerificado: boolean | null
   ipPais: string | null
   ipLat: number | null
   ipLng: number | null
   ipDistanciaM: number | null
   anomalias: string[]
-  firmaDispositivo: string | null
 }
 
 export interface RegistroInsertado {
@@ -189,16 +188,16 @@ export async function insertarRegistroConCadena(
        id, registrado_at, punto_acceso_id, metodo, token, qr_emitido_at,
        user_id, phone, push_name, username, lat, lng, precision_m,
        altitud_m, distancia_m, radio_aplicado_m, message_id, motivo_manual,
-       registrado_por, nivel, enlace_id, dispositivo_verificado,
+       registrado_por, nivel,
        ip_pais, ip_lat, ip_lng, ip_distancia_m, anomalias,
-       selfie_sha256, firma_dispositivo, hash, hash_anterior
+       selfie_sha256, hash, hash_anterior
      ) VALUES (
        $1::uuid, $2::timestamptz, $3::uuid, $4, $5, $6::timestamptz,
        $7::uuid, $8, $9, $10, $11, $12, $13,
        $14, $15, $16, $17, $18,
-       $19::uuid, $20, $21::uuid, $22,
-       $23, $24, $25, $26, $27::text[],
-       $28, $29, $30, $31
+       $19::uuid, $20,
+       $21, $22, $23, $24, $25::text[],
+       $26, $27, $28
      )`,
     [
       id,
@@ -223,15 +222,12 @@ export async function insertarRegistroConCadena(
       datos.motivoManual,
       datos.registradoPor,
       datos.nivel,
-      datos.enlaceId,
-      datos.dispositivoVerificado,
       datos.ipPais,
       datos.ipLat,
       datos.ipLng,
       datos.ipDistanciaM,
       datos.anomalias,
       datos.selfieSha256,
-      datos.firmaDispositivo,
       hash,
       hashAnterior,
     ]

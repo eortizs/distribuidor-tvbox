@@ -131,7 +131,6 @@ export function htmlBitacoraPdf(input: {
       const nivelYExtras = [
         fila.metodoEtiqueta,
         fila.nivel !== null ? ` (${fila.nivel})` : "",
-        fila.dispositivoVerificado === true ? " · disp. ✓" : "",
         fila.anomalias.length > 0 ? ` · ${fila.anomalias.join(", ")}` : "",
       ].join("")
       const hashCorto =
@@ -161,7 +160,7 @@ export function htmlBitacoraPdf(input: {
         input.verificacion.ok
           ? `VERIFICADA (${input.verificacion.total.toLocaleString("es-MX")} registros en esta corrida${input.verificacion.podados > 0 ? `, ${input.verificacion.podados.toLocaleString("es-MX")} podados antes del ancla` : ""}${input.verificacion.completa ? "" : "; porción parcial"})`
           : `CON DEFECTO: ${escaparHtml(input.verificacion.primerError ?? "desconocido")}`
-      } · Las selfies NO van en este documento (retención de 90 días; queda su huella en el registro).</p>`
+      }</p>`
     : ""
 
   return `<!doctype html>

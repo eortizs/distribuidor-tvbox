@@ -3,7 +3,6 @@ import type { Metadata } from "next"
 import {
   RelojChecadorView,
   type PuntoView,
-  type TrabajadorPadronView,
 } from "@/components/herramientas/reloj-checador/reloj-checador-view"
 import { requireUser } from "@/server/auth/guards"
 import { isOwnerRole } from "@/server/auth/types"
@@ -13,7 +12,6 @@ import {
   listarBitacora,
   listarPuntos,
 } from "@/server/reloj-checador/repository"
-import { listarPadron } from "@/server/reloj-checador/trabajadores"
 
 export const metadata: Metadata = {
   title: "Reloj checador",
@@ -32,15 +30,12 @@ export default async function RelojChecadorPage() {
   const user = await requireUser("core")
   const esPropietario = isOwnerRole(user.role)
 
-  const [puntos, bitacora, totalTenant, padron] = await Promise.all([
+  const [puntos, bitacora, totalTenant] = await Promise.all([
     listarPuntos().catch(() => null as PuntoView[] | null),
     listarBitacora(SIN_FILTROS, esPropietario ? {} : { soloUserId: user.id }).catch(
       () => null as FilaBitacora[] | null
     ),
     contarRegistrosTenant().catch(() => null),
-    esPropietario
-      ? listarPadron().catch(() => null as TrabajadorPadronView[] | null)
-      : Promise.resolve(null),
   ])
 
   return (
@@ -51,7 +46,6 @@ export default async function RelojChecadorPage() {
         puntosIniciales={puntos}
         bitacoraInicial={bitacora}
         totalTenant={totalTenant}
-        padronInicial={padron}
       />
     </div>
   )

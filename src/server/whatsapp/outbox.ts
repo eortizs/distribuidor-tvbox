@@ -19,7 +19,6 @@ import {
   WHATSAPP_KIND_RENEWAL_TICKET,
   WHATSAPP_KIND_POSTIT,
   WHATSAPP_KIND_LOYALTY_INVITE,
-  WHATSAPP_KIND_RELOJ_CONFIRMACION,
   isWhatsAppOptedOut,
   logWhatsAppMessageDetached,
 } from "./service"
@@ -92,7 +91,10 @@ const NO_PANEL_LINK_KINDS = new Set([
   WHATSAPP_KIND_RENEWAL_TICKET,
   WHATSAPP_KIND_POSTIT,
   WHATSAPP_KIND_LOYALTY_INVITE,
-  WHATSAPP_KIND_RELOJ_CONFIRMACION,
+  // "reloj_confirmacion" — kind histórico del modo blindado RETIRADO (Lite):
+  // el código ya no lo crea, pero quedan filas en la cola y en el log y
+  // ninguna debe recibir link al panel si se reintenta.
+  "reloj_confirmacion",
 ])
 
 /**

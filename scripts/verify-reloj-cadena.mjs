@@ -44,6 +44,12 @@ if (!/reseller_staging/.test(process.env.DATABASE_URL ?? "")) {
 const { verificarCadena } = await import(
   path.join(root, "src/server/reloj-checador/cadena.ts")
 )
+// Con TENANT_STRICT=on el pool de la app no fija GUC sin contexto: los
+// llamados a verificarCadena corren bajo runWithTenant (wrapper sancionado
+// para jobs sin request).
+const { runWithTenant } = await import(
+  path.join(root, "src/server/tenant/context.ts")
+)
 
 const owner = new Client({ connectionString: process.env.DATABASE_URL_ADMIN })
 const app = new Client({ connectionString: process.env.DATABASE_URL })
@@ -101,8 +107,13 @@ for (const [i, r] of casos.entries()) {
   )
 }
 
-// Backfill (el apply re-corre el DO de la cadena, idempotente).
+// Backfill: el apply de LITE re-corre el DO de la cadena del blindado
+// (idempotente; el canon NO cambia y las columnas `nivel`/`hash` siguen).
+// REGLA del plan Lite: `db/apply-reloj-checador-blindado.mjs` NO sale de la
+// cadena (crea nivel/hash/reloj_cadena); el backfill corre aquí a través de
+// él para que una BD nueva quede encadenada igual.
 execSync("node db/apply-reloj-checador-blindado.mjs", { cwd: root, env: process.env, stdio: "pipe" })
+execSync("node db/apply-reloj-checador-lite.mjs", { cwd: root, env: process.env, stdio: "pipe" })
 
 // Hash de control calculado EN ESTE SCRIPT (formato compartido) contra el
 // hash GUARDADO por el backfill SQL: si divergen, el contrato está roto.
@@ -121,7 +132,7 @@ const canonEsperado =
 const hashEsperado = createHash("sha256").update(canonEsperado, "utf8").digest("hex")
 assert(fila1.hash === hashEsperado, "hash del backfill SQL == hash canónico del script")
 
-const verificacion = await verificarCadena({ limite: 50_000 })
+const verificacion = await runWithTenant(tenantId, () => verificarCadena({ limite: 50_000 }))
 assert(
   verificacion.ok === true && verificacion.total === 3,
   `cadena íntegra por TS (total=${verificacion.total}, error=${verificacion.primerError})`
@@ -129,7 +140,7 @@ assert(
 
 // Rotura a propósito: alterar el contenido SIN recalcular el hash.
 await owner.query("UPDATE reloj_registros SET precision_m = 99 WHERE push_name='ZZCADENA' AND metodo='qr'")
-const rota = await verificarCadena({ limite: 50_000 })
+const rota = await runWithTenant(tenantId, () => verificarCadena({ limite: 50_000 }))
 assert(
   rota.ok === false && /no coincide/.test(rota.primerError ?? ""),
   `rotura detectada: ${rota.primerError}`
@@ -139,7 +150,7 @@ await owner.query("UPDATE reloj_registros SET precision_m = 12 WHERE push_name='
 // Poda con ancla: conservar solo el más reciente; la cadena sigue íntegra.
 const podadas = await owner.query("SELECT podar_reloj_registros(1) AS n")
 assert(Number(podadas.rows[0].n) >= 1, `poda borra el excedente (${podadas.rows[0].n})`)
-const verif2 = await verificarCadena({ limite: 50_000 })
+const verif2 = await runWithTenant(tenantId, () => verificarCadena({ limite: 50_000 }))
 assert(
   verif2.ok === true,
   `cadena íntegra tras la poda (total=${verif2.total}, podados=${verif2.ancla?.podados}, error=${verif2.primerError})`
@@ -154,6 +165,7 @@ await owner.query("DELETE FROM reloj_registros WHERE push_name='ZZCADENA'")
 await owner.query("DELETE FROM reloj_puntos_acceso WHERE id = $1::uuid", [puntoId])
 await owner.end()
 execSync("node db/apply-reloj-checador-blindado.mjs", { cwd: root, env: process.env, stdio: "pipe" })
+execSync("node db/apply-reloj-checador-lite.mjs", { cwd: root, env: process.env, stdio: "pipe" })
 await app.end()
 
 if (fallos > 0) {

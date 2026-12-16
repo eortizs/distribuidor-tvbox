@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 /**
- * Smoke E2E del RELOJ CHECADOR contra el build desplegado (bajo demanda).
+ * Smoke E2E del RELOJ CHECADOR (Lite) contra el build desplegado (bajo
+ * demanda).
  *
  * Crea una sesión temporal del propietario del tenant legado y ejercita las
- * RUTAS HTTP reales: puntos (coordenadas OBLIGATORIAS, radio de la geocerca,
+ * RUTAS HTTP reales: puntos (coordenadas OPCIONALES, radio de la geocerca,
  * PATCH CAS y 409, 422 sin versión), emisión de QR con reutilización del
- * token (< 30 s) y guardia `punto_sin_coordenadas`, registro MANUAL del
- * propietario (403 para sucursal, 422/404 de guardias), bitácora con los
- * campos del doble factor, PDF del propietario, pantalla del QR y guardias
- * sin sesión (401/307). Al final BORRA todos los fixtures (registros,
- * tokens, puntos, usuario sucursal y sesiones).
+ * token (< 30 s) —incluido un punto SIN coordenadas, que en Lite sí emite
+ * QR—, registro MANUAL del propietario (403 para sucursal, 422/404 de
+ * guardias), bitácora con la evidencia (distancia/radio/precisión), PDF del
+ * propietario, pantalla del QR y guardias sin sesión (401/307). Las rutas y
+ * APIs del doble factor y del tercer factor retirados (`/checar`,
+ * `/kiosco`, modo, padrón, enlaces, intentos, selfie) ya NO existen.
+ * Al final BORRA todos los fixtures (registros, tokens, puntos, usuario
+ * sucursal y sesiones).
  *
  *   node scripts/smoke-reloj-checador.mjs
  */
@@ -159,10 +163,11 @@ try {
     body: JSON.stringify({ nombre: `ZZSMOKE Sin GPS ${sufijo}` }),
   })
   ok(
-    "POST punto SIN coordenadas → 422 coordenadas_requeridas (fail-closed)",
-    sinCoords.status === 422 && sinCoords.body?.error?.code === "coordenadas_requeridas",
+    "POST punto SIN coordenadas → 200 (Lite: coords opcionales)",
+    sinCoords.status === 200 && sinCoords.body?.data?.lat === null,
     JSON.stringify(sinCoords.body)
   )
+  puntoSinCoordsId = sinCoords.body?.data?.id
 
   const radioMalo = await api("/api/reloj-checador/puntos", {
     method: "POST",
@@ -282,152 +287,57 @@ try {
   })
   ok("qr de punto inexistente → 404", puntoFantasma.status === 404)
 
-  // Punto de la era sin coordenadas (insert directo, con tenant explícito:
-  // el rol dueño omite RLS y el trigger necesita el GUC): la pantalla del QR
-  // recibe el 422 explícito en vez de un código inútil.
-  const sinCoordsPunto = await owner.query(
-    `INSERT INTO reloj_puntos_acceso (tenant_id, codigo, nombre, activo, created_by, updated_by)
-     VALUES ($1::uuid, $2, $3, true, $4::uuid, $4::uuid)
-     RETURNING id::text`,
-    [LEGACY, `Zz${sufijo.slice(0, 4)}`, `ZZSMOKE Sin coords ${sufijo}`, userId]
-  )
-  puntoSinCoordsId = sinCoordsPunto.rows[0].id
+  // Punto SIN coordenadas: en Lite SÍ emite QR (solo el QR registra).
   const qrSinCoords = await api("/api/reloj-checador/qr", {
     method: "POST",
     body: JSON.stringify({ puntoId: puntoSinCoordsId }),
   })
   ok(
-    "qr de punto sin coordenadas → 422 punto_sin_coordenadas",
-    qrSinCoords.status === 422 && qrSinCoords.body?.error?.code === "punto_sin_coordenadas",
-    JSON.stringify(qrSinCoords.body)
+    "qr de punto sin coordenadas → 200 (Lite)",
+    qrSinCoords.status === 200 &&
+      /^[A-Za-z0-9]{12}$/.test(qrSinCoords.body?.data?.token ?? ""),
+    JSON.stringify(qrSinCoords.body)?.slice(0, 200)
   )
 
-  /* ----------------- modo de validación (masivo y por punto) ------------- */
-  const modoMalo = await api("/api/reloj-checador/modo", {
-    method: "POST",
-    body: JSON.stringify({ modo: "flexible" }),
-  })
-  ok(
-    "POST modo inválido → 422 modo_invalido",
-    modoMalo.status === 422 && modoMalo.body?.error?.code === "modo_invalido",
-    JSON.stringify(modoMalo.body)
-  )
-
-  const modoSimple = await api("/api/reloj-checador/modo", {
-    method: "POST",
-    body: JSON.stringify({ modo: "simple" }),
-  })
-  ok(
-    "POST modo simple (masivo) 200 con conteo",
-    modoSimple.status === 200 &&
-      Number(modoSimple.body?.data?.actualizados) >= 2 &&
-      modoSimple.body?.data?.modo === "simple",
-    JSON.stringify(modoSimple.body)
-  )
-
-  const qrSimpleSinCoords = await api("/api/reloj-checador/qr", {
-    method: "POST",
-    body: JSON.stringify({ puntoId: puntoSinCoordsId }),
-  })
-  ok(
-    "qr de punto SIMPLE sin coordenadas → 200 (el QR solo registra)",
-    qrSimpleSinCoords.status === 200 &&
-      /^[A-Za-z0-9]{12}$/.test(qrSimpleSinCoords.body?.data?.token ?? ""),
-    JSON.stringify(qrSimpleSinCoords.body)?.slice(0, 200)
-  )
-
-  // Versión vigente del punto tras la masiva (el UPDATE masivo sube la
-  // versión de TODOS los puntos: el PATCH posterior usa el CAS con la real).
-  const versionDe = async (id) => {
-    const listado = await api("/api/reloj-checador/puntos")
-    return Number(
-      (listado.body?.data?.items ?? []).find((p) => p.id === id)?.version ?? 0
-    )
-  }
-  const patchModoDoble = await api(`/api/reloj-checador/puntos/${puntoId}`, {
+  // Coordenadas incompletas o marcador (0,0) siguen rechazadas.
+  const patchUnaCoord = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
     method: "PATCH",
     body: JSON.stringify({
-      nombre: `ZZSMOKE Punto ${sufijo} B`,
+      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
       lat: 19.4,
-      lng: -99.1,
-      radioM: 250,
+      lng: null,
       activo: true,
-      modo: "doble",
-      version: await versionDe(puntoId),
+      version: 1,
     }),
   })
-  ok(
-    "PATCH con modo doble → 200 y el modo persiste",
-    patchModoDoble.status === 200 && patchModoDoble.body?.data?.modo === "doble",
-    JSON.stringify(patchModoDoble.body)?.slice(0, 300)
-  )
-
-  const patchModoMalo = await api(`/api/reloj-checador/puntos/${puntoId}`, {
+  ok("PATCH con UNA coordenada → 422", patchUnaCoord.status === 422)
+  const patchCeroCero = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
     method: "PATCH",
     body: JSON.stringify({
-      nombre: "X",
-      lat: 19.4,
-      lng: -99.1,
+      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
+      lat: 0,
+      lng: 0,
       activo: true,
-      modo: "flexible",
-      version: 3,
+      version: 1,
     }),
   })
-  ok(
-    "PATCH con modo desconocido → 422 modo_invalido",
-    patchModoMalo.status === 422 && patchModoMalo.body?.error?.code === "modo_invalido",
-    JSON.stringify(patchModoMalo.body)
-  )
-
-  // Ir a doble exige coordenadas en TODOS los puntos: el fixture sin
-  // coordenadas bloquea la acción masiva (y la lista lo dice).
-  const modoDobleBloqueado = await api("/api/reloj-checador/modo", {
-    method: "POST",
-    body: JSON.stringify({ modo: "doble" }),
-  })
-  ok(
-    "POST modo doble con punto sin coordenadas → 422 puntos_sin_coordenadas",
-    modoDobleBloqueado.status === 422 &&
-      modoDobleBloqueado.body?.error?.code === "puntos_sin_coordenadas" &&
-      Array.isArray(modoDobleBloqueado.body?.error?.details?.puntos) &&
-      modoDobleBloqueado.body.error.details.puntos.length >= 1,
-    JSON.stringify(modoDobleBloqueado.body)?.slice(0, 300)
-  )
-
-  const puntoSimpleSinCoords = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
+  ok("PATCH con (0,0) → 422", patchCeroCero.status === 422)
+  const sinCoordsOk = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
     method: "PATCH",
     body: JSON.stringify({
-      nombre: `ZZSMOKE Sin coords ${sufijo}`,
+      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
       lat: null,
       lng: null,
       activo: true,
-      modo: "simple",
-      version: await versionDe(puntoSinCoordsId),
+      version: 1,
     }),
   })
   ok(
-    "PATCH punto sin coordenadas en SIMPLE → 200 (coords opcionales)",
-    puntoSimpleSinCoords.status === 200 &&
-      puntoSimpleSinCoords.body?.data?.modo === "simple" &&
-      puntoSimpleSinCoords.body?.data?.lat === null,
-    JSON.stringify(puntoSimpleSinCoords.body)?.slice(0, 300)
-  )
-
-  const patchSimpleUnaCoord = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
-    method: "PATCH",
-    body: JSON.stringify({
-      nombre: `ZZSMOKE Sin coords ${sufijo}`,
-      lat: 19.4,
-      lng: null,
-      activo: true,
-      modo: "simple",
-      version: await versionDe(puntoSinCoordsId),
-    }),
-  })
-  ok(
-    "PATCH simple con UNA coordenada → 422",
-    patchSimpleUnaCoord.status === 422,
-    JSON.stringify(patchSimpleUnaCoord.body)
+    "PATCH sin coordenadas → 200 y sin modo en la fila",
+    sinCoordsOk.status === 200 &&
+      sinCoordsOk.body?.data?.lat === null &&
+      !("modo" in (sinCoordsOk.body?.data ?? {})),
+    JSON.stringify(sinCoordsOk.body)?.slice(0, 300)
   )
 
   /* ------------------------- registro manual (dueño) --------------------- */
@@ -508,15 +418,11 @@ try {
   })
   ok("registro manual como SUCURSAL → 403", sucursalManual.status === 403, `status ${sucursalManual.status}`)
 
-  const sucursalModo = await fetch(`${BASE}/api/reloj-checador/modo`, {
+  const modoRetirado = await api("/api/reloj-checador/modo", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Cookie: `reseller_session=${sucursalToken}`,
-    },
     body: JSON.stringify({ modo: "simple" }),
   })
-  ok("POST modo como SUCURSAL → 403", sucursalModo.status === 403, `status ${sucursalModo.status}`)
+  ok("POST modo (API retirada) → 404", modoRetirado.status === 404, `status ${modoRetirado.status}`)
 
   /* ------------------- campo asistido: enlace de Maps -------------------- */
   const ENLACE_LARGO =
@@ -569,7 +475,7 @@ try {
     : null
   ok("la bitácora incluye el registro fixture", filaFixture !== null)
   ok(
-    "la fila fixture trae los campos del doble factor",
+    "la fila fixture trae la evidencia de geocerca (distancia/radio/precisión)",
     filaFixture !== null &&
       Number(filaFixture.distanciaM) === 214 &&
       Number(filaFixture.radioAplicadoM) === 250 &&
@@ -632,70 +538,49 @@ try {
   const filtrosMalos = await api("/api/reloj-checador/bitacora?desde=no-es-fecha")
   ok("filtro con fecha inválida → 422", filtrosMalos.status === 422)
 
-  /* --------------------- TERCER FACTOR (blindado) ------------------------ */
+  /* --------------- rutas y APIs del blindado RETIRADAS ------------------- */
 
-  // Sin sesión → 401; con sesión → padrón + cuentas disponibles.
-  // (anonimo devuelve SOLO el número de estado.)
-  const padronAnon = await anonimo("/api/reloj-checador/padron")
-  ok("padrón sin sesión → 401", padronAnon === 401)
-  const padronInicial = await api("/api/reloj-checador/padron")
-  ok("padrón con sesión → 200", padronInicial.status === 200)
-
-  // PATCH de trabajador inexistente → 404 sin oráculo.
-  const conflicto = await api("/api/reloj-checador/padron", {
-    method: "PATCH",
-    body: JSON.stringify({
-      id: "00000000-0000-4000-8000-000000000000",
-      accion: "desactivar",
-      version: 999,
-    }),
+  // La captura blindada y el kiosco ya no existen: con sesión la página es
+  // 404 REAL (fue borrada del build); sin sesión la pilla el gate de login
+  // del proxy (307 a /login, como cualquier ruta protegida).
+  const checarConSesion = await fetch(
+    `${BASE}/checar/A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v`,
+    { headers: { Cookie: cookie }, redirect: "manual" }
+  )
+  ok(
+    "/checar/<token> retirado → 404 con sesión",
+    checarConSesion.status === 404,
+    `status ${checarConSesion.status}`
+  )
+  const kioscoConSesion = await fetch(
+    `${BASE}/kiosco/A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v`,
+    { headers: { Cookie: cookie }, redirect: "manual" }
+  )
+  ok(
+    "/kiosco/<token> retirado → 404 con sesión",
+    kioscoConSesion.status === 404,
+    `status ${kioscoConSesion.status}`
+  )
+  const checarMalConSesion = await fetch(`${BASE}/checar/basura`, {
+    headers: { Cookie: cookie },
+    redirect: "manual",
   })
-  ok("PATCH de trabajador inexistente → 404 sin oráculo", conflicto.status === 404)
-
-  // Enlace público: token con forma válida pero inexistente → 404 honesto.
-  const retoFantasma = await anonimo(
-    "/api/reloj-checador/enlace/reto?token=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+  ok(
+    "/checar/<token malformado> retirado → 404 con sesión",
+    checarMalConSesion.status === 404,
+    `status ${checarMalConSesion.status}`
   )
-  ok("reto de enlace inexistente → 404", retoFantasma === 404)
-
-  // Kiosco público inexistente → 404.
-  const kioscoFantasma = await anonimo(
-    "/api/reloj-checador/kiosco/trabajadores?token=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
-  )
-  ok("kiosco inexistente → 404", kioscoFantasma === 404)
+  ok("padrón (API retirada) → 404", (await api("/api/reloj-checador/padron")).status === 404)
+  ok("enlace/reto (API retirada) → 404", (await anonimo("/api/reloj-checador/enlace/reto")) === 404)
+  ok("kiosco (API retirada) → 404", (await api("/api/reloj-checador/kiosco", { method: "POST", body: JSON.stringify({ puntoId, accion: "emitir" }) })).status === 404)
+  ok("intentos (API retirada) → 404", (await api("/api/reloj-checador/intentos")).status === 404)
+  ok("selfie (API retirada) → 404", (await api(`/api/reloj-checador/selfie/${registroId ?? "00000000-0000-4000-8000-000000000000"}`)).status === 404)
 
   // Verificación de la cadena: sin sesión → 401 (la íntegra se afirma al
   // FINAL, tras re-encadenar: los fixtures del smoke deletan filas
   // encadenadas a propósito con el rol dueño).
   const cadenaAnon = await anonimo("/api/reloj-checador/cadena/verificar")
   ok("verificar cadena sin sesión → 401", cadenaAnon === 401)
-
-  // Kiosco del dueño: emitir → URL pública; la página del kiosco responde;
-  // el padrón activo aparece; luego se limpia el fixture.
-  const kioscoEmitir = await api("/api/reloj-checador/kiosco", {
-    method: "POST",
-    body: JSON.stringify({ puntoId, accion: "emitir" }),
-  })
-  ok(
-    "kiosco emitido → URL pública",
-    kioscoEmitir.status === 200 && typeof kioscoEmitir.body?.data?.url === "string"
-  )
-  const kioscoRuta = (kioscoEmitir.body?.data?.url ?? "").replace(BASE, "")
-  const kioscoPagina = await anonimo(kioscoRuta || "/kiosco/x")
-  ok("página del kiosco 200", kioscoPagina === 200)
-  const kioscoTrabajadores = await fetch(
-    `${BASE}/api/reloj-checador/kiosco/trabajadores?token=${encodeURIComponent(kioscoEmitir.body?.data?.token ?? "")}`
-  )
-  const kioscoJson = await kioscoTrabajadores.json().catch(() => null)
-  ok(
-    "trabajadores del kiosco 200 (padrón activo)",
-    kioscoTrabajadores.status === 200 &&
-      Array.isArray(kioscoJson?.data?.trabajadores)
-  )
-  await owner.query(
-    "DELETE FROM reloj_kioscos WHERE punto_acceso_id = $1::uuid",
-    [puntoId]
-  )
 
   /* --------------------------------- PDF --------------------------------- */
   const pdf = await fetch(`${BASE}/api/reloj-checador/bitacora.pdf`, {
@@ -720,7 +605,12 @@ try {
     env: process.env,
     stdio: "pipe",
   })
-  ok("cadena re-encadenada tras la limpieza (apply idempotente)", true)
+  execSync("node db/apply-reloj-checador-lite.mjs", {
+    cwd: root,
+    env: process.env,
+    stdio: "pipe",
+  })
+  ok("cadena re-encadenada tras la limpieza (applies idempotentes)", true)
   const cadenaFinal = await api("/api/reloj-checador/cadena/verificar")
   ok(
     "cadena íntegra vía API tras re-encadenar",

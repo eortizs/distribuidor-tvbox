@@ -5,7 +5,6 @@ import {
   RELOJ_INTERVALO_MIN_MS,
   RELOJ_LISTA_DEFAULT,
   RELOJ_LISTA_MAX,
-  RELOJ_MODO_DEFAULT,
   RELOJ_PUNTOS_MAX,
   RELOJ_REGISTROS_MAX,
   RELOJ_REUTILIZACION_MS,
@@ -15,41 +14,36 @@ import {
   distanciaMetros,
   elegirPuntoCercano,
   esTokenReloj,
-  evaluarGeocerca,
   filaBitacoraDe,
   folioCorto,
   generarCodigoPunto,
   generarTokenReloj,
-  normalizarModo,
   puntoMasCercano,
   type FilaBitacora,
   type FiltrosBitacoraNormalizados,
   type MetodoRegistro,
-  type ModoValidacion,
   type PuntoCandidato,
   type PuntoCercanoInfo,
   type PuntoInputValido,
 } from "@/lib/reloj-checador"
 
 /*
- * Repositorio del «Reloj checador»: puntos de acceso (con modo de
- * validación y geocerca), tokens de QR y bitácora de registros. Todo corre
- * bajo RLS (el tenant sale del contexto ALS: el gateway corre el entrante
- * bajo `runWithTenant` y las rutas API bajo la sesión del usuario). Las
- * escrituras de tokens/registros aplican los topes en transacción con
- * advisory lock por tenant y publican el evento realtime `reloj_checador`
- * SIEMPRE tras el COMMIT.
+ * Repositorio del «Reloj checador» versión LITE: puntos de acceso (con
+ * geocerca opcional), tokens de QR y bitácora de registros. Todo corre bajo
+ * RLS (el tenant sale del contexto ALS: el gateway corre el entrante bajo
+ * `runWithTenant` y las rutas API bajo la sesión del usuario). Las escrituras
+ * de tokens/registros aplican los topes en transacción con advisory lock por
+ * tenant y publican el evento realtime `reloj_checador` SIEMPRE tras el
+ * COMMIT.
  *
- * Modo de validación del punto (plan reloj-checador-modo-validacion):
- *   - «doble»: el registro por QR exige la ubicación EN VIVO del trabajador
- *     (`registrarPorQr` con lat/lng) y la valida contra la geocerca del
- *     punto; el punto EXIGE coordenadas (`emitirToken` 422 sin ellas).
- *   - «simple»: registra con CUALQUIERA de los dos — el QR solo (la
- *     ubicación fresca del teléfono se guarda como evidencia, jamás
- *     rechaza) o la ubicación en vivo sola (`registrarPorUbicacion`: punto
- *     simple más cercano dentro de su radio, 1 vez por sesión de ubicación
- *     y 1 vez cada 2 h por punto). `registrarManual` cubre los casos sin
- *     GPS con motivo.
+ * LITE (plan reloj-checador-lite; doble factor y blindado retirados):
+ *   - el QR registra SOLO (la ubicación en vivo fresca del teléfono se
+ *     guarda como EVIDENCIA —coords, precisión, distancia/radio incluso
+ *     fuera del radio— y JAMÁS rechaza);
+ *   - la ubicación en vivo SOLA registra en el punto activo con coordenadas
+ *     más cercano dentro de su radio (`registrarPorUbicacion`: 1 vez por
+ *     sesión de ubicación y 1 vez cada 2 h por punto);
+ *   - `registrarManual` cubre los casos sin GPS con motivo.
  *
  * REGLAS de la casa: todo valor del SQL por placeholder y RETURNING en todo
  * UPDATE cuyo resultado se consuma; en consultas dinámicas el helper
@@ -64,7 +58,6 @@ export interface PuntoAcceso {
   lng: number | null
   radioM: number
   activo: boolean
-  modo: ModoValidacion
   version: number
   createdAt: string
   updatedAt: string
@@ -82,16 +75,16 @@ function puntoDeRow(row: unknown): PuntoAcceso {
     lng: lng !== null && Number.isFinite(lng) ? lng : null,
     radioM: Number(r.radio_m ?? 150),
     activo: r.activo === true,
-    // Fail-closed: un valor raro en BD vuelve al modo más estricto.
-    modo: normalizarModo(r.modo_validacion) ?? RELOJ_MODO_DEFAULT,
     version: Number(r.version),
     createdAt: new Date(String(r.created_at)).toISOString(),
     updatedAt: new Date(String(r.updated_at)).toISOString(),
   }
 }
 
+// La columna `modo_validacion` de la tabla se conserva (Lite la deja en
+// 'simple' por el CHECK; puerta abierta a Pro) y ya no viaja en los SELECT.
 const PUNTO_COLUMNS =
-  "id, codigo, nombre, lat, lng, radio_m, activo, modo_validacion, version, created_at, updated_at"
+  "id, codigo, nombre, lat, lng, radio_m, activo, version, created_at, updated_at"
 
 /** Puntos de acceso del tenant (RLS), activos primero y por nombre. */
 export async function listarPuntos(): Promise<PuntoAcceso[]> {
@@ -146,8 +139,8 @@ export async function crearPunto(
       try {
         const insertado = await client.query(
           `INSERT INTO reloj_puntos_acceso
-              (codigo, nombre, lat, lng, radio_m, activo, modo_validacion, created_by, updated_by)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid, $8::uuid)
+              (codigo, nombre, lat, lng, radio_m, activo, created_by, updated_by)
+            VALUES ($1, $2, $3, $4, $5, $6, $7::uuid, $7::uuid)
             RETURNING ${PUNTO_COLUMNS}`,
           [
             codigo,
@@ -156,7 +149,6 @@ export async function crearPunto(
             input.lng,
             input.radioM,
             input.activo,
-            input.modo,
             userId,
           ]
         )
@@ -194,14 +186,13 @@ export async function actualizarPunto(
             lng = $4,
             radio_m = $5,
             activo = $6,
-            modo_validacion = $7,
             version = version + 1,
-            updated_by = $8::uuid,
+            updated_by = $7::uuid,
             updated_at = now()
       WHERE id = $1::uuid
-        AND version = $9
+        AND version = $8
       RETURNING ${PUNTO_COLUMNS}`,
-    [id, input.nombre, input.lat, input.lng, input.radioM, input.activo, input.modo, userId, version]
+    [id, input.nombre, input.lat, input.lng, input.radioM, input.activo, userId, version]
   )
   const row = actualizado.rows[0]
   if (row) return puntoDeRow(row)
@@ -258,16 +249,9 @@ export async function emitirToken(puntoAccesoId: string): Promise<TokenEmitido> 
         "El punto de acceso está desactivado; actívalo para mostrar su QR."
       )
     }
-    // En DOBLE FACTOR sin coordenadas el punto no puede validar la ubicación
-    // en vivo del trabajador — fail-closed, sin QR inútil en la pantalla. En
-    // SIMPLE el QR solo registra: las coordenadas son opcionales.
-    if (punto.modo === "doble" && (punto.lat === null || punto.lng === null)) {
-      throw new AppError(
-        422,
-        "punto_sin_coordenadas",
-        "Este punto no tiene ubicación configurada y está en doble factor. Edítalo en Reloj checador → Puntos de acceso y pega su enlace de Google Maps, o cámbialo a factor simple."
-      )
-    }
+    // En Lite las coordenadas son opcionales: un punto sin ubicación sigue
+    // emitiendo QR (solo el QR registra; la ubicación sola es para puntos
+    // con coordenadas).
     const reutilizable = await client.query(
       `SELECT token, emitido_at, expira_at
          FROM reloj_tokens
@@ -344,22 +328,20 @@ export type ResultadoRegistroQr =
       id: string
       folio: string
       punto: string
-      /** Distancia medida (null sin geocerca: QR simple sin coords/evidencia). */
+      /** Distancia medida (null sin coordenadas del punto o del trabajador). */
       distanciaM: number | null
       registradoAt: string
     }
   | { tipo: "ya_registrado" }
   | { tipo: "vencido" }
   | { tipo: "agotado" }
-  | { tipo: "fuera_de_rango"; distanciaM: number; radioM: number; punto: string }
-  | { tipo: "ubicacion_requerida" }
   | {
       tipo: "invalido"
-      motivo: "desconocido" | "punto_inactivo" | "punto_sin_coordenadas"
+      motivo: "desconocido" | "punto_inactivo"
     }
   | { tipo: "muy_pronto" }
 
-/** Resultados que SOLO produce el registro por UBICACIÓN SOLA (simple). */
+/** Resultados que SOLO produce el registro por UBICACIÓN SOLA. */
 export type ResultadoRegistroUbicacion =
   | ResultadoRegistroQr
   | { tipo: "sin_punto"; cercano: PuntoCercanoInfo | null }
@@ -370,9 +352,8 @@ export interface RegistrarPorQrInput {
   phone: string
   userId: string
   /**
-   * Coordenadas del trabajador (ubicación en vivo). En DOBLE son el factor
-   * de sesión (el gateway no llama sin ellas); en SIMPLE son EVIDENCIA
-   * opcional: null registra igual.
+   * Coordenadas del trabajador (ubicación en vivo): EVIDENCIA opcional en
+   * Lite — null registra igual y jamás rechaza.
    */
   lat: number | null
   lng: number | null
@@ -381,109 +362,6 @@ export interface RegistrarPorQrInput {
   pushName?: string | null
   username?: string | null
   messageId?: string | null
-}
-
-export type ResultadoPrevalidacion =
-  | {
-      tipo: "ok"
-      punto: {
-        id: string
-        nombre: string
-        radioM: number
-        lat: number | null
-        lng: number | null
-        modo: ModoValidacion
-      }
-    }
-  | {
-      tipo: "invalido"
-      motivo: "desconocido" | "punto_inactivo" | "punto_sin_coordenadas"
-    }
-  | { tipo: "vencido" }
-  | { tipo: "agotado" }
-  | { tipo: "ya_registrado" }
-  | { tipo: "muy_pronto" }
-
-/**
- * Árbol de decisiones de `registrarPorQr` SOLO LECTURA (sin locks ni
- * escritura): el gateway lo usa para no pedir ubicación por un QR que ya no
- * sirve (vencido, agotado, punto inactivo, ya registrado o muy pronto) y
- * para conocer el MODO del punto (en simple no se pide ubicación). El
- * rechazo por coordenadas faltantes SOLO aplica en doble: un punto simple
- * sin coordenadas registra con el QR solo.
- */
-export async function prevalidarToken(
-  token: string,
-  phone: string
-): Promise<ResultadoPrevalidacion> {
-  if (!esTokenReloj(token)) {
-    return { tipo: "invalido", motivo: "desconocido" }
-  }
-  const telefono = phone.replace(/\D+/g, "")
-  const fila = await pool.query(
-    `SELECT p.id AS punto_id, p.nombre AS punto_nombre,
-            p.lat AS punto_lat, p.lng AS punto_lng,
-            p.radio_m AS punto_radio_m,
-            p.modo_validacion AS punto_modo,
-            t.expira_at, t.usos,
-            p.activo AS punto_activo
-       FROM reloj_tokens t
-       JOIN reloj_puntos_acceso p ON p.id = t.punto_acceso_id
-      WHERE t.token = $1
-      LIMIT 1`,
-    [token]
-  )
-  const r = fila.rows[0] as
-    | {
-        punto_id: unknown
-        punto_nombre: unknown
-        punto_lat: unknown
-        punto_lng: unknown
-        punto_radio_m: unknown
-        punto_modo: unknown
-        expira_at: unknown
-        usos: unknown
-        punto_activo: unknown
-      }
-    | undefined
-  if (!r) return { tipo: "invalido", motivo: "desconocido" }
-  if (r.punto_activo !== true) {
-    return { tipo: "invalido", motivo: "punto_inactivo" }
-  }
-  const modo = normalizarModo(r.punto_modo) ?? RELOJ_MODO_DEFAULT
-  const lat = r.punto_lat === null || r.punto_lat === undefined ? null : Number(r.punto_lat)
-  const lng = r.punto_lng === null || r.punto_lng === undefined ? null : Number(r.punto_lng)
-  if (modo === "doble" && (lat === null || lng === null)) {
-    return { tipo: "invalido", motivo: "punto_sin_coordenadas" }
-  }
-  if (new Date(String(r.expira_at)).getTime() <= Date.now()) {
-    return { tipo: "vencido" }
-  }
-  if (Number(r.usos) >= RELOJ_TOKEN_USOS_MAX) {
-    return { tipo: "agotado" }
-  }
-  const repetido = await pool.query(
-    `SELECT 1 FROM reloj_registros
-      WHERE token = $1 AND phone = $2
-      LIMIT 1`,
-    [token, telefono]
-  )
-  if (repetido.rows.length > 0) return { tipo: "ya_registrado" }
-  const segundos = await segundosDesdeUltimoRegistro(pool, telefono)
-  if (segundos !== null && segundos * 1000 < RELOJ_INTERVALO_MIN_MS) {
-    return { tipo: "muy_pronto" }
-  }
-  return {
-    tipo: "ok",
-    punto: {
-      id: String(r.punto_id),
-      nombre: String(r.punto_nombre),
-      radioM: Number(r.punto_radio_m ?? 150),
-      lat,
-      lng,
-      modo,
-    },
-  }
 }
 
 function acotarPushName(pushName?: string | null): string | null {
@@ -553,18 +431,14 @@ async function revisarTopeRegistros(
 }
 
 /**
- * Registra un acceso por QR en UNA transacción, según el MODO del punto:
- * dedupe de redelivery por `message_id` → fila del token con `FOR UPDATE`
- * → punto activo → coordenadas según modo → vigente → tope de usos → sin
- * registro previo de ese teléfono con ese código → intervalo mínimo de 60 s
- * por teléfono → INSERT + `usos + 1`.
+ * Registra un acceso por QR en UNA transacción (Lite): dedupe de redelivery
+ * por `message_id` → fila del token con `FOR UPDATE` → punto activo →
+ * vigente → tope de usos → sin registro previo de ese teléfono con ese
+ * código → intervalo mínimo de 60 s por teléfono → INSERT + `usos + 1`.
  *
- *   - DOBLE: exige las coords del trabajador (defensivo: el gateway nunca
- *     llama sin ellas) y valida la GEOCERCA (radio + precisión topada);
- *     fuera → sin escribir.
- *   - SIMPLE: NUNCA rechaza por ubicación — con coordenadas del punto y del
- *     trabajador guarda distancia/radio como EVIDENCIA aunque quede fuera
- *     del radio; sin coordenadas (punto o trabajador) guarda NULL.
+ * Las coordenadas del trabajador son EVIDENCIA opcional: con coordenadas
+ * del punto y del trabajador guarda distancia/radio (aunque quede fuera del
+ * radio — la geocerca nunca rechaza por QR); sin ellas guarda NULL.
  *
  * Devuelve un resultado discriminado; jamás lanza por reglas de negocio
  * (solo por fallo de infraestructura, que el gateway traduce a aviso
@@ -609,8 +483,7 @@ export async function registrarPorQr(
                 p.nombre AS punto_nombre,
                 p.lat AS punto_lat,
                 p.lng AS punto_lng,
-                p.radio_m AS punto_radio_m,
-                p.modo_validacion AS punto_modo
+                p.radio_m AS punto_radio_m
            FROM reloj_tokens t
            JOIN reloj_puntos_acceso p ON p.id = t.punto_acceso_id
           WHERE t.token = $1
@@ -630,14 +503,12 @@ export async function registrarPorQr(
             punto_lat: unknown
             punto_lng: unknown
             punto_radio_m: unknown
-            punto_modo: unknown
           }
         | undefined
       if (!fila) return { tipo: "invalido", motivo: "desconocido" }
       if (fila.punto_activo !== true) {
         return { tipo: "invalido", motivo: "punto_inactivo" }
       }
-      const modo = normalizarModo(fila.punto_modo) ?? RELOJ_MODO_DEFAULT
       const latPunto =
         fila.punto_lat === null || fila.punto_lat === undefined
           ? null
@@ -647,12 +518,6 @@ export async function registrarPorQr(
           ? null
           : Number(fila.punto_lng)
       const puntoConCoordenadas = latPunto !== null && lngPunto !== null
-      if (modo === "doble" && (!puntoConCoordenadas || !conUbicacionTrabajador)) {
-        // Punto doble sin coordenadas (defensivo: `prevalidarToken` ya lo
-        // rechaza) o llamada sin ubicación del trabajador (el gateway nunca
-        // la omite en doble): pide la ubicación en vivo, no escribe.
-        return { tipo: "ubicacion_requerida" }
-      }
       if (new Date(String(fila.expira_at)).getTime() <= Date.now()) {
         return { tipo: "vencido" }
       }
@@ -677,7 +542,8 @@ export async function registrarPorQr(
       }
 
       // Evidencia de geocerca: solo con coordenadas del punto Y del
-      // trabajador. En doble un fuera de radio RECHAZA; en simple es dato.
+      // trabajador. En Lite JAMÁS rechaza por ubicación — la distancia y el
+      // radio del punto quedan como dato de la bitácora.
       let distanciaM: number | null = null
       let radioM: number | null = null
       if (puntoConCoordenadas && conUbicacionTrabajador) {
@@ -688,19 +554,6 @@ export async function registrarPorQr(
           lngPunto as number
         )
         radioM = Number(fila.punto_radio_m ?? 150)
-        const geo = evaluarGeocerca({
-          distanciaM: medida,
-          radioM,
-          precisionM: input.precisionM,
-        })
-        if (modo === "doble" && !geo.ok) {
-          return {
-            tipo: "fuera_de_rango",
-            distanciaM: medida,
-            radioM,
-            punto: String(fila.punto_nombre),
-          }
-        }
         distanciaM = medida
       }
 
@@ -708,7 +561,7 @@ export async function registrarPorQr(
         const insertado = await insertarRegistroConCadena(client, {
           puntoId: String(fila.punto_acceso_id),
           metodo: "qr",
-          nivel: modo === "simple" ? "simple" : "doble",
+          nivel: "simple",
           token,
           qrEmitidoAt: new Date(String(fila.emitido_at)).toISOString(),
           userId: input.userId,
@@ -724,15 +577,12 @@ export async function registrarPorQr(
           messageId,
           motivoManual: null,
           registradoPor: null,
-          enlaceId: null,
-          dispositivoVerificado: null,
           ipPais: null,
           ipLat: null,
           ipLng: null,
           ipDistanciaM: null,
           anomalias: [],
           selfieSha256: null,
-          firmaDispositivo: null,
         })
         await client.query(
           "UPDATE reloj_tokens SET usos = usos + 1 WHERE id = $1::uuid",
@@ -825,15 +675,12 @@ export async function registrarManual(
       messageId: null,
       motivoManual: input.motivo,
       registradoPor: input.autorId,
-      enlaceId: null,
-      dispositivoVerificado: null,
       ipPais: null,
       ipLat: null,
       ipLng: null,
       ipDistanciaM: null,
       anomalias: [],
       selfieSha256: null,
-      firmaDispositivo: null,
     })
     await revisarTopeRegistros(client)
     return insertado
@@ -859,9 +706,9 @@ export interface RegistrarPorUbicacionInput {
 }
 
 /**
- * Registro por UBICACIÓN SOLA (factor simple) en UNA transacción:
- * dedupe por `message_id` → candidatos (activos, simple, con coordenadas)
- * → `elegirPuntoCercano` (radio + tolerancia del GPS) → sin punto →
+ * Registro por UBICACIÓN SOLA en UNA transacción:
+ * dedupe por `message_id` → candidatos (activos, con coordenadas) →
+ * `elegirPuntoCercano` (radio + tolerancia del GPS) → sin punto →
  * `sin_punto` con el más cercano → enfriamiento de 2 h por (teléfono,
  * punto) contando SOLO registros `metodo='ubicacion'` → intervalo de 60 s
  * por teléfono → INSERT `metodo='ubicacion'`, token NULL, punto asignado y
@@ -891,10 +738,9 @@ export async function registrarPorUbicacion(
 
       const candidatos = await client.query(
         `SELECT id, nombre, lat, lng, radio_m
-           FROM reloj_puntos_acceso
-          WHERE activo
-            AND modo_validacion = 'simple'
-            AND lat IS NOT NULL AND lng IS NOT NULL`
+            FROM reloj_puntos_acceso
+           WHERE activo
+             AND lat IS NOT NULL AND lng IS NOT NULL`
       )
       const lista: PuntoCandidato[] = candidatos.rows.map((row) => {
         const r = row as Record<string, unknown>
@@ -904,7 +750,6 @@ export async function registrarPorUbicacion(
           lat: r.lat === null || r.lat === undefined ? null : Number(r.lat),
           lng: r.lng === null || r.lng === undefined ? null : Number(r.lng),
           radioM: Number(r.radio_m ?? 150),
-          modo: "simple",
           activo: true,
         }
       })
@@ -971,15 +816,12 @@ export async function registrarPorUbicacion(
           messageId,
           motivoManual: null,
           registradoPor: null,
-          enlaceId: null,
-          dispositivoVerificado: null,
           ipPais: null,
           ipLat: null,
           ipLng: null,
           ipDistanciaM: null,
           anomalias: [],
           selfieSha256: null,
-          firmaDispositivo: null,
         })
         await revisarTopeRegistros(client)
         return {
@@ -1005,81 +847,24 @@ export async function registrarPorUbicacion(
 }
 
 /**
- * Cambia el MODO de validación de TODOS los puntos del tenant (acción
- * masiva del dueño): ir a «doble» o «blindado» exige que ningún punto se
- * quede sin coordenadas (422 `puntos_sin_coordenadas` con la lista). UPDATE
- * con RETURNING (regla de la casa) + `updated_by`/`updated_at`/
- * `version + 1` y realtime tras la escritura.
- */
-export async function actualizarModoDeTodos(
-  modo: ModoValidacion,
-  userId: string
-): Promise<{ actualizados: number; modo: ModoValidacion }> {
-  if (normalizarModo(modo) === null) {
-    throw new AppError(422, "modo_invalido", "El modo de validación no es válido.")
-  }
-  const actualizados = await withTransaction(async (client) => {
-    // La guardia de coordenadas y el UPDATE son ATÓMICOS: un punto creado o
-    // cambiado a simple sin coordenadas durante la masiva no puede quedar
-    // atrapado en doble (patrón advisory lock por tenant de `crearPunto`).
-    await client.query(
-      `SELECT pg_advisory_xact_lock(
-         hashtextextended(COALESCE(current_setting('app.tenant_id', true), ''), 0)
-       )`
-    )
-    if (modo === "doble" || modo === "blindado") {
-      const sinCoords = await client.query(
-        `SELECT nombre FROM reloj_puntos_acceso
-          WHERE lat IS NULL OR lng IS NULL
-          ORDER BY nombre ASC`
-      )
-      const nombres = sinCoords.rows.map((row) => String((row as { nombre: unknown }).nombre))
-      if (nombres.length > 0) {
-        throw new AppError(
-          422,
-          "puntos_sin_coordenadas",
-          `Estos puntos no tienen coordenadas y el modo elegido las exige: ${nombres.join(", ")}. Configura su ubicación o deja el factor simple.`,
-          { puntos: nombres }
-        )
-      }
-    }
-    const result = await client.query(
-      `UPDATE reloj_puntos_acceso
-          SET modo_validacion = $1,
-              version = version + 1,
-              updated_by = $2::uuid,
-              updated_at = now()
-        RETURNING id, modo_validacion`,
-      [modo, userId]
-    )
-    return result.rows.length
-  })
-  notificarRelojCambiado()
-  return { actualizados, modo }
-}
-
-/**
- * Resumen de puntos ACTIVOS por modo: `total` = «el tenant usa el reloj»
- * (pista de ubicación suelta), `simple` = hay puntos que registran con la
- * ubicación sola y `blindado` = hay puntos con captura en la PWA.
+ * Resumen de puntos ACTIVOS: `total` = «el tenant usa el reloj» (pista de
+ * ubicación suelta) y `conCoordenadas` = hay puntos que registran con la
+ * ubicación en vivo sola.
  */
 export async function resumenPuntosActivos(): Promise<{
   total: number
-  simple: number
-  blindado: number
+  conCoordenadas: number
 }> {
   const result = await pool.query(
     `SELECT count(*)::int AS total,
-            count(*) FILTER (WHERE modo_validacion = 'simple')::int AS simple,
-            count(*) FILTER (WHERE modo_validacion = 'blindado')::int AS blindado
+            count(*) FILTER (WHERE lat IS NOT NULL AND lng IS NOT NULL)::int AS con_coordenadas
        FROM reloj_puntos_acceso
       WHERE activo`
   )
   const row = (result.rows[0] ?? {}) as Record<string, unknown>
   return {
     total: Number(row.total ?? 0),
-    simple: Number(row.simple ?? 0),
-    blindado: Number(row.blindado ?? 0),
+    conCoordenadas: Number(row.con_coordenadas ?? 0),
   }
 }
 
@@ -1118,11 +903,9 @@ interface BitacoraRow {
   nivel: string | null
   anomalias: unknown
   hash: string | null
-  dispositivo_verificado: boolean | null
   ip_pais: string | null
   ip_distancia_m: number | string | null
   altitud_m: number | string | null
-  selfie_id: string | null
 }
 
 function condicionesBitacora(
@@ -1176,12 +959,10 @@ export async function listarBitacora(
             p.nombre AS punto_nombre, p.codigo AS punto_codigo,
             r.lat, r.lng, r.precision_m, r.distancia_m, r.radio_aplicado_m,
             r.motivo_manual, r.qr_emitido_at,
-            r.nivel, r.anomalias, r.hash, r.dispositivo_verificado,
-            r.ip_pais, r.ip_distancia_m, r.altitud_m,
-            sf.id AS selfie_id
+            r.nivel, r.anomalias, r.hash,
+            r.ip_pais, r.ip_distancia_m, r.altitud_m
        FROM reloj_registros r
        LEFT JOIN reloj_puntos_acceso p ON p.id = r.punto_acceso_id
-       LEFT JOIN reloj_selfies sf ON sf.registro_id = r.id
       ${condiciones.length > 0 ? `WHERE ${condiciones.join(" AND ")}` : ""}
       ORDER BY r.registrado_at DESC, r.id DESC
       LIMIT ${`$${params.push(limit)}`} OFFSET ${`$${params.push(offset)}`}`,
