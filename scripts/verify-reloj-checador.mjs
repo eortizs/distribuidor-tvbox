@@ -379,6 +379,145 @@ try {
   } else {
     ok("el INSERT manual pasa con motivo, autor, WhatsApp del trabajador y sin token/coords")
   }
+  // ---------- Modo de validación del punto (plan modo-validacion) ----------
+  const columnaModo = await app.query(
+    `SELECT data_type, column_default FROM information_schema.columns
+      WHERE table_name = 'reloj_puntos_acceso' AND column_name = 'modo_validacion'`
+  )
+  if (columnaModo.rows[0]?.data_type !== "text") {
+    fail("reloj_puntos_acceso.modo_validacion no existe como text")
+  } else if (!/^'doble'::(character varying|text)$/.test(String(columnaModo.rows[0]?.column_default ?? ""))) {
+    fail(`el default del modo es ${columnaModo.rows[0]?.column_default} (debe ser 'doble')`)
+  } else {
+    ok("modo_validacion existe con default 'doble' (desplegar no debilita nada)")
+  }
+  const checkModo = await app.query(
+    `SELECT 1 FROM pg_constraint
+      WHERE conname = 'reloj_puntos_modo_chk'
+        AND conrelid = 'reloj_puntos_acceso'::regclass`
+  )
+  if (checkModo.rows.length !== 1) fail("falta el CHECK reloj_puntos_modo_chk")
+  else ok("CHECK reloj_puntos_modo_chk presente")
+  await expectError(
+    "modo_validacion fuera del dominio rechazado (23514)",
+    () =>
+      app.query(
+        "UPDATE reloj_puntos_acceso SET modo_validacion = 'flexible' WHERE id = $1::uuid",
+        [puntoId]
+      ),
+    "23514"
+  )
+  // El punto del verificador nació 'doble' (sin modo explícito).
+  const modoNacimiento = await app.query(
+    "SELECT modo_validacion AS modo FROM reloj_puntos_acceso WHERE id = $1::uuid",
+    [puntoId]
+  )
+  if (modoNacimiento.rows[0]?.modo !== "doble") {
+    fail(`el punto nació en modo ${modoNacimiento.rows[0]?.modo} (debe ser 'doble')`)
+  } else {
+    ok("los puntos existentes nacen en 'doble'")
+  }
+
+  // ---------- Registro por UBICACIÓN SOLA (factor simple) ----------
+  await app.query(
+    `UPDATE reloj_puntos_acceso SET modo_validacion = 'simple', version = version + 1
+      WHERE id = $1::uuid`,
+    [puntoId]
+  )
+  // INSERT ESPEJO de `registrarPorUbicacion`: metodo='ubicacion', token
+  // NULL, punto asignado y evidencia (coords del trabajador + distancia).
+  const ubicacion = await app.query(
+    `INSERT INTO reloj_registros
+        (punto_acceso_id, metodo, token, user_id, phone, push_name, username,
+          lat, lng, precision_m, distancia_m, radio_aplicado_m, message_id)
+      VALUES ($1::uuid, 'ubicacion', NULL, $2::uuid, $3, 'Prueba',
+              'prueba@reloj.test', 19.4001, -99.1001, 12, 12, 150, $4)
+      RETURNING id, punto_acceso_id::text AS punto, metodo, token, distancia_m,
+                radio_aplicado_m, lat, lng`,
+    [puntoId, userId, PHONE, "reloj-verify-ub-1"]
+  )
+  const ubicFila = ubicacion.rows[0]
+  if (
+    ubicFila?.punto !== puntoId ||
+    ubicFila?.metodo !== "ubicacion" ||
+    ubicFila?.token !== null ||
+    Number(ubicFila?.distancia_m) !== 12 ||
+    Number(ubicFila?.radio_aplicado_m) !== 150 ||
+    Number(ubicFila?.lat) !== 19.4001
+  ) {
+    fail(`el registro por ubicación no quedó como debe: ${JSON.stringify(ubicFila)}`)
+  } else {
+    ok("el INSERT por ubicación pasa con punto asignado, token NULL y evidencia")
+  }
+  await expectError(
+    "redelivery de ubicación (mismo message_id) rechazado (23505)",
+    () =>
+      app.query(
+        `INSERT INTO reloj_registros
+            (punto_acceso_id, metodo, token, user_id, phone, push_name, username,
+              lat, lng, precision_m, distancia_m, radio_aplicado_m, message_id)
+          VALUES ($1::uuid, 'ubicacion', NULL, $2::uuid, $3, 'Prueba',
+                  'prueba@reloj.test', 19.4001, -99.1001, 12, 12, 150, $4)`,
+        [puntoId, userId, PHONE, "reloj-verify-ub-1"]
+      ),
+    "23505"
+  )
+  // Consulta ESPEJO del enfriamiento: el registro de hace un instante deja
+  // el teléfono en ventana de 2 h para ESTE punto (solo metodo='ubicacion').
+  const enfriamiento = await app.query(
+    `SELECT EXTRACT(EPOCH FROM (now() - max(registrado_at))) AS segundos
+       FROM reloj_registros
+      WHERE phone = $1 AND punto_acceso_id = $2::uuid AND metodo = 'ubicacion'`,
+    [PHONE, puntoId]
+  )
+  const segundosUbicacion = Number(enfriamiento.rows[0]?.segundos ?? -1)
+  if (!(segundosUbicacion >= 0 && segundosUbicacion * 1000 < 7_200_000)) {
+    fail(`el enfriamiento no ve el registro reciente (${segundosUbicacion}s)`)
+  } else {
+    ok("la consulta de enfriamiento encuentra el registro por ubicación reciente")
+  }
+  // La misma consulta NO debe ver registros QR: el QR no consume la ventana.
+  // Un SEGUNDO teléfono con SOLO registros QR en el punto debe salir NULL.
+  const telefonoSoloQr = `${PHONE}8`
+  await app.query(
+    `INSERT INTO reloj_registros
+        (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone, message_id)
+      VALUES ($1::uuid, 'qr', $2, now(), $3::uuid, $4, 'reloj-verify-solo-qr')`,
+    [puntoId, "SoloQr12xYz3", userId, telefonoSoloQr]
+  )
+  const enfriamientoQr = await app.query(
+    `SELECT EXTRACT(EPOCH FROM (now() - max(registrado_at))) AS segundos
+       FROM reloj_registros
+      WHERE phone = $1 AND punto_acceso_id = $2::uuid AND metodo = 'ubicacion'`,
+    [telefonoSoloQr, puntoId]
+  )
+  if (enfriamientoQr.rows[0]?.segundos === null) {
+    ok("el enfriamiento cuenta SOLO registros metodo='ubicacion' (QR no consume)")
+  } else {
+    fail("el enfriamiento está contando registros que no son de ubicación")
+  }
+  // Cambio de modo con RETURNING (espejo de `actualizarModoDeTodos`).
+  const versionAntes = await app.query(
+    "SELECT version FROM reloj_puntos_acceso WHERE id = $1::uuid",
+    [puntoId]
+  )
+  const modoTodos = await app.query(
+    `UPDATE reloj_puntos_acceso
+        SET modo_validacion = 'doble', version = version + 1
+      WHERE id = $1::uuid
+      RETURNING id, modo_validacion, version`,
+    [puntoId]
+  )
+  if (
+    modoTodos.rows.length !== 1 ||
+    modoTodos.rows[0]?.modo_validacion !== "doble" ||
+    Number(modoTodos.rows[0]?.version) !== Number(versionAntes.rows[0]?.version) + 1
+  ) {
+    fail(`el cambio de modo masivo no devolvió la fila: ${JSON.stringify(modoTodos.rows)}`)
+  } else {
+    ok("el UPDATE de modo con RETURNING devuelve la fila y sube la versión")
+  }
+
   // La fila más reciente (para la aserción de poda de más abajo): el manual
   // y la geocerca nacen con now(); gana el orden (registrado_at, id) REAL.
   const esperadaRestante = await app.query(

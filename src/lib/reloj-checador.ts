@@ -40,6 +40,34 @@ export const RELOJ_RADIO_MAX_M = 5000
  */
 export const RELOJ_UBICACION_VIGENCIA_MS = 900_000
 
+/**
+ * Enfriamiento del registro por UBICACIÓN SOLA (factor simple): el mismo
+ * teléfono vuelve a registrar en el MISMO punto por este método cada 2 h.
+ * Registrar antes exige el QR del punto.
+ */
+export const RELOJ_UBICACION_ENFRIAMIENTO_MS = 7_200_000
+
+/* ----------------------- modo de validación del punto ---------------------- */
+
+/**
+ * Modo de validación de un punto de acceso: «doble» exige el QR más la
+ * ubicación en vivo (geocerca); «simple» registra con CUALQUIERA de los dos.
+ */
+export type ModoValidacion = "doble" | "simple"
+
+/** Modo de nacimiento de todo punto (desplegar no debilita nada). */
+export const RELOJ_MODO_DEFAULT: ModoValidacion = "doble"
+
+/** Fail-closed: valor desconocido → null (el llamador decide el default). */
+export function normalizarModo(raw: unknown): ModoValidacion | null {
+  return raw === "doble" || raw === "simple" ? raw : null
+}
+
+/** Etiqueta visible del modo (badges y textos del robot). */
+export function modoEtiqueta(modo: ModoValidacion): string {
+  return modo === "simple" ? "Factor simple" : "Doble factor"
+}
+
 /** Tope de la precisión del GPS que la tolerancia de la geocerca suma. */
 export const RELOJ_PRECISION_TOPE_M = 100
 
@@ -420,10 +448,12 @@ export function normalizarFiltrosBitacora(raw: {
 
 export interface PuntoInputValido {
   nombre: string
-  lat: number
-  lng: number
+  /** null = sin coordenadas: solo válido en modo «simple». */
+  lat: number | null
+  lng: number | null
   radioM: number
   activo: boolean
+  modo: ModoValidacion
 }
 
 export type ResultadoPunto =
@@ -431,10 +461,12 @@ export type ResultadoPunto =
   | { ok: false; code: string; error: string }
 
 /**
- * Valida la forma de un punto de acceso: nombre 1–80, COORDENADAS
- * OBLIGATORIAS (ambas, en rango y no el marcador (0,0) — sin ellas el punto
- * no puede registrar: fail-closed) y `radioM` entero entre 10 y 5000
- * (default 150). `activo` booleano (default true).
+ * Valida la forma de un punto de acceso: nombre 1–80, modo de validación
+ * («doble» por omisión) y coordenadas SEGÚN EL MODO: obligatorias en
+ * «doble» (ambas, en rango y no el marcador (0,0) — sin ellas el punto no
+ * puede registrar: fail-closed) y OPCIONALES en «simple» (si viene una,
+ * debe venir la otra y pasar los mismos rangos). `radioM` entero entre 10
+ * y 5000 (default 150). `activo` booleano (default true).
  */
 export function validarPuntoInput(raw: {
   nombre?: unknown
@@ -442,6 +474,7 @@ export function validarPuntoInput(raw: {
   lng?: unknown
   radioM?: unknown
   activo?: unknown
+  modo?: unknown
 }): ResultadoPunto {
   const nombre =
     typeof raw.nombre === "string" ? raw.nombre.replace(/\s+/g, " ").trim() : ""
@@ -455,36 +488,50 @@ export function validarPuntoInput(raw: {
       error: `El nombre no puede exceder ${RELOJ_NOMBRE_MAX} caracteres.`,
     }
   }
+  const modo =
+    raw.modo === undefined ? RELOJ_MODO_DEFAULT : normalizarModo(raw.modo)
+  if (modo === null) {
+    return {
+      ok: false,
+      code: "modo_invalido",
+      error: "El modo de validación no es válido (doble o simple).",
+    }
+  }
   const numero = (valor: unknown): number | null =>
     typeof valor === "number" && Number.isFinite(valor) ? valor : null
   const lat = numero(raw.lat)
   const lng = numero(raw.lng)
   if (lat === null || lng === null) {
     if (lat === null && lng === null) {
+      // Solo el modo simple puede nacer sin coordenadas.
+      if (modo === "doble") {
+        return {
+          ok: false,
+          code: "coordenadas_requeridas",
+          error:
+            "Las coordenadas del punto son obligatorias: pega el enlace de Google Maps o escribe latitud y longitud.",
+        }
+      }
+    } else {
       return {
         ok: false,
-        code: "coordenadas_requeridas",
-        error:
-          "Las coordenadas del punto son obligatorias: pega el enlace de Google Maps o escribe latitud y longitud.",
+        code: "coordenadas_incompletas",
+        error: "Las coordenadas deben incluir latitud y longitud.",
       }
     }
-    return {
-      ok: false,
-      code: "coordenadas_incompletas",
-      error: "Las coordenadas deben incluir latitud y longitud.",
+  } else {
+    if (lat < -90 || lat > 90) {
+      return { ok: false, code: "lat_invalida", error: "La latitud está fuera de rango (-90 a 90)." }
     }
-  }
-  if (lat < -90 || lat > 90) {
-    return { ok: false, code: "lat_invalida", error: "La latitud está fuera de rango (-90 a 90)." }
-  }
-  if (lng < -180 || lng > 180) {
-    return { ok: false, code: "lng_invalido", error: "La longitud está fuera de rango (-180 a 180)." }
-  }
-  if (lat === 0 && lng === 0) {
-    return {
-      ok: false,
-      code: "coordenadas_invalidas",
-      error: "Las coordenadas (0, 0) no son una ubicación real; revisa el enlace de Google Maps.",
+    if (lng < -180 || lng > 180) {
+      return { ok: false, code: "lng_invalido", error: "La longitud está fuera de rango (-180 a 180)." }
+    }
+    if (lat === 0 && lng === 0) {
+      return {
+        ok: false,
+        code: "coordenadas_invalidas",
+        error: "Las coordenadas (0, 0) no son una ubicación real; revisa el enlace de Google Maps.",
+      }
     }
   }
   const radioCrudo = raw.radioM === undefined ? RELOJ_RADIO_DEFAULT_M : raw.radioM
@@ -505,7 +552,7 @@ export function validarPuntoInput(raw: {
     }
   }
   const activo = raw.activo === undefined ? true : raw.activo === true
-  return { ok: true, punto: { nombre, lat, lng, radioM: radio, activo } }
+  return { ok: true, punto: { nombre, lat, lng, radioM: radio, activo, modo } }
 }
 
 /* ------------------------------- geocerca --------------------------------- */
@@ -567,6 +614,100 @@ export function evaluarGeocerca(input: {
     toleranciaM,
     precisionBaja: precision > RELOJ_PRECISION_BAJA_M,
   }
+}
+
+/* ---------------------- elección de punto cercano (simple) ----------------- */
+
+/**
+ * Punto candidato al registro por UBICACIÓN SOLA (factor simple): activo,
+ * en modo simple y CON coordenadas (la ubicación sola solo aplica a puntos
+ * con ubicación configurada).
+ */
+export interface PuntoCandidato {
+  id: string
+  nombre: string
+  lat: number | null
+  lng: number | null
+  radioM: number
+  modo: ModoValidacion
+  activo: boolean
+}
+
+/** Punto elegido con la distancia medida al trabajador. */
+export interface PuntoElegido<T extends PuntoCandidato = PuntoCandidato> {
+  punto: T
+  distanciaM: number
+}
+
+/** Resumen del punto más cercano para los textos al trabajador. */
+export interface PuntoCercanoInfo {
+  nombre: string
+  distanciaM: number
+  radioM: number
+  modo: ModoValidacion
+}
+
+function ordenCercania(a: { distanciaM: number; radioM: number; nombre: string }, b: { distanciaM: number; radioM: number; nombre: string }): number {
+  if (a.distanciaM !== b.distanciaM) return a.distanciaM - b.distanciaM
+  if (a.radioM !== b.radioM) return a.radioM - b.radioM
+  return a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+}
+
+/**
+ * Elige el punto SIMPLE activo cuyo radio (más la tolerancia del GPS)
+ * contiene al trabajador: solo candidatos válidos, dentro de `evaluarGeocerca`
+ * y desempate determinista (distancia → radio → nombre). Null si ninguno.
+ */
+export function elegirPuntoCercano<T extends PuntoCandidato>(
+  puntos: readonly T[],
+  lat: number,
+  lng: number,
+  precisionM?: number | null
+): PuntoElegido<T> | null {
+  let mejor: PuntoElegido<T> | null = null
+  for (const punto of puntos) {
+    if (!punto.activo || punto.modo !== "simple") continue
+    if (punto.lat === null || punto.lng === null) continue
+    const distanciaM = distanciaMetros(lat, lng, punto.lat, punto.lng)
+    if (!evaluarGeocerca({ distanciaM, radioM: punto.radioM, precisionM }).ok) {
+      continue
+    }
+    if (
+      mejor === null ||
+      ordenCercania(
+        { distanciaM, radioM: punto.radioM, nombre: punto.nombre },
+        { distanciaM: mejor.distanciaM, radioM: mejor.punto.radioM, nombre: mejor.punto.nombre }
+      ) < 0
+    ) {
+      mejor = { punto, distanciaM }
+    }
+  }
+  return mejor
+}
+
+/**
+ * El punto SIMPLE activo con coordenadas más cercano al trabajador (SIN
+ * evaluar el radio): alimenta el texto «no estás cerca de ningún punto».
+ */
+export function puntoMasCercano(
+  puntos: readonly PuntoCandidato[],
+  lat: number,
+  lng: number
+): PuntoCercanoInfo | null {
+  let mejor: { info: PuntoCercanoInfo; orden: { distanciaM: number; radioM: number; nombre: string } } | null = null
+  for (const punto of puntos) {
+    if (!punto.activo || punto.modo !== "simple") continue
+    if (punto.lat === null || punto.lng === null) continue
+    const distanciaM = distanciaMetros(lat, lng, punto.lat, punto.lng)
+    const orden = { distanciaM, radioM: punto.radioM, nombre: punto.nombre }
+    if (mejor === null || ordenCercania(orden, mejor.orden) < 0) {
+      mejor = {
+        orden,
+        info: { nombre: punto.nombre, distanciaM, radioM: punto.radioM, modo: punto.modo },
+      }
+    }
+  }
+  return mejor?.info ?? null
 }
 
 export type ResultadoMotivo =
@@ -685,8 +826,51 @@ export const TEXTO_UBICACION_ESTATICA =
   "Esa ubicación estática no me sirve para confirmar tu acceso (se puede elegir cualquier punto del mapa). Comparte tu UBICACIÓN EN TIEMPO REAL (Adjuntar → Ubicación → Compartir ubicación en tiempo real) y registro tu acceso con la misma foto del QR."
 
 /**
- * Pista para una ubicación suelta sin QR pendiente: ya no crea asistencia.
- * Solo se envía si el tenant usa el reloj (≥ 1 punto activo).
+ * Guía por ubicación estática SEGÚN EL MODO del punto (o del tenant):
+ * en doble la ubicación en vivo completa la foto del QR pendiente; en
+ * simple la foto del QR sola ya registra.
+ */
+export function textoUbicacionEstatica(modo: ModoValidacion): string {
+  return modo === "simple"
+    ? "Esa ubicación estática no me sirve para registrar tu acceso (se puede elegir cualquier punto del mapa). Comparte tu UBICACIÓN EN TIEMPO REAL (Adjuntar → Ubicación → Compartir ubicación en tiempo real) o fotografía el QR del punto de acceso: con cualquiera de las dos registro tu acceso."
+    : TEXTO_UBICACION_ESTATICA
+}
+
+/**
+ * Ubicación en vivo sin punto simple cerca: con el punto más cercano se
+ * dice a qué distancia quedó y qué se espera (distancia → radio); sin
+ * candidatos, guía genérica.
+ */
+export function textoSinPuntoCercano(cercano: PuntoCercanoInfo | null): string {
+  if (!cercano) {
+    return "Registré tu ubicación, pero no encontré un punto de acceso cercano habilitado para registrar con ubicación. Acércate al punto y fotografía su QR para registrar tu acceso."
+  }
+  return `Registré tu ubicación, pero estás a ${Math.round(cercano.distanciaM)} m de ${cercano.nombre} y su radio es de ${Math.round(cercano.radioM)} m. Acércate al punto para registrar con tu ubicación, o fotografía el QR del punto de acceso.`
+}
+
+/**
+ * Enfriamiento del registro por ubicación sola: el teléfono ya registró en
+ * ese punto por este método hace menos de 2 h. El QR registra al instante.
+ */
+export function textoEnfriamiento(minutos: number, punto: string): string {
+  const plazo = Math.max(1, Math.round(minutos))
+  return `Ya registraste tu acceso en ${punto} por ubicación hace poco; este punto vuelve a registrar por ubicación en ${plazo} minuto${plazo === 1 ? "" : "s"}. Para registrar antes, fotografía el QR del punto de acceso.`
+}
+
+/**
+ * Pista para una ubicación suelta sin QR pendiente, SEGÚN LOS PUNTOS del
+ * tenant: en doble exige foto + ubicación en vivo; en simple cualquiera de
+ * las dos registra. Solo se envía si el tenant usa el reloj.
+ */
+export function textoPistaRegistro(modo: ModoValidacion): string {
+  return modo === "simple"
+    ? "Nota: para registrar tu acceso puedes fotografíar el QR del punto de acceso o compartir tu ubicación en tiempo real estando dentro del radio del punto."
+    : TEXTO_PISTA_REGISTRO
+}
+
+/**
+ * Pista del doble factor para una ubicación suelta sin QR pendiente: ya no
+ * crea asistencia. Solo se envía si el tenant usa el reloj (≥ 1 punto activo).
  */
 export const TEXTO_PISTA_REGISTRO =
   "Nota: para registrar tu acceso ahora necesitas la foto del QR del punto de acceso junto con tu ubicación en tiempo real."
@@ -727,6 +911,8 @@ export interface FilaBitacora {
   distanciaM: number | null
   /** Radio del punto aplicado al registrar (geocerca). */
   radioAplicadoM: number | null
+  /** Hay distancia y radio y la distancia excede el radio (evidencia simple). */
+  fueraDeRadio: boolean
   /** Motivo capturado por el propietario en el registro manual. */
   motivoManual: string | null
   qrEmitidoAt: string | null
@@ -823,6 +1009,12 @@ export function filaBitacoraDe(row: FilaBitacoraCruda): FilaBitacora {
       radioAplicadoM !== null && Number.isFinite(radioAplicadoM)
         ? radioAplicadoM
         : null,
+    fueraDeRadio:
+      distanciaM !== null &&
+      Number.isFinite(distanciaM) &&
+      radioAplicadoM !== null &&
+      Number.isFinite(radioAplicadoM) &&
+      distanciaM > radioAplicadoM,
     motivoManual:
       typeof row.motivo_manual === "string" && row.motivo_manual.length > 0
         ? row.motivo_manual

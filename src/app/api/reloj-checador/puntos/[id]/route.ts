@@ -20,10 +20,12 @@ function versionDe(raw: unknown): number | null {
 }
 
 /**
- * PATCH /api/reloj-checador/puntos/[id] { nombre, lat?, lng?, activo,
+ * PATCH /api/reloj-checador/puntos/[id] { nombre, lat?, lng?, activo, modo?,
  * version } → punto actualizado con compare-and-swap: 409 con la fila
- * vigente en `details.punto` si cambió en otro dispositivo; 404 sin
- * oráculo para ids ajenos (RLS). Solo propietario.
+ * vigente en `details.punto` si cambió en otro dispositivo; 404 sin oráculo
+ * para ids ajenos (RLS). Solo propietario. El modo (`doble`|`simple`) lo
+ * valida `validarPuntoInput`: en doble exige coordenadas; en simple son
+ * opcionales (una sola coordenada o (0,0) se rechazan igual).
  */
 export async function PATCH(request: Request, ctx: RouteContext) {
   try {

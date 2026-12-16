@@ -82,6 +82,16 @@ import {
   UBICACIONES_PROPIAS_TOOL,
   formatearFechaCdmx,
 } from "@/lib/wa-ubicacion"
+import {
+  modoEtiqueta,
+  normalizarModo,
+} from "@/lib/reloj-checador"
+import {
+  actualizarModoDeTodos,
+  actualizarPunto,
+  listarPuntos,
+  type PuntoAcceso,
+} from "@/server/reloj-checador/repository"
 import { ultimasUbicacionesDeUsuario } from "@/server/whatsapp/ubicaciones"
 import { resolvePaymentOrderWhatsAppNumber } from "@/server/links-pago/wa-link"
 import { listarVista } from "@/server/tickets/service"
@@ -898,6 +908,45 @@ export const ASSISTANT_TOOLS = [
           },
         },
         required: ["combo"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "consultar_puntos_reloj",
+      description:
+        "Lista los puntos de acceso del reloj checador (módulo Reloj checador): nombre, código de soporte, modo de validación (doble factor / factor simple), si está activo, radio de la geocerca y si tiene coordenadas, más un resumen. Llámala SIEMPRE antes de configurar_modo_reloj para resolver el punto exacto.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "configurar_modo_reloj",
+      description:
+        "Cambia el MODO de validación de un punto de acceso del reloj checador o de TODOS (es un cambio de seguridad: solo cuando el usuario lo pida de forma explícita). «doble» = el trabajador registra con la foto del QR Y su ubicación en tiempo real (el punto exige coordenadas); «simple» = registra con cualquiera de los dos (coordenadas opcionales; la ubicación sola 1 vez cada 2 h por punto). Sin `punto` aplica a TODOS los puntos.",
+      parameters: {
+        type: "object",
+        properties: {
+          modo: {
+            type: "string",
+            enum: ["doble", "simple"],
+            description: "Modo de validación a aplicar.",
+          },
+          punto: {
+            type: "string",
+            maxLength: 120,
+            description:
+              "Id (uuid), código de soporte de 6 o nombre EXACTO del punto (si el nombre coincide con varios, la herramienta pide aclarar). Sin punto = todos los puntos del negocio.",
+          },
+        },
+        required: ["modo"],
         additionalProperties: false,
       },
     },
@@ -2285,6 +2334,191 @@ async function editarComboTool(args: ToolCallArgs, userId: string) {
   }
 }
 
+/* ----------------- Reloj checador: modo de validación --------------------- */
+
+const RELOJ_MODULE_HREF = "/modulos/reloj-checador"
+
+/**
+ * Gate del Reloj checador con las MISMAS reglas de visibilidad del hub
+ * (patrón Post-it/Recompensas): cuentas sin negocio no tienen el módulo;
+ * el propietario siempre puede; la sucursal solo con el módulo visible.
+ */
+async function assertAccesoReloj(userId: string): Promise<AuthUser> {
+  const user = await loadAuthUser(userId)
+  if (!user) {
+    throw new AppError(401, "unauthorized", "La cuenta ya no está disponible.")
+  }
+  if (!user.tenantId) {
+    throw new AppError(
+      403,
+      "sin_negocio",
+      "Tu cuenta no pertenece a un negocio con módulo Reloj checador."
+    )
+  }
+  if (!isOwnerRole(user.role)) {
+    const ocultos = await getHiddenModules(userId)
+    if (ocultos.includes(RELOJ_MODULE_HREF)) {
+      throw new AppError(
+        403,
+        "modulo_oculto",
+        "El módulo Reloj checador no está visible para tu cuenta: el propietario debe activarlo en Usuarios → Módulos para que puedas usarlo aquí."
+      )
+    }
+  }
+  return user
+}
+
+/** Cambiar el modo de validación es una decisión de seguridad: solo dueño. */
+async function assertConfiguraReloj(userId: string): Promise<AuthUser> {
+  const user = await assertAccesoReloj(userId)
+  if (!isOwnerRole(user.role)) {
+    throw new AppError(
+      403,
+      "solo_propietario",
+      "Solo el propietario del negocio puede cambiar el modo de validación de los puntos."
+    )
+  }
+  return user
+}
+
+function puntoRelojPayload(punto: PuntoAcceso) {
+  return {
+    id: punto.id,
+    codigo: punto.codigo,
+    nombre: punto.nombre,
+    modo: punto.modo,
+    modo_etiqueta: modoEtiqueta(punto.modo),
+    activo: punto.activo,
+    radio_m: punto.radioM,
+    con_coordenadas: punto.lat !== null && punto.lng !== null,
+    version: punto.version,
+  }
+}
+
+async function consultarPuntosReloj(userId: string) {
+  await assertAccesoReloj(userId)
+  const puntos = await listarPuntos()
+  return {
+    ok: true,
+    total: puntos.length,
+    resumen: {
+      activos: puntos.filter((punto) => punto.activo).length,
+      doble: puntos.filter((punto) => punto.modo === "doble").length,
+      simple: puntos.filter((punto) => punto.modo === "simple").length,
+      sin_coordenadas: puntos.filter(
+        (punto) => punto.lat === null || punto.lng === null
+      ).length,
+    },
+    puntos: puntos.map(puntoRelojPayload),
+  }
+}
+
+/**
+ * Resuelve el punto pedido por id (uuid), código de soporte de 6 o nombre
+ * EXACTO: un único resultado se acepta; varios piden aclarar (sin oráculo
+ * para datos ajenos: la lista ya viene acotada por RLS).
+ */
+async function resolverPuntoRelojFlexible(
+  ref: string,
+  puntos: PuntoAcceso[]
+): Promise<PuntoAcceso> {
+  const limpio = ref.trim()
+  const porId = puntos.find(
+    (punto) => punto.id.toLowerCase() === limpio.toLowerCase()
+  )
+  if (porId) return porId
+  const porCodigo = puntos.find(
+    (punto) => punto.codigo.toLowerCase() === limpio.toLowerCase()
+  )
+  if (porCodigo) return porCodigo
+  const porNombre = puntos.filter((punto) => punto.nombre === limpio)
+  if (porNombre.length === 1) return porNombre[0]
+  if (porNombre.length > 1) {
+    throw new AppError(
+      409,
+      "punto_ambiguo",
+      `«${limpio}» coincide con ${porNombre.length} puntos (${porNombre
+        .slice(0, 5)
+        .map((punto) => `${punto.nombre} — código ${punto.codigo}`)
+        .join("; ")}). Indica el código de soporte exacto.`
+    )
+  }
+  throw new AppError(
+    404,
+    "punto_no_encontrado",
+    `No encontré el punto «${limpio}»: usa consultar_puntos_reloj para ver los nombres y códigos vigentes.`
+  )
+}
+
+async function configurarModoRelojTool(args: ToolCallArgs, userId: string) {
+  const user = await assertConfiguraReloj(userId)
+  const modo = normalizarModo(pickArg(args, "modo"))
+  if (!modo) {
+    throw new AppError(
+      422,
+      "validation_error",
+      "Falta `modo`: el modo de validación a aplicar (doble o simple)."
+    )
+  }
+  const puntos = await listarPuntos()
+  if (puntos.length === 0) {
+    throw new AppError(
+      422,
+      "sin_puntos",
+      "El negocio aún no tiene puntos de acceso: créalos en Reloj checador → Puntos de acceso."
+    )
+  }
+  const ref = textoDeArgs(args, "punto", "id", "codigo", "nombre")
+  if (ref) {
+    const punto = await resolverPuntoRelojFlexible(ref, puntos)
+    // Misma guardia que la acción masiva y `validarPuntoInput`: ir a doble
+    // con el punto sin coordenadas lo dejaría bloqueado (422 al emitir QR).
+    if (modo === "doble" && (punto.lat === null || punto.lng === null)) {
+      throw new AppError(
+        422,
+        "puntos_sin_coordenadas",
+        `«${punto.nombre}» no tiene coordenadas y el doble factor las exige. Configura su enlace de Google Maps en Reloj checador antes de cambiarlo a doble, o aplica factor simple.`
+      )
+    }
+    // Mezcla en el servidor: solo cambia el modo, nada más.
+    const actualizado = await actualizarPunto(
+      punto.id,
+      {
+        nombre: punto.nombre,
+        lat: punto.lat,
+        lng: punto.lng,
+        radioM: punto.radioM,
+        activo: punto.activo,
+        modo,
+      },
+      punto.version,
+      user.id
+    )
+    return {
+      ok: true,
+      accion: "punto_actualizado",
+      punto: puntoRelojPayload(actualizado),
+      nota:
+        modo === "doble"
+          ? "El punto vuelve a exigir la foto del QR y la ubicación en tiempo real dentro de su radio."
+          : "El punto ahora registra con la foto del QR o con la ubicación en tiempo real (esta última 1 vez cada 2 h por punto).",
+    }
+  }
+  // Sin punto: acción MASIVA sobre todos (con la guardia de coordenadas
+  // del repositorio para ir a doble).
+  const resultado = await actualizarModoDeTodos(modo, user.id)
+  return {
+    ok: true,
+    accion: "todos_actualizados",
+    modo,
+    actualizados: resultado.actualizados,
+    nota:
+      modo === "doble"
+        ? "Todos los puntos exigen ahora la foto del QR y la ubicación en tiempo real dentro de su radio."
+        : "Todos los puntos registran ahora con la foto del QR o con la ubicación en tiempo real (esta última 1 vez cada 2 h por punto).",
+  }
+}
+
 const TOOL_TIMEOUT_MS = 20_000
 /** El envío de post-it captura el JPEG con Chrome headless: presupuesto mayor. */
 const POSTIT_TIMEOUT_MS = 45_000
@@ -2401,6 +2635,12 @@ export async function executeAssistantTool(
         return JSON.stringify(await withTimeout(crearComboTool(args, userId)))
       case "editar_combo":
         return JSON.stringify(await withTimeout(editarComboTool(args, userId)))
+      case "consultar_puntos_reloj":
+        return JSON.stringify(await withTimeout(consultarPuntosReloj(userId)))
+      case "configurar_modo_reloj":
+        return JSON.stringify(
+          await withTimeout(configurarModoRelojTool(args, userId))
+        )
       default:
         return JSON.stringify({
           ok: false,

@@ -58,6 +58,7 @@ let sucursalCreada = false
 let puntoId = null
 let puntoSinCoordsId = null
 let registroId = null
+let registroFueraId = null
 let registroManualId = null
 
 try {
@@ -300,6 +301,134 @@ try {
     JSON.stringify(qrSinCoords.body)
   )
 
+  /* ----------------- modo de validación (masivo y por punto) ------------- */
+  const modoMalo = await api("/api/reloj-checador/modo", {
+    method: "POST",
+    body: JSON.stringify({ modo: "flexible" }),
+  })
+  ok(
+    "POST modo inválido → 422 modo_invalido",
+    modoMalo.status === 422 && modoMalo.body?.error?.code === "modo_invalido",
+    JSON.stringify(modoMalo.body)
+  )
+
+  const modoSimple = await api("/api/reloj-checador/modo", {
+    method: "POST",
+    body: JSON.stringify({ modo: "simple" }),
+  })
+  ok(
+    "POST modo simple (masivo) 200 con conteo",
+    modoSimple.status === 200 &&
+      Number(modoSimple.body?.data?.actualizados) >= 2 &&
+      modoSimple.body?.data?.modo === "simple",
+    JSON.stringify(modoSimple.body)
+  )
+
+  const qrSimpleSinCoords = await api("/api/reloj-checador/qr", {
+    method: "POST",
+    body: JSON.stringify({ puntoId: puntoSinCoordsId }),
+  })
+  ok(
+    "qr de punto SIMPLE sin coordenadas → 200 (el QR solo registra)",
+    qrSimpleSinCoords.status === 200 &&
+      /^[A-Za-z0-9]{12}$/.test(qrSimpleSinCoords.body?.data?.token ?? ""),
+    JSON.stringify(qrSimpleSinCoords.body)?.slice(0, 200)
+  )
+
+  // Versión vigente del punto tras la masiva (el UPDATE masivo sube la
+  // versión de TODOS los puntos: el PATCH posterior usa el CAS con la real).
+  const versionDe = async (id) => {
+    const listado = await api("/api/reloj-checador/puntos")
+    return Number(
+      (listado.body?.data?.items ?? []).find((p) => p.id === id)?.version ?? 0
+    )
+  }
+  const patchModoDoble = await api(`/api/reloj-checador/puntos/${puntoId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      nombre: `ZZSMOKE Punto ${sufijo} B`,
+      lat: 19.4,
+      lng: -99.1,
+      radioM: 250,
+      activo: true,
+      modo: "doble",
+      version: await versionDe(puntoId),
+    }),
+  })
+  ok(
+    "PATCH con modo doble → 200 y el modo persiste",
+    patchModoDoble.status === 200 && patchModoDoble.body?.data?.modo === "doble",
+    JSON.stringify(patchModoDoble.body)?.slice(0, 300)
+  )
+
+  const patchModoMalo = await api(`/api/reloj-checador/puntos/${puntoId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      nombre: "X",
+      lat: 19.4,
+      lng: -99.1,
+      activo: true,
+      modo: "flexible",
+      version: 3,
+    }),
+  })
+  ok(
+    "PATCH con modo desconocido → 422 modo_invalido",
+    patchModoMalo.status === 422 && patchModoMalo.body?.error?.code === "modo_invalido",
+    JSON.stringify(patchModoMalo.body)
+  )
+
+  // Ir a doble exige coordenadas en TODOS los puntos: el fixture sin
+  // coordenadas bloquea la acción masiva (y la lista lo dice).
+  const modoDobleBloqueado = await api("/api/reloj-checador/modo", {
+    method: "POST",
+    body: JSON.stringify({ modo: "doble" }),
+  })
+  ok(
+    "POST modo doble con punto sin coordenadas → 422 puntos_sin_coordenadas",
+    modoDobleBloqueado.status === 422 &&
+      modoDobleBloqueado.body?.error?.code === "puntos_sin_coordenadas" &&
+      Array.isArray(modoDobleBloqueado.body?.error?.details?.puntos) &&
+      modoDobleBloqueado.body.error.details.puntos.length >= 1,
+    JSON.stringify(modoDobleBloqueado.body)?.slice(0, 300)
+  )
+
+  const puntoSimpleSinCoords = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      nombre: `ZZSMOKE Sin coords ${sufijo}`,
+      lat: null,
+      lng: null,
+      activo: true,
+      modo: "simple",
+      version: await versionDe(puntoSinCoordsId),
+    }),
+  })
+  ok(
+    "PATCH punto sin coordenadas en SIMPLE → 200 (coords opcionales)",
+    puntoSimpleSinCoords.status === 200 &&
+      puntoSimpleSinCoords.body?.data?.modo === "simple" &&
+      puntoSimpleSinCoords.body?.data?.lat === null,
+    JSON.stringify(puntoSimpleSinCoords.body)?.slice(0, 300)
+  )
+
+  const patchSimpleUnaCoord = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      nombre: `ZZSMOKE Sin coords ${sufijo}`,
+      lat: 19.4,
+      lng: null,
+      activo: true,
+      modo: "simple",
+      version: await versionDe(puntoSinCoordsId),
+    }),
+  })
+  ok(
+    "PATCH simple con UNA coordenada → 422",
+    patchSimpleUnaCoord.status === 422,
+    JSON.stringify(patchSimpleUnaCoord.body)
+  )
+
   /* ------------------------- registro manual (dueño) --------------------- */
   const trabajadores = await api("/api/reloj-checador/trabajadores")
   ok(
@@ -378,6 +507,16 @@ try {
   })
   ok("registro manual como SUCURSAL → 403", sucursalManual.status === 403, `status ${sucursalManual.status}`)
 
+  const sucursalModo = await fetch(`${BASE}/api/reloj-checador/modo`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: `reseller_session=${sucursalToken}`,
+    },
+    body: JSON.stringify({ modo: "simple" }),
+  })
+  ok("POST modo como SUCURSAL → 403", sucursalModo.status === 403, `status ${sucursalModo.status}`)
+
   /* ------------------- campo asistido: enlace de Maps -------------------- */
   const ENLACE_LARGO =
     "https://www.google.com.mx/maps/place/Miguel+Laurent+701-713,+Col+del+Valle+Centro,+Benito+Ju%C3%A1rez,+03100+Ciudad+de+M%C3%A9xico,+CDMX/@19.3747385,-99.1660358,17z/data=!4m15!1m8!3m7!1s0x85d1ffa36b73bbbd:0xf962b9aa3a9bee08!2sMiguel+Laurent+701-713,+Col+del+Valle+Centro,+Benito+Ju%C3%A1rez,+03100+Ciudad+de+M%C3%A9xico,+CDMX!3b1!8m2!3d19.3747335!4d-99.1634609!16s%2Fg%2F11snpy4sfz!3m5!1s0x85d1ffa36b73bbbd:0xf962b9aa3a9bee08!8m2!3d19.3747335!4d-99.1634609!16s%2Fg%2F11snpy4sfz?entry=ttu&g_ep=EgoyMDI2MTIxMy4wIKXMDSoASAFQAw%3D%3D"
@@ -434,8 +573,32 @@ try {
       Number(filaFixture.distanciaM) === 214 &&
       Number(filaFixture.radioAplicadoM) === 250 &&
       Number(filaFixture.precisionM) === 15 &&
-      filaFixture.origenCoordenadas === "trabajador",
+      filaFixture.origenCoordenadas === "trabajador" &&
+      filaFixture.fueraDeRadio === false,
     JSON.stringify(filaFixture)?.slice(0, 300)
+  )
+  const insertadoFuera = await owner.query(
+    `INSERT INTO reloj_registros
+        (tenant_id, punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone,
+          push_name, username, lat, lng, precision_m, distancia_m, radio_aplicado_m)
+      VALUES ($1::uuid, $2::uuid, 'qr', $3, now() - interval '1 minute', $4::uuid,
+              '525500009956', 'ZZSMOKE Trabajador 2', 'smoke2@reloj.test', 19.42, -99.12,
+              25, 812, 250)
+      RETURNING id::text`,
+    [LEGACY, puntoId, tokenQr, userId]
+  )
+  registroFueraId = insertadoFuera.rows[0].id
+  const bitacora2 = await api("/api/reloj-checador/bitacora")
+  const filaFuera = Array.isArray(bitacora2.body?.data?.items)
+    ? bitacora2.body.data.items.find((f) => f.id === registroFueraId)
+    : null
+  ok(
+    "la evidencia con distancia > radio marca fueraDeRadio",
+    filaFuera !== null &&
+      Number(filaFuera.distanciaM) === 812 &&
+      Number(filaFuera.radioAplicadoM) === 250 &&
+      filaFuera.fueraDeRadio === true,
+    JSON.stringify(filaFuera)?.slice(0, 300)
   )
   const filaManual = Array.isArray(bitacora.body?.data?.items)
     ? bitacora.body.data.items.find((f) => f.id === registroManualId)
@@ -508,6 +671,9 @@ try {
   const limpieza = async () => {
     if (registroId) {
       await owner.query("DELETE FROM reloj_registros WHERE id = $1::uuid", [registroId])
+    }
+    if (registroFueraId) {
+      await owner.query("DELETE FROM reloj_registros WHERE id = $1::uuid", [registroFueraId])
     }
     if (registroManualId) {
       await owner.query("DELETE FROM reloj_registros WHERE id = $1::uuid", [registroManualId])

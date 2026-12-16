@@ -13,11 +13,22 @@ import {
   PlusIcon,
   QrCodeIcon,
   SearchIcon,
+  ShieldCheckIcon,
   UserPlusIcon,
   XIcon,
 } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/reui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/reui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -66,6 +77,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 import {
   RELOJ_LISTA_DEFAULT,
+  RELOJ_MODO_DEFAULT,
   RELOJ_RADIO_DEFAULT_M,
   TEXTO_ENLACE_SIN_COORDENADAS,
   enlaceMapaReloj,
@@ -73,7 +85,10 @@ import {
   esEnlaceMapa,
   extraerCoordenadasDeMapa,
   metodoEtiqueta,
+  modoEtiqueta,
+  normalizarModo,
   type FilaBitacora,
+  type ModoValidacion,
 } from "@/lib/reloj-checador"
 
 /*
@@ -92,6 +107,7 @@ export interface PuntoView {
   lng: number | null
   radioM: number
   activo: boolean
+  modo: ModoValidacion
   version: number
   createdAt: string
   updatedAt: string
@@ -196,6 +212,7 @@ export function RelojChecadorView({
   const [latPunto, setLatPunto] = React.useState("")
   const [lngPunto, setLngPunto] = React.useState("")
   const [radioPunto, setRadioPunto] = React.useState(String(RELOJ_RADIO_DEFAULT_M))
+  const [modoPunto, setModoPunto] = React.useState<ModoValidacion>(RELOJ_MODO_DEFAULT)
   const [activoPunto, setActivoPunto] = React.useState(true)
   const [errorPunto, setErrorPunto] = React.useState<Aviso>(null)
   const [guardandoPunto, setGuardandoPunto] = React.useState(false)
@@ -214,6 +231,7 @@ export function RelojChecadorView({
     setLatPunto("")
     setLngPunto("")
     setRadioPunto(String(RELOJ_RADIO_DEFAULT_M))
+    setModoPunto(RELOJ_MODO_DEFAULT)
     setActivoPunto(true)
     setErrorPunto(null)
     setEnlaceMapa("")
@@ -228,6 +246,7 @@ export function RelojChecadorView({
     setLatPunto(punto.lat === null ? "" : String(punto.lat))
     setLngPunto(punto.lng === null ? "" : String(punto.lng))
     setRadioPunto(String(punto.radioM))
+    setModoPunto(normalizarModo(punto.modo) ?? RELOJ_MODO_DEFAULT)
     setActivoPunto(punto.activo)
     setErrorPunto(null)
     setEnlaceMapa("")
@@ -339,6 +358,7 @@ export function RelojChecadorView({
       lng,
       radioM: Number.isFinite(radioCrudo) && radioPunto.trim() !== "" ? radioCrudo : RELOJ_RADIO_DEFAULT_M,
       activo: activoPunto,
+      modo: modoPunto,
       ...(puntoEditado ? { version: puntoEditado.version } : {}),
     }
     setGuardandoPunto(true)
@@ -550,6 +570,44 @@ export function RelojChecadorView({
 
   const puntosActivosManual = puntosSeguros.filter((punto) => punto.activo)
 
+  /* --------------------- modo masivo de todos (dueño) --------------------- */
+
+  const [dialogoModo, setDialogoModo] = React.useState<ModoValidacion | null>(null)
+  const [cambiandoModo, setCambiandoModo] = React.useState(false)
+
+  const cambiarModoDeTodos = async (modo: ModoValidacion) => {
+    setCambiandoModo(true)
+    try {
+      const res = await fetch("/api/reloj-checador/modo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modo }),
+      })
+      const json = (await res.json()) as {
+        ok: boolean
+        error?: { code: string; message: string; details?: { puntos?: string[] } }
+        data?: { actualizados: number }
+      }
+      if (!res.ok || !json.ok || !json.data) {
+        toast.error(
+          json.error?.code === "puntos_sin_coordenadas" && json.error.details?.puntos?.length
+            ? `El doble factor exige coordenadas y estos puntos no tienen: ${json.error.details.puntos.join(", ")}.`
+            : json.error?.message ?? "No se pudo cambiar el modo de los puntos."
+        )
+        return
+      }
+      toast.success(
+        `Modo ${modo === "simple" ? "factor simple" : "doble factor"} aplicado a ${json.data.actualizados} punto${json.data.actualizados === 1 ? "" : "s"}.`
+      )
+      setDialogoModo(null)
+      await recargarPuntos()
+    } catch {
+      toast.error("No se pudo cambiar el modo; revisa tu conexión.")
+    } finally {
+      setCambiandoModo(false)
+    }
+  }
+
   return (
     <div className="flex w-full flex-col gap-4">
       <div className="flex items-center gap-2">
@@ -558,13 +616,16 @@ export function RelojChecadorView({
         </h2>
         <InfoHint label="Más información sobre el reloj checador" titulo="Reloj checador">
           Pon un punto de acceso en la entrada y abre su pantalla en una
-          tablet o monitor: el QR se renueva cada 30 segundos. Los
-          trabajadores lo fotografían por WhatsApp al chat del agente y
-          confirman su ubicación EN TIEMPO REAL: el servidor valida que están
-          dentro del radio del punto y registra el acceso. Cada teléfono
-          registra una vez por código, con al menos un minuto entre
-          registros. Si un trabajador no puede compartir su ubicación, puedes
-          registrarlo a mano con el botón «Registrar manualmente».
+          tablet o monitor: el QR se renueva cada 30 segundos. Cada punto
+          elige su modo: <strong>doble factor</strong> (el trabajador
+          fotografía el QR Y comparte su ubicación en tiempo real; el
+          servidor valida el radio) o <strong>factor simple</strong>
+          (registra con la foto del QR O con la ubicación en tiempo real
+          estando dentro del radio; esta última 1 vez cada 2 horas por
+          punto). Cada teléfono registra una vez por código, con al menos un
+          minuto entre registros. Si un trabajador no puede compartir su
+          ubicación, puedes registrarlo a mano con el botón «Registrar
+          manualmente».
         </InfoHint>
       </div>
 
@@ -577,7 +638,17 @@ export function RelojChecadorView({
         {/* ------------------------- Puntos de acceso ------------------------ */}
         <TabsContent value="puntos" className="flex flex-col gap-3">
           {esPropietario ? (
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                size="lg"
+                variant="outline"
+                onClick={() => setDialogoModo("simple")}
+                disabled={puntosSeguros.length === 0}
+              >
+                <ShieldCheckIcon aria-hidden="true" />
+                <span className="hidden sm:inline">Cambiar modo de todos</span>
+                <span className="sm:hidden">Modo de todos</span>
+              </Button>
               <Button size="lg" onClick={abrirNuevoPunto}>
                 <PlusIcon aria-hidden="true" />
                 Nuevo punto
@@ -645,6 +716,12 @@ export function RelojChecadorView({
                         ) : (
                           <Badge variant="warning-light">Inactivo</Badge>
                         )}
+                        <Badge variant={punto.modo === "simple" ? "secondary" : "info-light"}>
+                          {modoEtiqueta(punto.modo)}
+                        </Badge>
+                        {punto.modo === "doble" && (punto.lat === null || punto.lng === null) ? (
+                          <Badge variant="warning-light">Sin coordenadas</Badge>
+                        ) : null}
                       </div>
                       <div className="text-muted-foreground text-sm">
                         Código <span className="font-mono">{punto.codigo}</span>
@@ -914,6 +991,9 @@ export function RelojChecadorView({
                         >
                           {metodoEtiqueta(fila.metodo)}
                         </Badge>
+                        {fila.fueraDeRadio ? (
+                          <Badge variant="warning-light">Fuera de radio</Badge>
+                        ) : null}
                       </div>
                       <div className="text-sm break-words">
                         {fila.usuario}
@@ -987,8 +1067,8 @@ export function RelojChecadorView({
             </SheetTitle>
             <SheetDescription>
               {puntoEditado
-                ? "Actualiza el nombre, la ubicación, el radio o el estado del punto."
-                : "Nombra el punto (por ejemplo «Recepción») y pega su enlace de Google Maps: las coordenadas son obligatorias para poder validar la ubicación de los trabajadores."}
+                ? "Actualiza el nombre, el modo de validación, la ubicación, el radio o el estado del punto."
+                : "Nombra el punto (por ejemplo «Recepción»), elige su modo de validación y pega su enlace de Google Maps."}
             </SheetDescription>
           </SheetHeader>
 
@@ -1009,8 +1089,45 @@ export function RelojChecadorView({
               />
             </div>
             <div className="flex flex-col gap-1">
+              <Label htmlFor="reloj-punto-modo">Modo de validación</Label>
+              <Select
+                value={modoPunto}
+                onValueChange={(valor) => {
+                  const modo = normalizarModo(valor)
+                  if (modo) setModoPunto(modo)
+                }}
+                items={[
+                  {
+                    value: "doble",
+                    label: "Doble factor: QR + ubicación en vivo",
+                  },
+                  {
+                    value: "simple",
+                    label: "Factor simple: QR o ubicación",
+                  },
+                ]}
+              >
+                <SelectTrigger id="reloj-punto-modo" aria-label="Modo de validación del punto">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="doble">
+                    Doble factor: QR + ubicación en vivo
+                  </SelectItem>
+                  <SelectItem value="simple">
+                    Factor simple: QR o ubicación
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <span className="text-muted-foreground text-xs">
+                {modoPunto === "doble"
+                  ? "El trabajador fotografía el QR y comparte su ubicación en tiempo real; el servidor valida que está dentro del radio. Las coordenadas del punto son obligatorias."
+                  : "El trabajador registra con la foto del QR O con su ubicación en tiempo real (esta última 1 vez cada 2 h por punto). Las coordenadas son opcionales: sin ellas la ubicación sola no registra."}
+              </span>
+            </div>
+            <div className="flex flex-col gap-1">
               <Label htmlFor="reloj-punto-enlace">
-                Enlace de Google Maps
+                Enlace de Google Maps {modoPunto === "doble" ? "(obligatorio)" : "(opcional)"}
               </Label>
               <div className="relative">
                 <Input
@@ -1041,13 +1158,17 @@ export function RelojChecadorView({
                 <span className="text-muted-foreground text-xs">
                   Compartir → Copiar enlace en Google Maps: la latitud y
                   longitud se llenan solas; también puedes escribirlas abajo.
-                  Sin coordenadas el punto no puede registrar accesos.
+                  {modoPunto === "doble"
+                    ? " Sin coordenadas el punto no puede registrar accesos."
+                    : " Sin coordenadas el punto solo registra con el QR."}
                 </span>
               )}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1">
-                <Label htmlFor="reloj-punto-lat">Latitud (obligatoria)</Label>
+                <Label htmlFor="reloj-punto-lat">
+                  Latitud {modoPunto === "doble" ? "(obligatoria)" : "(opcional)"}
+                </Label>
                 <Input
                   id="reloj-punto-lat"
                   inputMode="decimal"
@@ -1057,7 +1178,9 @@ export function RelojChecadorView({
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <Label htmlFor="reloj-punto-lng">Longitud (obligatoria)</Label>
+                <Label htmlFor="reloj-punto-lng">
+                  Longitud {modoPunto === "doble" ? "(obligatoria)" : "(opcional)"}
+                </Label>
                 <Input
                   id="reloj-punto-lng"
                   inputMode="decimal"
@@ -1079,6 +1202,9 @@ export function RelojChecadorView({
               <span className="text-muted-foreground text-xs">
                 Distancia máxima del punto para validar al trabajador (10 a
                 5000 m); la precisión del GPS suma tolerancia hasta 100 m.
+                {modoPunto === "simple"
+                  ? " Con ubicación sola solo registran los puntos con coordenadas."
+                  : ""}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -1104,8 +1230,8 @@ export function RelojChecadorView({
               disabled={
                 guardandoPunto ||
                 nombrePunto.trim().length === 0 ||
-                latPunto.trim().length === 0 ||
-                lngPunto.trim().length === 0
+                (modoPunto === "doble" &&
+                  (latPunto.trim().length === 0 || lngPunto.trim().length === 0))
               }
             >
               {guardandoPunto ? (
@@ -1240,6 +1366,49 @@ export function RelojChecadorView({
           </SheetFooter>
         </SheetContent>
       </Sheet>
+      {/* ------------------- AlertDialog de modo masivo ----------------------- */}
+      <AlertDialog
+        open={dialogoModo !== null}
+        onOpenChange={(abierto) => {
+          if (!abierto) setDialogoModo(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {dialogoModo === "simple"
+                ? "¿Cambiar TODOS los puntos a factor simple?"
+                : "¿Cambiar TODOS los puntos a doble factor?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {dialogoModo === "simple"
+                ? "Con factor simple cada punto registra con la foto del QR O con la ubicación en tiempo real del trabajador (esta última 1 vez cada 2 horas por punto y solo en puntos con coordenadas). Es una decisión de seguridad: con la foto sola basta para registrar."
+                : "Con doble factor cada punto exigirá la foto del QR y la ubicación en tiempo real dentro del radio. Los puntos sin coordenadas quedan bloqueados hasta configurar su ubicación."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cambiandoModo}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={cambiandoModo}
+              onClick={(evento) => {
+                evento.preventDefault()
+                if (dialogoModo) void cambiarModoDeTodos(dialogoModo)
+              }}
+            >
+              {cambiandoModo ? (
+                <>
+                  <Spinner aria-hidden="true" />
+                  Aplicando…
+                </>
+              ) : dialogoModo === "simple" ? (
+                "Cambiar todos a factor simple"
+              ) : (
+                "Cambiar todos a doble factor"
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

@@ -18,6 +18,7 @@ import assert from "node:assert/strict"
 import {
   RELOJ_AVISO_TOPE_UMBRAL,
   RELOJ_CODIGO_PUNTO_LONGITUD,
+  RELOJ_MODO_DEFAULT,
   RELOJ_NOMBRE_SIN_RESERVA,
   RELOJ_PDF_MAX_FILAS,
   RELOJ_PENDIENTE_MS,
@@ -30,6 +31,7 @@ import {
   RELOJ_REGISTROS_MAX,
   RELOJ_TOKEN_LONGITUD,
   RELOJ_TOKEN_USOS_MAX,
+  RELOJ_UBICACION_ENFRIAMIENTO_MS,
   RELOJ_UBICACION_VIGENCIA_MS,
   RELOJ_VIGENCIA_MS,
   TEXTO_ERROR_REGISTRO,
@@ -47,6 +49,7 @@ import {
   avisoTopeRegistros,
   clasificarContenidoQr,
   distanciaMetros,
+  elegirPuntoCercano,
   esEnlaceCortoMapa,
   esEnlaceMapa,
   esTokenReloj,
@@ -62,9 +65,16 @@ import {
   generarTokenReloj,
   horaCdmx,
   metodoEtiqueta,
+  modoEtiqueta,
   nombreVisibleReloj,
   normalizarFiltrosBitacora,
+  normalizarModo,
+  puntoMasCercano,
   rangoDiaCdmx,
+  textoEnfriamiento,
+  textoPistaRegistro,
+  textoSinPuntoCercano,
+  textoUbicacionEstatica,
   validarMotivoManual,
   validarPuntoInput,
   textoFueraDeRango,
@@ -79,6 +89,9 @@ function check(name, run) {
 }
 
 const ALFABETO_RE = /^[A-Za-z0-9]+$/
+
+const RELOJ_CDMX = { lat: 19.432608, lng: -99.133209 }
+const GRADOS_POR_METRO = 1 / 111_195
 
 /* ------------------------- tokens y códigos de punto ---------------------- */
 
@@ -291,7 +304,7 @@ check("normalizarFiltrosBitacora: punto exige uuid; método qr|ubicacion|manual"
 
 /* --------------------------- validación de punto -------------------------- */
 
-check("validarPuntoInput: alta con coordenadas, radio por omisión y activo", () => {
+check("validarPuntoInput: alta con coordenadas, radio por omisión y activo (doble por omisión)", () => {
   const r = validarPuntoInput({ nombre: "  Bodega   Norte  ", lat: 19.4, lng: -99.1 })
   assert.equal(r.ok, true)
   if (r.ok) {
@@ -301,19 +314,211 @@ check("validarPuntoInput: alta con coordenadas, radio por omisión y activo", ()
       lng: -99.1,
       radioM: RELOJ_RADIO_DEFAULT_M,
       activo: true,
+      modo: RELOJ_MODO_DEFAULT,
     })
   }
 })
 
-check("validarPuntoInput: COORDENADAS OBLIGATORIAS (fail-closed)", () => {
+check("validarPuntoInput: COORDENADAS OBLIGATORIAS en doble (fail-closed)", () => {
   const sinCoords = validarPuntoInput({ nombre: "Oficina" })
   assert.equal(sinCoords.ok, false)
   if (!sinCoords.ok) {
     assert.equal(sinCoords.code, "coordenadas_requeridas")
     assert.ok(sinCoords.error.length > 20)
   }
+  const dobleExplicito = validarPuntoInput({ nombre: "Oficina", modo: "doble" })
+  assert.equal(dobleExplicito.ok, false)
+  if (!dobleExplicito.ok) assert.equal(dobleExplicito.code, "coordenadas_requeridas")
   assert.equal(validarPuntoInput({ nombre: "X", lat: null, lng: null }).ok, false)
   assert.equal(validarPuntoInput({ nombre: "X", lat: "19", lng: "-99" }).ok, false)
+})
+
+check("validarPuntoInput: en SIMPLE las coordenadas son OPCIONALES", () => {
+  const sinCoords = validarPuntoInput({ nombre: "Oficina móvil", modo: "simple" })
+  assert.equal(sinCoords.ok, true)
+  if (sinCoords.ok) {
+    assert.equal(sinCoords.punto.lat, null)
+    assert.equal(sinCoords.punto.lng, null)
+    assert.equal(sinCoords.punto.modo, "simple")
+  }
+  // Si una coordenada viene, debe venir la otra (igual en simple).
+  const soloLat = validarPuntoInput({ nombre: "X", modo: "simple", lat: 19.4 })
+  assert.equal(soloLat.ok, false)
+  if (!soloLat.ok) assert.equal(soloLat.code, "coordenadas_incompletas")
+  // Rango y (0,0) se validan igual cuando vienen.
+  const fuera = validarPuntoInput({ nombre: "X", modo: "simple", lat: 95, lng: 0 })
+  assert.equal(fuera.ok, false)
+  if (!fuera.ok) assert.equal(fuera.code, "lat_invalida")
+  const cero = validarPuntoInput({ nombre: "X", modo: "simple", lat: 0, lng: 0 })
+  assert.equal(cero.ok, false)
+  if (!cero.ok) assert.equal(cero.code, "coordenadas_invalidas")
+})
+
+check("normalizarModo: fail-closed ante valores desconocidos", () => {
+  assert.equal(normalizarModo("doble"), "doble")
+  assert.equal(normalizarModo("simple"), "simple")
+  assert.equal(normalizarModo("Doble"), null)
+  assert.equal(normalizarModo(""), null)
+  assert.equal(normalizarModo(undefined), null)
+  assert.equal(normalizarModo(null), null)
+  assert.equal(normalizarModo(42), null)
+})
+
+check("validarPuntoInput: modo desconocido falla cerrado", () => {
+  const raro = validarPuntoInput({ nombre: "X", lat: 19.4, lng: -99.1, modo: "flexible" })
+  assert.equal(raro.ok, false)
+  if (!raro.ok) assert.equal(raro.code, "modo_invalido")
+  assert.equal(validarPuntoInput({ nombre: "X", lat: 19.4, lng: -99.1, modo: 42 }).ok, false)
+})
+
+check("modoEtiqueta: etiquetas visibles de los dos modos", () => {
+  assert.equal(modoEtiqueta("doble"), "Doble factor")
+  assert.equal(modoEtiqueta("simple"), "Factor simple")
+})
+
+/* ------------------------ elección de punto cercano ------------------------ */
+
+const PUNTOS_SIMPLE = [
+  { id: "p1", nombre: "Recepción", lat: 19.4, lng: -99.1, radioM: 150, modo: "simple", activo: true },
+  {
+    id: "p2",
+    nombre: "Bodega",
+    lat: 19.4 + 400 * GRADOS_POR_METRO,
+    lng: -99.1,
+    radioM: 500,
+    modo: "simple",
+    activo: true,
+  },
+  {
+    id: "p3",
+    nombre: "Doble",
+    lat: 19.4,
+    lng: -99.1,
+    radioM: 150,
+    modo: "doble",
+    activo: true,
+  },
+  {
+    id: "p4",
+    nombre: "Inactivo",
+    lat: 19.4,
+    lng: -99.1,
+    radioM: 150,
+    modo: "simple",
+    activo: false,
+  },
+  {
+    id: "p5",
+    nombre: "Sin coords",
+    lat: null,
+    lng: null,
+    radioM: 150,
+    modo: "simple",
+    activo: true,
+  },
+]
+
+check("elegirPuntoCercano: solo puntos activos, SIMPLE y con coordenadas", () => {
+  // p3 (doble), p4 (inactivo) y p5 (sin coords) nunca son candidatos.
+  const elegido = elegirPuntoCercano(PUNTOS_SIMPLE, 19.4, -99.1, null)
+  assert.ok(elegido !== null)
+  if (elegido) {
+    assert.equal(elegido.punto.id, "p1")
+    assert.equal(elegido.distanciaM, 0)
+  }
+})
+
+check("elegirPuntoCercano: dentro y fuera del radio con tolerancia por precisión", () => {
+  const a200 = 19.4 + 200 * GRADOS_POR_METRO
+  // Radio 150 sin GPS: a 200 m p1 no cabe, pero p2 (Bodega, radio 500,
+  // a 200 m del trabajador) sí — gana por ser el único elegible.
+  const sinGps = elegirPuntoCercano(PUNTOS_SIMPLE, a200, -99.1, null)
+  assert.ok(sinGps !== null)
+  if (sinGps) assert.equal(sinGps.punto.id, "p2")
+  // La precisión del GPS suma tolerancia (topada): con ±100 m p1 (radio
+  // 150 + 100 = 250) también cabe y gana el desempate por radio menor.
+  const conGps = elegirPuntoCercano(PUNTOS_SIMPLE, a200, -99.1, 100)
+  assert.ok(conGps !== null)
+  if (conGps) assert.equal(conGps.punto.id, "p1")
+  // GPS pésimo: el tope duro evita validar un lugar lejano (a 1 200 m de
+  // p1 la distancia a Bodega es 800 m y no cabe con radio 500 + tope 100).
+  const a1200 = 19.4 + 1200 * GRADOS_POR_METRO
+  assert.equal(elegirPuntoCercano(PUNTOS_SIMPLE, a1200, -99.1, 5000), null)
+})
+
+check("elegirPuntoCercano: desempate determinista (distancia → radio → nombre)", () => {
+  const mismo = {
+    id: "a",
+    nombre: "Zulu",
+    lat: 19.4,
+    lng: -99.1,
+    radioM: 150,
+    modo: "simple",
+    activo: true,
+  }
+  const otroMismo = { ...mismo, id: "b", nombre: "Alfa" }
+  const porNombre = elegirPuntoCercano([mismo, otroMismo], 19.4, -99.1, null)
+  assert.ok(porNombre !== null)
+  if (porNombre) assert.equal(porNombre.punto.id, "b", "misma distancia y radio → nombre menor gana")
+  const radioChico = { ...mismo, id: "c", radioM: 10 }
+  const porRadio = elegirPuntoCercano([mismo, radioChico], 19.4, -99.1, null)
+  assert.ok(porRadio !== null)
+  if (porRadio) assert.equal(porRadio.punto.id, "c", "misma distancia → radio menor gana")
+})
+
+check("puntoMasCercano: el simple más cercano SIN evaluar radio; null sin candidatos", () => {
+  const a200 = 19.4 + 200 * GRADOS_POR_METRO
+  // Fuera del radio de p1 (150 m) pero elegible como referencia.
+  const cercano = puntoMasCercano(PUNTOS_SIMPLE, a200, -99.1)
+  assert.ok(cercano !== null)
+  if (cercano) {
+    assert.equal(cercano.nombre, "Recepción")
+    assert.equal(cercano.modo, "simple")
+    assert.ok(Math.abs(cercano.distanciaM - 200) <= 2)
+    assert.equal(cercano.radioM, 150)
+  }
+  assert.equal(puntoMasCercano([PUNTOS_SIMPLE[2]], 19.4, -99.1), null)
+  assert.equal(puntoMasCercano([], 19.4, -99.1), null)
+})
+
+/* ------------------------------ textos por modo ---------------------------- */
+
+check("textos por modo: pista y estática distinguen doble/simple", () => {
+  assert.equal(textoPistaRegistro("doble"), TEXTO_PISTA_REGISTRO)
+  assert.ok(textoPistaRegistro("simple").includes("QR"))
+  assert.ok(textoPistaRegistro("simple").includes("ubicación en tiempo real"))
+  assert.equal(textoUbicacionEstatica("doble"), TEXTO_UBICACION_ESTATICA)
+  const simple = textoUbicacionEstatica("simple")
+  assert.ok(simple.includes("QR"))
+  assert.ok(simple.includes("UBICACIÓN EN TIEMPO REAL"))
+  for (const t of [textoPistaRegistro("simple"), textoUbicacionEstatica("simple")]) {
+    assert.ok(t.length >= 30, `texto demasiado corto: «${t}»`)
+    assert.ok(!t.includes("undefined"))
+  }
+})
+
+check("textoSinPuntoCercano: con y sin punto de referencia", () => {
+  const conCercano = textoSinPuntoCercano({
+    nombre: "Recepción",
+    distanciaM: 312.4,
+    radioM: 150,
+    modo: "simple",
+  })
+  assert.ok(conCercano.includes("312 m"))
+  assert.ok(conCercano.includes("Recepción"))
+  assert.ok(conCercano.includes("150 m"))
+  const sinCercano = textoSinPuntoCercano(null)
+  assert.ok(sinCercano.includes("QR"))
+  assert.ok(!sinCercano.includes("undefined"))
+})
+
+check("textoEnfriamiento cita punto y minutos restantes", () => {
+  const texto = textoEnfriamiento(45, "Recepción")
+  assert.ok(texto.includes("Recepción"))
+  assert.ok(texto.includes("45 minuto"))
+  assert.ok(texto.includes("QR"))
+  assert.ok(textoEnfriamiento(1, "X").includes("1 minuto"))
+  assert.equal(RELOJ_UBICACION_ENFRIAMIENTO_MS, 7_200_000)
 })
 
 check("validarPuntoInput: solo una coordenada falla", () => {
@@ -365,9 +570,6 @@ check("validarPuntoInput: activo false se respeta; no-booleano es fail-closed (f
 })
 
 /* -------------------------------- geocerca -------------------------------- */
-
-const RELOJ_CDMX = { lat: 19.432608, lng: -99.133209 }
-const GRADOS_POR_METRO = 1 / 111_195
 
 check("distanciaMetros: misma coordenada 0 m; 150 m y 1 km al norte (±3 m)", () => {
   assert.equal(distanciaMetros(RELOJ_CDMX.lat, RELOJ_CDMX.lng, RELOJ_CDMX.lat, RELOJ_CDMX.lng), 0)
@@ -512,6 +714,7 @@ check("filaBitacoraDe: registro QR CON geocerca guarda coords del TRABAJADOR", (
   assert.equal(fila.puntoNombre, "Bodega Norte")
   assert.equal(fila.distanciaM, 47)
   assert.equal(fila.radioAplicadoM, 150)
+  assert.equal(fila.fueraDeRadio, false)
   assert.equal(fila.precisionM, 12)
   // Con distancia medida, las coords son del trabajador (ya no del punto).
   assert.equal(fila.origenCoordenadas, "trabajador")
@@ -607,6 +810,96 @@ check("filaBitacoraDe: QR sin coords del punto → «—» (null)", () => {
   assert.equal(fila.origenCoordenadas, null)
   assert.equal(coordenadasEtiqueta(fila), null)
   assert.equal(fila.enlaceMapa, null)
+})
+
+check("filaBitacoraDe: evidencia SIMPLE fuera de radio marca fueraDeRadio", () => {
+  const dentro = filaBitacoraDe({
+    id: "888e4567-e89b-12d3-a456-426614174000",
+    metodo: "qr",
+    registrado_at: "2026-12-15T17:30:00.000Z",
+    user_id: "u5",
+    phone: "525566667777",
+    punto_id: "p4",
+    punto_nombre: "Punto simple",
+    punto_codigo: "Kk2lL3",
+    lat: 19.5,
+    lng: -99.2,
+    precision_m: 30,
+    distancia_m: 120,
+    radio_aplicado_m: 150,
+  })
+  assert.equal(dentro.fueraDeRadio, false)
+  const fuera = filaBitacoraDe({
+    id: "888e4567-e89b-12d3-a456-426614174001",
+    metodo: "qr",
+    registrado_at: "2026-12-15T17:35:00.000Z",
+    user_id: "u5",
+    phone: "525566667777",
+    punto_id: "p4",
+    punto_nombre: "Punto simple",
+    punto_codigo: "Kk2lL3",
+    lat: 19.5,
+    lng: -99.2,
+    precision_m: 30,
+    distancia_m: 260,
+    radio_aplicado_m: 150,
+  })
+  assert.equal(fuera.fueraDeRadio, true)
+  // Sin distancia o sin radio no hay «fuera de radio» que mostrar.
+  const sinEvidencia = filaBitacoraDe({
+    id: "888e4567-e89b-12d3-a456-426614174002",
+    metodo: "qr",
+    registrado_at: "2026-12-15T17:40:00.000Z",
+    user_id: "u6",
+    phone: "525577778888",
+    punto_id: "p4",
+    punto_nombre: "Punto simple",
+    punto_codigo: "Kk2lL3",
+    lat: null,
+    lng: null,
+    distancia_m: null,
+    radio_aplicado_m: null,
+  })
+  assert.equal(sinEvidencia.fueraDeRadio, false)
+})
+
+/* ------------------- registro de las tools del robot ----------------------- */
+
+// El hook resuelve los imports SIN extensión y el alias `@/` de los módulos
+// TS (patrón del repo). Debe registrarse ANTES del import dinámico de abajo.
+const { register } = await import("node:module")
+register("./lib/ts-resolver.mjs", new URL(".", import.meta.url).href)
+
+// Las herramientas del asistente (capa compartida executeAssistantTool)
+// importan src/server/db.ts, que exige DATABASE_URL al crearse el Pool — la
+// prueba solo inspecciona el REGISTRO de esquemas (sin consultas), así que
+// alcanza un valor de forma válida que jamás se conecta.
+process.env.DATABASE_URL ??= "postgres://localhost:5432/reloj-test"
+const { ASSISTANT_TOOLS } = await import("../src/server/asistente/tools.ts")
+
+check("registro: las 2 tools del reloj existen y no se duplican", () => {
+  const todos = ASSISTANT_TOOLS.map((t) => t.function.name)
+  assert.equal(new Set(todos).size, todos.length, "sin nombres duplicados")
+  for (const nombre of ["consultar_puntos_reloj", "configurar_modo_reloj"]) {
+    assert.ok(todos.includes(nombre), `falta ${nombre}`)
+  }
+})
+
+check("registro: configurar_modo_reloj exige modo y SIN confirmar", () => {
+  const tool = ASSISTANT_TOOLS.find((t) => t.function.name === "configurar_modo_reloj")
+  assert.deepEqual(tool.function.parameters.required, ["modo"])
+  assert.deepEqual(tool.function.parameters.properties.modo.enum, ["doble", "simple"])
+  // Sin flag de confirmación a propósito (patrón de la casa: la petición
+  // explícita del dueño ES la orden; el resultado describe qué quedó).
+  assert.equal("confirmar" in tool.function.parameters.properties, false)
+  assert.equal(tool.function.parameters.additionalProperties, false)
+})
+
+check("registro: consultar_puntos_reloj es lectura sin parámetros", () => {
+  const tool = ASSISTANT_TOOLS.find((t) => t.function.name === "consultar_puntos_reloj")
+  assert.deepEqual(tool.function.parameters.required, undefined)
+  assert.deepEqual(tool.function.parameters.properties, {})
+  assert.equal(tool.function.parameters.additionalProperties, false)
 })
 
 /* -------------------------------- constantes ------------------------------- */
