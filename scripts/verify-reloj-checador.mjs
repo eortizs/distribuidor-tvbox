@@ -12,9 +12,14 @@
  *   3. Únicos parciales: UN registro por (tenant, token, phone) y dedupe de
  *      redelivery por `message_id` (23505 en duplicado directo; el INSERT del
  *      repositorio con ON CONFLICT DO NOTHING devuelve 0 filas).
- *   4. CHECK de coherencia: `metodo='qr'` exige token y viceversa (23514).
- *   5. Trigger `set_tenant_id`: la fila nace con el tenant del contexto.
- *   6. Poda fail-closed (`podar_reloj_tokens` / `podar_reloj_registros`
+ *   4. CHECK de coherencia: `metodo='qr'` exige token y viceversa (23514);
+ *      `metodo IN ('qr','ubicacion','manual')`;
+ *      `(metodo='manual') = (motivo_manual IS NOT NULL)` con 1–200 chars;
+ *      `radio_m` del punto entre 10 y 5000 (default 150).
+ *   5. Geocerca: `distancia_m`/`radio_aplicado_m`/`precision_m` persisten y
+ *      el INSERT manual (token NULL, motivo, registrado_por) pasa.
+ *   6. Trigger `set_tenant_id`: la fila nace con el tenant del contexto.
+ *   7. Poda fail-closed (`podar_reloj_tokens` / `podar_reloj_registros`
  *      devuelven 0 y no borran sin contexto) y poda real en contexto de
  *      tenant (tokens expirados; registros más allá del tope).
  *
@@ -110,7 +115,8 @@ try {
   }
 
   const usuario = await app.query(
-    "SELECT id::text AS id FROM users WHERE tenant_id = $1::uuid LIMIT 1",
+    `SELECT id::text AS id FROM users WHERE tenant_id = $1::uuid
+     ORDER BY (whatsapp_phone IS NOT NULL) DESC, created_at ASC LIMIT 1`,
     [LEGACY]
   )
   if (!usuario.rows[0]) throw new Error("No hay usuario en el tenant legado para la aserción")
@@ -119,7 +125,7 @@ try {
   const punto = await app.query(
     `INSERT INTO reloj_puntos_acceso (codigo, nombre, lat, lng, activo, created_by, updated_by)
      VALUES ($1, $2, $3, $4, true, $5::uuid, $5::uuid)
-     RETURNING id, tenant_id::text AS tenant`,
+     RETURNING id, tenant_id::text AS tenant, radio_m`,
     ["Zz9TeS", "Punto de verificación", 19.4, -99.1, userId]
   )
   const puntoId = punto.rows[0].id
@@ -128,6 +134,22 @@ try {
   } else {
     ok("el trigger rellena tenant_id del punto desde el contexto")
   }
+  if (Number(punto.rows[0].radio_m) !== 150) {
+    fail(`el radio por omisión del punto es ${punto.rows[0].radio_m} (debe ser 150)`)
+  } else {
+    ok("radio_m por omisión del punto es 150 (geocerca)")
+  }
+
+  await expectError(
+    "punto con radio fuera de rango (9) rechazado (23514)",
+    () =>
+      app.query(
+        `INSERT INTO reloj_puntos_acceso (codigo, nombre, lat, lng, radio_m, activo, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, 9, true, $5::uuid, $5::uuid)`,
+        ["Zz9TeR", "Punto radio chico", 19.4, -99.1, userId]
+      ),
+    "23514"
+  )
 
   const token = await app.query(
     `INSERT INTO reloj_tokens (punto_acceso_id, token, expira_at)
@@ -148,9 +170,11 @@ try {
     return app.query(
       `INSERT INTO reloj_registros
          (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone,
-          push_name, username, lat, lng, message_id, registrado_at)
+          push_name, username, lat, lng, message_id, registrado_at,
+          precision_m, distancia_m, radio_aplicado_m, motivo_manual,
+          registrado_por)
        VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11,
-               coalesce($12::timestamptz, now()))
+               coalesce($12::timestamptz, now()), $13, $14, $15, $16, $17::uuid)
        RETURNING id, tenant_id::text AS tenant`,
       [
         conToken === null ? null : puntoId,
@@ -165,6 +189,11 @@ try {
         -99.1,
         mensaje,
         extra.registrado_at ?? null,
+        extra.precision_m ?? null,
+        extra.distancia_m ?? null,
+        extra.radio_aplicado_m ?? null,
+        extra.motivo_manual ?? null,
+        extra.registrado_por ?? null,
       ]
     )
   }
@@ -266,6 +295,96 @@ try {
     "23514"
   )
 
+  // ---------- Doble factor: valores de metodo, motivo↔método y geocerca ----
+  const geocerca = await registro({
+    token: "Geo12xYzLoca",
+    message_id: "reloj-verify-geo",
+    precision_m: 12,
+    distancia_m: 47,
+    radio_aplicado_m: 150,
+  })
+  const leida = await app.query(
+    `SELECT precision_m, distancia_m, radio_aplicado_m
+       FROM reloj_registros WHERE id = $1::uuid`,
+    [geocerca.rows[0].id]
+  )
+  if (
+    Number(leida.rows[0]?.precision_m) !== 12 ||
+    Number(leida.rows[0]?.distancia_m) !== 47 ||
+    Number(leida.rows[0]?.radio_aplicado_m) !== 150
+  ) {
+    fail("las columnas de geocerca (precision/distancia/radio) no persisten")
+  } else {
+    ok("el registro QR guarda precision_m, distancia_m y radio_aplicado_m")
+  }
+
+  await expectError(
+    "metodo='qr' con motivo_manual rechazado (23514)",
+    () =>
+      registro({
+        token: "QrConMotivo1",
+        message_id: "reloj-verify-qr-motivo",
+        motivo_manual: "no procede",
+      }),
+    "23514"
+  )
+  await expectError(
+    "metodo='manual' sin motivo rechazado (23514)",
+    () =>
+      registro({
+        token: null,
+        metodo: "manual",
+      }),
+    "23514"
+  )
+  await expectError(
+    "motivo_manual de 201 caracteres rechazado (23514)",
+    () =>
+      registro({
+        token: null,
+        metodo: "manual",
+        motivo_manual: "A".repeat(201),
+      }),
+    "23514"
+  )
+  // El INSERT manual ESPEJO del repositorio (`registrarManual`): SELECT con
+  // el WhatsApp del trabajador, motivo ya validado (el borde de la ruta
+  // recorta), autor y SIN token/coords.
+  const manual = await app.query(
+    `INSERT INTO reloj_registros
+       (punto_acceso_id, metodo, token, user_id, phone, motivo_manual,
+        registrado_por)
+     SELECT $1::uuid, 'manual', NULL, $2::uuid, u.whatsapp_phone, $3, $4::uuid
+       FROM users u
+      WHERE u.id = $2::uuid AND u.whatsapp_phone IS NOT NULL
+     RETURNING id, registrado_at`,
+    [puntoId, userId, "Se le olvidó el teléfono", userId]
+  )
+  const manualLeido = await app.query(
+    `SELECT motivo_manual, registrado_por::text AS autor, token, lat, lng,
+            phone
+       FROM reloj_registros WHERE id = $1::uuid`,
+    [manual.rows[0].id]
+  )
+  const manualFila = manualLeido.rows[0]
+  if (
+    manualFila?.motivo_manual !== "Se le olvidó el teléfono" ||
+    manualFila?.autor !== userId ||
+    manualFila?.token !== null ||
+    manualFila?.lat !== null ||
+    manualFila?.lng !== null ||
+    manualFila?.phone === null
+  ) {
+    fail(`el registro manual no quedó como debe: ${JSON.stringify(manualFila)}`)
+  } else {
+    ok("el INSERT manual pasa con motivo, autor, WhatsApp del trabajador y sin token/coords")
+  }
+  // La fila más reciente (para la aserción de poda de más abajo): el manual
+  // y la geocerca nacen con now(); gana el orden (registrado_at, id) REAL.
+  const esperadaRestante = await app.query(
+    "SELECT id::text AS id FROM reloj_registros ORDER BY registrado_at DESC, id DESC LIMIT 1"
+  )
+
   // ---------- Poda de tokens ----------
   await app.query(
     `INSERT INTO reloj_tokens (punto_acceso_id, token, expira_at)
@@ -301,7 +420,7 @@ try {
   const restantes = await app.query("SELECT id::text AS id FROM reloj_registros")
   if (
     Number(restantes.rows.length) !== 1 ||
-    restantes.rows[0]?.id !== conConflicto.rows[0].id
+    restantes.rows[0]?.id !== esperadaRestante.rows[0]?.id
   ) {
     fail("tras podar con tope 1 no queda exactamente el registro más reciente")
   } else {

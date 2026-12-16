@@ -13,6 +13,7 @@ import {
   PlusIcon,
   QrCodeIcon,
   SearchIcon,
+  UserPlusIcon,
   XIcon,
 } from "lucide-react"
 
@@ -60,15 +61,12 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from "@/components/ui/tabs"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 import {
   RELOJ_LISTA_DEFAULT,
+  RELOJ_RADIO_DEFAULT_M,
   TEXTO_ENLACE_SIN_COORDENADAS,
   enlaceMapaReloj,
   esEnlaceCortoMapa,
@@ -92,10 +90,19 @@ export interface PuntoView {
   nombre: string
   lat: number | null
   lng: number | null
+  radioM: number
   activo: boolean
   version: number
   createdAt: string
   updatedAt: string
+}
+
+/** Trabajador del diálogo de registro manual (cuentas con WhatsApp). */
+export interface TrabajadorView {
+  id: string
+  username: string
+  nombre: string | null
+  whatsappPhone: string
 }
 
 interface Props {
@@ -188,6 +195,7 @@ export function RelojChecadorView({
   const [nombrePunto, setNombrePunto] = React.useState("")
   const [latPunto, setLatPunto] = React.useState("")
   const [lngPunto, setLngPunto] = React.useState("")
+  const [radioPunto, setRadioPunto] = React.useState(String(RELOJ_RADIO_DEFAULT_M))
   const [activoPunto, setActivoPunto] = React.useState(true)
   const [errorPunto, setErrorPunto] = React.useState<Aviso>(null)
   const [guardandoPunto, setGuardandoPunto] = React.useState(false)
@@ -205,6 +213,7 @@ export function RelojChecadorView({
     setNombrePunto("")
     setLatPunto("")
     setLngPunto("")
+    setRadioPunto(String(RELOJ_RADIO_DEFAULT_M))
     setActivoPunto(true)
     setErrorPunto(null)
     setEnlaceMapa("")
@@ -218,6 +227,7 @@ export function RelojChecadorView({
     setNombrePunto(punto.nombre)
     setLatPunto(punto.lat === null ? "" : String(punto.lat))
     setLngPunto(punto.lng === null ? "" : String(punto.lng))
+    setRadioPunto(String(punto.radioM))
     setActivoPunto(punto.activo)
     setErrorPunto(null)
     setEnlaceMapa("")
@@ -322,10 +332,12 @@ export function RelojChecadorView({
   const guardarPunto = async () => {
     const lat = latPunto.trim() === "" ? null : Number(latPunto.trim())
     const lng = lngPunto.trim() === "" ? null : Number(lngPunto.trim())
+    const radioCrudo = Number(radioPunto.trim())
     const cuerpo = {
       nombre: nombrePunto,
       lat,
       lng,
+      radioM: Number.isFinite(radioCrudo) && radioPunto.trim() !== "" ? radioCrudo : RELOJ_RADIO_DEFAULT_M,
       activo: activoPunto,
       ...(puntoEditado ? { version: puntoEditado.version } : {}),
     }
@@ -461,6 +473,83 @@ export function RelojChecadorView({
       ? `La bitácora está cerca de su límite (${totalTenantEstado.toLocaleString("es-MX")} de 250,000 registros); los más viejos se irán borrando. Descarga el PDF antes de que se pierdan.`
       : null
 
+  /* ------------------------ registro manual (dueño) ----------------------- */
+
+  const [sheetManual, setSheetManual] = React.useState(false)
+  const [trabajadores, setTrabajadores] = React.useState<TrabajadorView[] | null>(null)
+  const [trabajadoresCargando, setTrabajadoresCargando] = React.useState(false)
+  const [trabajadorId, setTrabajadorId] = React.useState("")
+  const [puntoManualId, setPuntoManualId] = React.useState("")
+  const [motivoManual, setMotivoManual] = React.useState("")
+  const [errorManual, setErrorManual] = React.useState<Aviso>(null)
+  const [guardandoManual, setGuardandoManual] = React.useState(false)
+
+  const abrirRegistroManual = () => {
+    setTrabajadorId("")
+    setPuntoManualId("")
+    setMotivoManual("")
+    setErrorManual(null)
+    setTrabajadores(null)
+    setSheetManual(true)
+    setTrabajadoresCargando(true)
+    fetch("/api/reloj-checador/trabajadores", { cache: "no-store" })
+      .then(async (res) => {
+        const json = (await res.json()) as {
+          ok: boolean
+          data?: { items: TrabajadorView[] }
+        }
+        if (!res.ok || !json.ok || !json.data) throw new Error("fallo")
+        setTrabajadores(json.data.items)
+      })
+      .catch(() => {
+        setTrabajadores([])
+        toast.error("No se pudo cargar la lista de trabajadores.")
+      })
+      .finally(() => setTrabajadoresCargando(false))
+  }
+
+  const guardarRegistroManual = async () => {
+    const motivoLimpio = motivoManual.trim()
+    setErrorManual(null)
+    if (trabajadorId === "" || puntoManualId === "") {
+      setErrorManual({ texto: "Elige el trabajador y el punto de acceso." })
+      return
+    }
+    if (motivoLimpio.length < 1 || motivoLimpio.length > 200) {
+      setErrorManual({ texto: "Escribe el motivo (obligatorio, hasta 200 caracteres)." })
+      return
+    }
+    setGuardandoManual(true)
+    try {
+      const res = await fetch("/api/reloj-checador/registro-manual", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: trabajadorId,
+          puntoId: puntoManualId,
+          motivo: motivoLimpio,
+        }),
+      })
+      const json = (await res.json()) as {
+        ok: boolean
+        error?: { message: string }
+        data?: { folio: string }
+      }
+      if (!res.ok || !json.ok || !json.data) {
+        setErrorManual({ texto: json.error?.message ?? "No se pudo registrar el acceso." })
+        return
+      }
+      toast.success(`Acceso registrado (folio ${json.data.folio}).`)
+      setSheetManual(false)
+    } catch {
+      setErrorManual({ texto: "No se pudo registrar; revisa tu conexión." })
+    } finally {
+      setGuardandoManual(false)
+    }
+  }
+
+  const puntosActivosManual = puntosSeguros.filter((punto) => punto.activo)
+
   return (
     <div className="flex w-full flex-col gap-4">
       <div className="flex items-center gap-2">
@@ -470,11 +559,12 @@ export function RelojChecadorView({
         <InfoHint label="Más información sobre el reloj checador" titulo="Reloj checador">
           Pon un punto de acceso en la entrada y abre su pantalla en una
           tablet o monitor: el QR se renueva cada 30 segundos. Los
-          trabajadores lo fotografían por WhatsApp al chat del agente y el
-          acceso queda registrado con fecha y hora. La ubicación que un
-          trabajador envíe por WhatsApp también deja registro. Cada teléfono
-          registra una vez por código y con al menos un minuto entre
-          registros.
+          trabajadores lo fotografían por WhatsApp al chat del agente y
+          confirman su ubicación EN TIEMPO REAL: el servidor valida que están
+          dentro del radio del punto y registra el acceso. Cada teléfono
+          registra una vez por código, con al menos un minuto entre
+          registros. Si un trabajador no puede compartir su ubicación, puedes
+          registrarlo a mano con el botón «Registrar manualmente».
         </InfoHint>
       </div>
 
@@ -521,9 +611,9 @@ export function RelojChecadorView({
                 </EmptyMedia>
                 <EmptyTitle>Sin puntos de acceso</EmptyTitle>
                 <EmptyDescription>
-                  Crea el punto de la entrada (por ejemplo «Recepción»), abre
-                  su pantalla en una tablet o monitor y los trabajadores
-                  fotografían su QR por WhatsApp.
+                  Crea el punto de la entrada (por ejemplo «Recepción») con su
+                  enlace de Google Maps, abre su pantalla en una tablet o
+                  monitor y los trabajadores fotografían su QR por WhatsApp.
                 </EmptyDescription>
               </EmptyHeader>
               {esPropietario ? (
@@ -558,6 +648,7 @@ export function RelojChecadorView({
                       </div>
                       <div className="text-muted-foreground text-sm">
                         Código <span className="font-mono">{punto.codigo}</span>
+                        {" · "}Radio {punto.radioM} m
                         {enlace ? (
                           <>
                             {" · "}
@@ -637,14 +728,21 @@ export function RelojChecadorView({
               ) : null}
             </InputGroup>
             {esPropietario ? (
-              <Button
-                size="lg"
-                variant="outline"
-                render={<a href={urlPdf} />}
-              >
-                <DownloadIcon aria-hidden="true" />
-                PDF
-              </Button>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <Button size="lg" variant="outline" onClick={abrirRegistroManual}>
+                  <UserPlusIcon aria-hidden="true" />
+                  <span className="hidden sm:inline">Registrar manualmente</span>
+                  <span className="sm:hidden">Manual</span>
+                </Button>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  render={<a href={urlPdf} />}
+                >
+                  <DownloadIcon aria-hidden="true" />
+                  PDF
+                </Button>
+              </div>
             ) : null}
           </div>
 
@@ -714,6 +812,7 @@ export function RelojChecadorView({
                   { value: "all", label: "Todos" },
                   { value: "qr", label: "QR" },
                   { value: "ubicacion", label: "Ubicación" },
+                  { value: "manual", label: "Manual" },
                 ]}
               >
                 <SelectTrigger aria-label="Filtrar por método">
@@ -723,6 +822,7 @@ export function RelojChecadorView({
                   <SelectItem value="all">Todos</SelectItem>
                   <SelectItem value="qr">QR</SelectItem>
                   <SelectItem value="ubicacion">Ubicación</SelectItem>
+                  <SelectItem value="manual">Manual</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -790,6 +890,10 @@ export function RelojChecadorView({
                       : fila.origenCoordenadas === "trabajador"
                         ? "trabajador"
                         : null
+                  const distancia =
+                    fila.distanciaM !== null ? ` · a ${Math.round(fila.distanciaM)} m` : ""
+                  const precision =
+                    fila.precisionM !== null ? ` (±${Math.round(fila.precisionM)} m GPS)` : ""
                   return (
                     <li
                       key={fila.id}
@@ -799,7 +903,15 @@ export function RelojChecadorView({
                         <span className="text-sm font-medium">
                           {fila.fechaCdmx} · {fila.horaCdmx}
                         </span>
-                        <Badge variant={fila.metodo === "qr" ? "info-light" : "secondary"}>
+                        <Badge
+                          variant={
+                            fila.metodo === "qr"
+                              ? "info-light"
+                              : fila.metodo === "manual"
+                                ? "warning-light"
+                                : "secondary"
+                          }
+                        >
                           {metodoEtiqueta(fila.metodo)}
                         </Badge>
                       </div>
@@ -810,9 +922,14 @@ export function RelojChecadorView({
                         ) : null}
                       </div>
                       <div className="text-muted-foreground text-sm break-words">
-                        {fila.puntoNombre ?? "Ubicación libre"}
+                        {fila.puntoNombre ?? (fila.metodo === "ubicacion" ? "Ubicación libre" : "—")}
                         {fila.metodo === "qr" ? ` · folio ${fila.folio}` : ""}
                       </div>
+                      {fila.motivoManual ? (
+                        <div className="text-muted-foreground text-sm break-words">
+                          Motivo: {fila.motivoManual}
+                        </div>
+                      ) : null}
                       <div className="text-muted-foreground text-sm">
                         {fila.telefonoVisible}
                         {enlace ? (
@@ -831,6 +948,8 @@ export function RelojChecadorView({
                             </a>
                           </>
                         ) : null}
+                        {distancia}
+                        {precision}
                       </div>
                     </li>
                   )
@@ -868,8 +987,8 @@ export function RelojChecadorView({
             </SheetTitle>
             <SheetDescription>
               {puntoEditado
-                ? "Actualiza el nombre, la ubicación o el estado del punto."
-                : "Nombra el punto (por ejemplo «Recepción») y pega su enlace de Google Maps para llenar las coordenadas solas."}
+                ? "Actualiza el nombre, la ubicación, el radio o el estado del punto."
+                : "Nombra el punto (por ejemplo «Recepción») y pega su enlace de Google Maps: las coordenadas son obligatorias para poder validar la ubicación de los trabajadores."}
             </SheetDescription>
           </SheetHeader>
 
@@ -891,8 +1010,7 @@ export function RelojChecadorView({
             </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="reloj-punto-enlace">
-                Enlace de Google Maps{" "}
-                <span className="text-muted-foreground font-normal">(opcional)</span>
+                Enlace de Google Maps
               </Label>
               <div className="relative">
                 <Input
@@ -923,12 +1041,13 @@ export function RelojChecadorView({
                 <span className="text-muted-foreground text-xs">
                   Compartir → Copiar enlace en Google Maps: la latitud y
                   longitud se llenan solas; también puedes escribirlas abajo.
+                  Sin coordenadas el punto no puede registrar accesos.
                 </span>
               )}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1">
-                <Label htmlFor="reloj-punto-lat">Latitud</Label>
+                <Label htmlFor="reloj-punto-lat">Latitud (obligatoria)</Label>
                 <Input
                   id="reloj-punto-lat"
                   inputMode="decimal"
@@ -938,7 +1057,7 @@ export function RelojChecadorView({
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <Label htmlFor="reloj-punto-lng">Longitud</Label>
+                <Label htmlFor="reloj-punto-lng">Longitud (obligatoria)</Label>
                 <Input
                   id="reloj-punto-lng"
                   inputMode="decimal"
@@ -947,6 +1066,20 @@ export function RelojChecadorView({
                   onChange={(evento) => setLngPunto(evento.target.value)}
                 />
               </div>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="reloj-punto-radio">Radio en metros</Label>
+              <Input
+                id="reloj-punto-radio"
+                inputMode="numeric"
+                placeholder="150"
+                value={radioPunto}
+                onChange={(evento) => setRadioPunto(evento.target.value)}
+              />
+              <span className="text-muted-foreground text-xs">
+                Distancia máxima del punto para validar al trabajador (10 a
+                5000 m); la precisión del GPS suma tolerancia hasta 100 m.
+              </span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-col">
@@ -968,7 +1101,12 @@ export function RelojChecadorView({
               size="lg"
               className="w-full"
               onClick={() => void guardarPunto()}
-              disabled={guardandoPunto || nombrePunto.trim().length === 0}
+              disabled={
+                guardandoPunto ||
+                nombrePunto.trim().length === 0 ||
+                latPunto.trim().length === 0 ||
+                lngPunto.trim().length === 0
+              }
             >
               {guardandoPunto ? (
                 <>
@@ -979,6 +1117,124 @@ export function RelojChecadorView({
                 "Guardar cambios"
               ) : (
                 "Crear punto"
+              )}
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* --------------------- Sheet de registro manual ----------------------- */}
+      <Sheet
+        open={sheetManual}
+        onOpenChange={(abierto) => {
+          if (!abierto) setSheetManual(false)
+        }}
+      >
+        <SheetContent side="bottom" className="mx-auto max-w-lg gap-0 rounded-t-xl">
+          <SheetHeader className="pr-12">
+            <SheetTitle>Registrar manualmente</SheetTitle>
+            <SheetDescription>
+              Para los casos sin GPS: deja constancia del acceso de un
+              trabajador en un punto con el motivo de por qué se registra a
+              mano.
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="flex max-h-[70dvh] flex-col gap-4 overflow-y-auto px-4 pb-2">
+            {errorManual ? (
+              <Alert variant="destructive">
+                <AlertDescription>{errorManual.texto}</AlertDescription>
+              </Alert>
+            ) : null}
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="reloj-manual-trabajador">Trabajador</Label>
+              <Select
+                value={trabajadorId === "" ? null : trabajadorId}
+                onValueChange={(valor) => setTrabajadorId(valor ?? "")}
+                items={(trabajadores ?? []).map((t) => ({
+                  value: t.id,
+                  label: t.nombre ? `${t.nombre} (${t.username})` : t.username,
+                }))}
+              >
+                <SelectTrigger id="reloj-manual-trabajador" aria-label="Elegir trabajador">
+                  <SelectValue
+                    placeholder={
+                      trabajadoresCargando ? "Cargando…" : "Elegir trabajador…"
+                    }
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  {(trabajadores ?? []).map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.nombre ? `${t.nombre} (${t.username})` : t.username}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {trabajadores !== null && trabajadores.length === 0 ? (
+                <span className="text-destructive text-xs">
+                  Ninguna cuenta del negocio tiene WhatsApp registrado.
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="reloj-manual-punto">Punto de acceso</Label>
+              <Select
+                value={puntoManualId === "" ? null : puntoManualId}
+                onValueChange={(valor) => setPuntoManualId(valor ?? "")}
+                items={puntosActivosManual.map((punto) => ({
+                  value: punto.id,
+                  label: punto.nombre,
+                }))}
+              >
+                <SelectTrigger id="reloj-manual-punto" aria-label="Elegir punto de acceso">
+                  <SelectValue placeholder="Elegir punto…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {puntosActivosManual.map((punto) => (
+                    <SelectItem key={punto.id} value={punto.id}>
+                      {punto.nombre}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="reloj-manual-motivo">Motivo (obligatorio)</Label>
+              <Textarea
+                id="reloj-manual-motivo"
+                value={motivoManual}
+                maxLength={200}
+                rows={3}
+                placeholder="Ej. Se le olvidó el teléfono; lo confirma el encargado de turno."
+                onChange={(evento) => setMotivoManual(evento.target.value)}
+              />
+              <span className="text-muted-foreground text-xs">
+                {motivoManual.trim().length}/200
+              </span>
+            </div>
+          </div>
+
+          <SheetFooter className="flex-col gap-2">
+            <Button
+              size="lg"
+              className="w-full"
+              onClick={() => void guardarRegistroManual()}
+              disabled={
+                guardandoManual ||
+                trabajadoresCargando ||
+                trabajadorId === "" ||
+                puntoManualId === "" ||
+                motivoManual.trim().length === 0
+              }
+            >
+              {guardandoManual ? (
+                <>
+                  <Spinner aria-hidden="true" />
+                  Registrando…
+                </>
+              ) : (
+                "Registrar acceso"
               )}
             </Button>
           </SheetFooter>

@@ -2,6 +2,7 @@
  * Dominio puro del módulo «Reloj checador» (`/modulos/reloj-checador`):
  * tokens opacos de 12 caracteres para el QR de punto de acceso, clasificación
  * del contenido de un QR fotografiado por WhatsApp (reloj / generador / ajeno),
+ * geocerca del doble factor (distancia haversine + tolerancia por precisión),
  * textos deterministas de respuesta al trabajador, filtros de la bitácora y
  * la forma de fila que viaja a la UI y al PDF.
  *
@@ -21,8 +22,35 @@ export const RELOJ_TOKEN_LONGITUD = 12
 /** Cadencia de rotación del QR en la pantalla del punto. */
 export const RELOJ_ROTACION_MS = 30_000
 
-/** Vigencia de un token emitido (10 minutos). */
-export const RELOJ_VIGENCIA_MS = 600_000
+/** Vigencia de un token emitido (5 minutos; la rotación sigue en 30 s). */
+export const RELOJ_VIGENCIA_MS = 300_000
+
+/** Radio de la geocerca por defecto de un punto de acceso (metros). */
+export const RELOJ_RADIO_DEFAULT_M = 150
+
+/** Radio mínimo configurable de un punto de acceso (metros). */
+export const RELOJ_RADIO_MIN_M = 10
+
+/** Radio máximo configurable de un punto de acceso (metros). */
+export const RELOJ_RADIO_MAX_M = 5000
+
+/**
+ * Antigüedad máxima de la ubicación EN VIVO de un trabajador para que cuente
+ * como factor de sesión al registrar por QR (15 minutos).
+ */
+export const RELOJ_UBICACION_VIGENCIA_MS = 900_000
+
+/** Tope de la precisión del GPS que la tolerancia de la geocerca suma. */
+export const RELOJ_PRECISION_TOPE_M = 100
+
+/** Umbral informativo de «precisión baja» del GPS (no rechaza). */
+export const RELOJ_PRECISION_BAJA_M = 50
+
+/** TTL de un pendiente «foto enviada, falta ubicación» en memoria. */
+export const RELOJ_PENDIENTE_MS = 180_000
+
+/** Tope de pendientes en memoria (evicción del más viejo). */
+export const RELOJ_PENDIENTES_MAX = 500
 
 /**
  * Un token emitido hace MENOS de esto se reutiliza en la siguiente petición
@@ -73,7 +101,7 @@ export const RELOJ_TZ = "America/Mexico_City"
 /** Nombre de reserva cuando WhatsApp y el perfil no traen nombre. */
 export const RELOJ_NOMBRE_SIN_RESERVA = "Sin nombre"
 
-export type MetodoRegistro = "qr" | "ubicacion"
+export type MetodoRegistro = "qr" | "ubicacion" | "manual"
 
 /* ------------------------- tokens y clasificación ------------------------- */
 
@@ -370,8 +398,8 @@ export function normalizarFiltrosBitacora(raw: {
   let metodo: MetodoRegistro | null = null
   const metodoCrudo = texto(raw.metodo)
   if (metodoCrudo.length > 0 && metodoCrudo !== "all") {
-    if (metodoCrudo !== "qr" && metodoCrudo !== "ubicacion") {
-      return { ok: false, error: "El método indicado no es válido (qr o ubicacion)." }
+    if (metodoCrudo !== "qr" && metodoCrudo !== "ubicacion" && metodoCrudo !== "manual") {
+      return { ok: false, error: "El método indicado no es válido (qr, ubicacion o manual)." }
     }
     metodo = metodoCrudo
   }
@@ -392,8 +420,9 @@ export function normalizarFiltrosBitacora(raw: {
 
 export interface PuntoInputValido {
   nombre: string
-  lat: number | null
-  lng: number | null
+  lat: number
+  lng: number
+  radioM: number
   activo: boolean
 }
 
@@ -402,13 +431,16 @@ export type ResultadoPunto =
   | { ok: false; code: string; error: string }
 
 /**
- * Valida la forma de un punto de acceso: nombre 1–80, coordenadas ambas o
- * ninguna y dentro de rango, `activo` booleano (default true).
+ * Valida la forma de un punto de acceso: nombre 1–80, COORDENADAS
+ * OBLIGATORIAS (ambas, en rango y no el marcador (0,0) — sin ellas el punto
+ * no puede registrar: fail-closed) y `radioM` entero entre 10 y 5000
+ * (default 150). `activo` booleano (default true).
  */
 export function validarPuntoInput(raw: {
   nombre?: unknown
   lat?: unknown
   lng?: unknown
+  radioM?: unknown
   activo?: unknown
 }): ResultadoPunto {
   const nombre =
@@ -427,21 +459,141 @@ export function validarPuntoInput(raw: {
     typeof valor === "number" && Number.isFinite(valor) ? valor : null
   const lat = numero(raw.lat)
   const lng = numero(raw.lng)
-  if ((lat === null) !== (lng === null)) {
+  if (lat === null || lng === null) {
+    if (lat === null && lng === null) {
+      return {
+        ok: false,
+        code: "coordenadas_requeridas",
+        error:
+          "Las coordenadas del punto son obligatorias: pega el enlace de Google Maps o escribe latitud y longitud.",
+      }
+    }
     return {
       ok: false,
       code: "coordenadas_incompletas",
-      error: "Las coordenadas deben incluir latitud y longitud, o ninguna.",
+      error: "Las coordenadas deben incluir latitud y longitud.",
     }
   }
-  if (lat !== null && (lat < -90 || lat > 90)) {
+  if (lat < -90 || lat > 90) {
     return { ok: false, code: "lat_invalida", error: "La latitud está fuera de rango (-90 a 90)." }
   }
-  if (lng !== null && (lng < -180 || lng > 180)) {
+  if (lng < -180 || lng > 180) {
     return { ok: false, code: "lng_invalido", error: "La longitud está fuera de rango (-180 a 180)." }
   }
+  if (lat === 0 && lng === 0) {
+    return {
+      ok: false,
+      code: "coordenadas_invalidas",
+      error: "Las coordenadas (0, 0) no son una ubicación real; revisa el enlace de Google Maps.",
+    }
+  }
+  const radioCrudo = raw.radioM === undefined ? RELOJ_RADIO_DEFAULT_M : raw.radioM
+  const radio =
+    typeof radioCrudo === "number" && Number.isFinite(radioCrudo) ? radioCrudo : null
+  if (radio === null || !Number.isInteger(radio)) {
+    return {
+      ok: false,
+      code: "radio_invalido",
+      error: `El radio debe ser un número entero de metros entre ${RELOJ_RADIO_MIN_M} y ${RELOJ_RADIO_MAX_M}.`,
+    }
+  }
+  if (radio < RELOJ_RADIO_MIN_M || radio > RELOJ_RADIO_MAX_M) {
+    return {
+      ok: false,
+      code: "radio_invalido",
+      error: `El radio debe estar entre ${RELOJ_RADIO_MIN_M} y ${RELOJ_RADIO_MAX_M} metros.`,
+    }
+  }
   const activo = raw.activo === undefined ? true : raw.activo === true
-  return { ok: true, punto: { nombre, lat, lng, activo } }
+  return { ok: true, punto: { nombre, lat, lng, radioM: radio, activo } }
+}
+
+/* ------------------------------- geocerca --------------------------------- */
+
+const RADIO_TIERRA_M = 6_371_000
+
+/**
+ * Distancia haversine entre dos coordenadas en METROS ENTEROS (misma
+ * pareja = 0). La redondez a metros es la unidad natural del registro:
+ * la bitácora y los textos del bot citan «a N m».
+ */
+export function distanciaMetros(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const aRad = Math.PI / 180
+  const dLat = (lat2 - lat1) * aRad
+  const dLng = (lng2 - lng1) * aRad
+  const sinLat = Math.sin(dLat / 2)
+  const sinLng = Math.sin(dLng / 2)
+  const h =
+    sinLat * sinLat +
+    Math.cos(lat1 * aRad) * Math.cos(lat2 * aRad) * sinLng * sinLng
+  const metros = 2 * RADIO_TIERRA_M * Math.asin(Math.min(1, Math.sqrt(h)))
+  return Math.round(metros)
+}
+
+export interface ResultadoGeocerca {
+  ok: boolean
+  distanciaM: number
+  /** radioM + precisión del GPS topada a RELOJ_PRECISION_TOPE_M. */
+  toleranciaM: number
+  /** GPS con más de RELOJ_PRECISION_BAJA_M de margen (informativo). */
+  precisionBaja: boolean
+}
+
+/**
+ * Evalúa la geocerca de un punto: el registro pasa si la distancia del
+ * trabajador cabe en `radioM + min(precisionM ?? 0, RELOJ_PRECISION_TOPE_M)`.
+ * La precisión del GPS suma tolerancia (bajo techo el punto puede flotar)
+ * con un tope duro para que un GPS pésimo no valide un lugar lejano;
+ * `precisionBaja` es solo informativa, jamás rechaza.
+ */
+export function evaluarGeocerca(input: {
+  distanciaM: number
+  radioM: number
+  precisionM?: number | null
+}): ResultadoGeocerca {
+  const precision =
+    typeof input.precisionM === "number" && Number.isFinite(input.precisionM) && input.precisionM > 0
+      ? input.precisionM
+      : 0
+  const toleranciaM = input.radioM + Math.min(precision, RELOJ_PRECISION_TOPE_M)
+  return {
+    ok: input.distanciaM <= toleranciaM,
+    distanciaM: input.distanciaM,
+    toleranciaM,
+    precisionBaja: precision > RELOJ_PRECISION_BAJA_M,
+  }
+}
+
+export type ResultadoMotivo =
+  | { ok: true; motivo: string }
+  | { ok: false; code: string; error: string }
+
+/**
+ * Motivo del registro MANUAL del propietario: obligatorio, 1–200 caracteres
+ * (el CHECK de la base compara `char_length(btrim(...))`, misma regla aquí).
+ */
+export function validarMotivoManual(raw: unknown): ResultadoMotivo {
+  const motivo = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : ""
+  if (motivo.length < 1) {
+    return {
+      ok: false,
+      code: "motivo_requerido",
+      error: "Escribe el motivo del registro manual (obligatorio).",
+    }
+  }
+  if (motivo.length > 200) {
+    return {
+      ok: false,
+      code: "motivo_largo",
+      error: "El motivo no puede exceder 200 caracteres.",
+    }
+  }
+  return { ok: true, motivo }
 }
 
 /* --------------------------------- textos --------------------------------- */
@@ -465,7 +617,7 @@ export function nombreVisibleReloj(input: {
 }
 
 export function metodoEtiqueta(metodo: MetodoRegistro): string {
-  return metodo === "qr" ? "QR" : "Ubicación"
+  return metodo === "qr" ? "QR" : metodo === "manual" ? "Manual" : "Ubicación"
 }
 
 /** Texto de confirmación de un registro por QR (sin aviso CANCELAR). */
@@ -474,20 +626,16 @@ export function textoRegistroQr(input: {
   punto: string
   fechaIso: string
   folio: string
+  distanciaM?: number | null
 }): string {
-  return `Registro de acceso: ${input.nombre} en ${input.punto} — ${fechaHoraCdmx(input.fechaIso)}. Folio ${input.folio}.`
+  const distancia =
+    typeof input.distanciaM === "number" && Number.isFinite(input.distanciaM)
+      ? ` a ${Math.round(input.distanciaM)} m del punto`
+      : ""
+  return `Registro de acceso: ${input.nombre} en ${input.punto}${distancia} — ${fechaHoraCdmx(input.fechaIso)}. Folio ${input.folio}.`
 }
 
-/** Texto de confirmación de un registro por ubicación (sin aviso CANCELAR). */
-export function textoRegistroUbicacion(input: {
-  nombre: string
-  fechaIso: string
-  folio: string
-}): string {
-  return `Registro de acceso por ubicación: ${input.nombre} — ${fechaHoraCdmx(input.fechaIso)}. Folio ${input.folio}.`
-}
-
-/** El código fotografiado ya venció (el QR de la pantalla rotó hace más de 10 min). */
+/** El código fotografiado ya venció (el QR de la pantalla rotó hace más de 5 min). */
 export const TEXTO_TOKEN_VENCIDO =
   "El código ya no está vigente. Pide que actualicen el QR de la pantalla del punto de acceso e inténtalo de nuevo."
 
@@ -510,6 +658,42 @@ export const TEXTO_QR_AJENO =
 /** El punto de acceso del código fue desactivado. */
 export const TEXTO_PUNTO_INACTIVO =
   "El punto de acceso de este código está desactivado. Consulta con el encargado del negocio."
+
+/** El punto del código no tiene coordenadas configuradas: no puede registrar. */
+export const TEXTO_PUNTO_SIN_COORDENADAS =
+  "Este punto de acceso aún no tiene ubicación configurada, así que no puede registrar accesos. Avisa al encargado del negocio para que la configure en el panel."
+
+/** El trabajador está dentro del punto pero FUERA del radio de la geocerca. */
+export function textoFueraDeRango(
+  distanciaM: number,
+  punto: string,
+  radioM: number
+): string {
+  return `Registré tu ubicación, pero estás a ${Math.round(distanciaM)} m de ${punto} (el radio permitido es de ${Math.round(radioM)} m). Acércate al punto de acceso, actualiza el QR y vuelve a enviar la foto.`
+}
+
+/**
+ * Doble factor: la foto del QR llegó bien, pero falta la UBICACIÓN EN TIEMPO
+ * REAL vigente del teléfono (la estática no cuenta). El registro se completa
+ * al recibirla, sin repetir la foto.
+ */
+export const TEXTO_UBICACION_REQUERIDA =
+  "Recibí tu foto del QR. Para confirmar que estás en el punto, comparte tu UBICACIÓN en tiempo real por WhatsApp (Adjuntar → Ubicación → Compartir ubicación en tiempo real). No necesitas volver a enviar la foto: en cuanto llegue tu ubicación registro tu acceso."
+
+/** La ubicación estática (pin elegido en el mapa) no cuenta como prueba. */
+export const TEXTO_UBICACION_ESTATICA =
+  "Esa ubicación estática no me sirve para confirmar tu acceso (se puede elegir cualquier punto del mapa). Comparte tu UBICACIÓN EN TIEMPO REAL (Adjuntar → Ubicación → Compartir ubicación en tiempo real) y registro tu acceso con la misma foto del QR."
+
+/**
+ * Pista para una ubicación suelta sin QR pendiente: ya no crea asistencia.
+ * Solo se envía si el tenant usa el reloj (≥ 1 punto activo).
+ */
+export const TEXTO_PISTA_REGISTRO =
+  "Nota: para registrar tu acceso ahora necesitas la foto del QR del punto de acceso junto con tu ubicación en tiempo real."
+
+/** Confirmación del registro MANUAL del propietario (casos sin GPS). */
+export const TEXTO_REGISTRO_MANUAL =
+  "Acceso registrado manualmente por el encargado del negocio."
 
 /** Aviso honesto cuando falla la persistencia (jamás decir que quedó). */
 export const TEXTO_ERROR_REGISTRO =
@@ -539,6 +723,12 @@ export interface FilaBitacora {
   origenCoordenadas: "punto" | "trabajador" | null
   enlaceMapa: string | null
   precisionM: number | null
+  /** Distancia del trabajador al punto (registros QR con geocerca). */
+  distanciaM: number | null
+  /** Radio del punto aplicado al registrar (geocerca). */
+  radioAplicadoM: number | null
+  /** Motivo capturado por el propietario en el registro manual. */
+  motivoManual: string | null
   qrEmitidoAt: string | null
 }
 
@@ -557,7 +747,16 @@ export interface FilaBitacoraCruda {
   lat?: number | string | null
   lng?: number | string | null
   precision_m?: number | string | null
+  distancia_m?: number | string | null
+  radio_aplicado_m?: number | string | null
+  motivo_manual?: string | null
   qr_emitido_at?: Date | string | null
+}
+
+function metodoDe(row: Pick<FilaBitacoraCruda, "metodo">): MetodoRegistro {
+  return row.metodo === "ubicacion" || row.metodo === "manual"
+    ? row.metodo
+    : "qr"
 }
 
 /** Mapea una fila cruda a la forma de UI/PDF (fuente única del formato). */
@@ -574,11 +773,20 @@ export function filaBitacoraDe(row: FilaBitacoraCruda): FilaBitacora {
     typeof row.username === "string" && row.username.length > 0
       ? row.username
       : null
+  const metodo = metodoDe(row)
+  const distanciaM =
+    row.distancia_m === null || row.distancia_m === undefined
+      ? null
+      : Number(row.distancia_m)
+  const radioAplicadoM =
+    row.radio_aplicado_m === null || row.radio_aplicado_m === undefined
+      ? null
+      : Number(row.radio_aplicado_m)
   return {
     id: String(row.id),
     folio: folioCorto(String(row.id)),
-    metodo: row.metodo === "ubicacion" ? "ubicacion" : "qr",
-    metodoEtiqueta: metodoEtiqueta(row.metodo === "ubicacion" ? "ubicacion" : "qr"),
+    metodo,
+    metodoEtiqueta: metodoEtiqueta(metodo),
     registradoAt,
     fechaCdmx: fechaCdmx(registradoAt),
     horaCdmx: horaCdmx(registradoAt),
@@ -597,16 +805,28 @@ export function filaBitacoraDe(row: FilaBitacoraCruda): FilaBitacora {
         : null,
     lat: coordsValidas ? lat : null,
     lng: coordsValidas ? lng : null,
+    // Con distancia medida, las coordenadas son SIEMPRE del trabajador; los
+    // registros QR de la era sin geocerca conservan las del punto.
     origenCoordenadas: coordsValidas
-      ? row.metodo === "qr"
-        ? "punto"
-        : "trabajador"
+      ? distanciaM !== null || metodo !== "qr"
+        ? "trabajador"
+        : "punto"
       : null,
     enlaceMapa: coordsValidas ? enlaceMapaReloj(lat as number, lng as number) : null,
     precisionM:
       row.precision_m === null || row.precision_m === undefined
         ? null
         : Number(row.precision_m),
+    distanciaM:
+      distanciaM !== null && Number.isFinite(distanciaM) ? distanciaM : null,
+    radioAplicadoM:
+      radioAplicadoM !== null && Number.isFinite(radioAplicadoM)
+        ? radioAplicadoM
+        : null,
+    motivoManual:
+      typeof row.motivo_manual === "string" && row.motivo_manual.length > 0
+        ? row.motivo_manual
+        : null,
     qrEmitidoAt: row.qr_emitido_at
       ? new Date(row.qr_emitido_at).toISOString()
       : null,

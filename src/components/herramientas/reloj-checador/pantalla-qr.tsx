@@ -80,6 +80,10 @@ export function PantallaQrPunto({
           setError(
             "Este punto de acceso está inactivo. Actívalo en Reloj checador → Puntos de acceso."
           )
+        } else if (code === "punto_sin_coordenadas") {
+          setError(
+            "Configura la ubicación del punto en Reloj checador → Puntos de acceso: pega su enlace de Google Maps y guarda."
+          )
         } else if (res.status === 404) {
           setError("El punto de acceso ya no existe.")
         } else if (res.status === 429) {

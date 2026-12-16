@@ -265,3 +265,54 @@ export async function ultimasUbicacionesDeUsuario(
   )
   return result.rows.map((row) => mapaFila({ ...row, username: null }))
 }
+
+export interface UbicacionVivaReciente {
+  lat: number
+  lng: number
+  precisionM: number | null
+  /** ISO de la última actualización de la fila viva. */
+  updatedAt: string
+}
+
+/**
+ * La ubicación EN VIVO del usuario si sigue fresca dentro de la ventana
+ * (`updated_at > now() - ventana`): el doble factor del reloj checador la
+ * usa como prueba de sesión — WhatsApp actualiza la fila viva mientras la
+ * persona comparte; con el teléfono quieto la fila envejece y vence.
+ * Solo lectura y sin locks; null si no hay fila viva o está vencida.
+ */
+export async function ubicacionVivaReciente(
+  userId: string,
+  ventanaMs: number
+): Promise<UbicacionVivaReciente | null> {
+  const segundos = Math.max(0, Math.round(ventanaMs / 1000))
+  const result = await pool.query<{
+    lat: number | string
+    lng: number | string
+    precision_m: number | string | null
+    updated_at: Date | string
+  }>(
+    `SELECT lat, lng, precision_m, updated_at
+       FROM wa_ubicaciones
+      WHERE user_id = $1::uuid
+        AND en_vivo
+        AND updated_at > now() - ($2 || ' seconds')::interval
+      ORDER BY updated_at DESC
+      LIMIT 1`,
+    [userId, String(segundos)]
+  )
+  const row = result.rows[0]
+  if (!row) return null
+  const lat = Number(row.lat)
+  const lng = Number(row.lng)
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+  return {
+    lat,
+    lng,
+    precisionM:
+      row.precision_m === null || row.precision_m === undefined
+        ? null
+        : Number(row.precision_m),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  }
+}

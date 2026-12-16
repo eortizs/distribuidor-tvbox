@@ -48,7 +48,9 @@ function descripcionFiltros(filtros: FiltrosBitacoraNormalizados): string {
   }
   if (filtros.nombre) partes.push(`Nombre: «${filtros.nombre}»`)
   if (filtros.metodo) {
-    partes.push(`Método: ${filtros.metodo === "qr" ? "QR" : "Ubicación"}`)
+    partes.push(
+      `Método: ${filtros.metodo === "qr" ? "QR" : filtros.metodo === "manual" ? "Manual" : "Ubicación"}`
+    )
   }
   return partes.length > 0 ? partes.join(" · ") : "Sin filtros (bitácora completa)"
 }
@@ -108,7 +110,7 @@ export function htmlBitacoraPdf(input: {
         fila.lat !== null && fila.lng !== null
           ? `${fila.lat.toFixed(6)}, ${fila.lng.toFixed(6)}${
               etiqueta ? ` (${etiqueta})` : ""
-            }`
+            }${fila.distanciaM !== null ? ` · a ${Math.round(fila.distanciaM)} m` : ""}`
           : null
       const punto = fila.puntoNombre
         ? fila.puntoCodigo
@@ -117,6 +119,10 @@ export function htmlBitacoraPdf(input: {
         : fila.metodo === "ubicacion"
           ? "Ubicación libre"
           : null
+      const puntoConMotivo =
+        punto !== null && fila.motivoManual
+          ? `${punto} — ${fila.motivoManual}`
+          : punto
       const usuario = fila.username ? `${fila.usuario} (${fila.username})` : fila.usuario
       return [
         `<tr>`,
@@ -124,7 +130,7 @@ export function htmlBitacoraPdf(input: {
         celda(fila.horaCdmx),
         celda(usuario),
         celda(fila.telefonoVisible),
-        celda(punto),
+        celda(puntoConMotivo),
         celda(fila.metodoEtiqueta),
         coordenadas
           ? `<td class="coord">${escaparHtml(coordenadas)}</td>`
