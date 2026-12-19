@@ -13,8 +13,8 @@ import {
 
 /**
  * GET /api/reloj-checador/bitacora?nombre=&desde=&hasta=&punto=&metodo=
- * &limit=&offset= → { items, total, totalTenant }. El propietario ve todo
- * el tenant; la sucursal SOLO sus propios registros (el filtro por
+ * &tipo=&limit=&offset= → { items, total, totalTenant }. El propietario ve
+ * todo el tenant; la sucursal SOLO sus propios registros (el filtro por
  * user_id lo impone el servidor, jamás el cliente).
  */
 export async function GET(request: Request) {
@@ -30,6 +30,7 @@ export async function GET(request: Request) {
       hasta: params.get("hasta") ?? undefined,
       punto: params.get("punto") ?? undefined,
       metodo: params.get("metodo") ?? undefined,
+      tipo: params.get("tipo") ?? undefined,
       soloAnomalias: params.get("soloAnomalias") ?? undefined,
     })
     if (!filtros.ok) {

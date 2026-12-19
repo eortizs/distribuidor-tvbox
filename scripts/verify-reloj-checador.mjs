@@ -1,29 +1,27 @@
 #!/usr/bin/env node
 /**
- * Verificación SQL del RELOJ CHECADOR versión LITE — bajo demanda; NO va en
- * la cadena de despliegue. Corre SOLO contra una BD `*_staging`, SOLO con el
- * ROL DE LA APP (speilink_app, RLS efectivo) dentro de una transacción que
- * termina en ROLLBACK: no deja nada en la base. Afirma, con las MISMAS
- * sentencias de src/server/reloj-checador/repository.ts y del gateway:
- *   1. RLS habilitado y aislamiento A/B en las tres tablas (sin contexto y
- *      contexto ajeno → 0 filas; WITH CHECK rechaza tenant ajeno).
+ * Verificación SQL del RELOJ CHECADOR LITE ENTRADA/SALIDA — bajo demanda;
+ * NO va en la cadena de despliegue. Corre SOLO contra una BD `*_staging`,
+ * SOLO con el ROL DE LA APP (speilink_app, RLS efectivo) dentro de una
+ * transacción que termina en ROLLBACK: no deja nada en la base. Afirma,
+ * con las MISMAS sentencias de src/server/reloj-checador/repository.ts y
+ * del gateway:
+ *   1. RLS habilitado y aislamiento A/B (sin contexto y contexto ajeno →
+ *      0 filas; WITH CHECK rechaza tenant ajeno).
  *   2. Apéndice-solo: REVOKE UPDATE/DELETE en `reloj_registros` (42501) y
- *      REVOKE DELETE en puntos y tokens (42501).
- *   3. Únicos parciales: UN registro por (tenant, token, phone) y dedupe de
- *      redelivery por `message_id` (23505 en duplicado directo; el INSERT del
- *      repositorio con ON CONFLICT DO NOTHING devuelve 0 filas).
- *   4. CHECK de coherencia: `metodo='qr'` exige token y viceversa (23514);
- *      `metodo IN ('qr','ubicacion','manual','kiosco')` (histórico);
- *      `(metodo='manual') = (motivo_manual IS NOT NULL)` con 1–200 chars;
- *      `radio_m` del punto entre 10 y 5000 (default 150).
- *   5. Lite: el modo del punto es UN solo valor escribible 'simple' (default
- *      y CHECK); un punto SIN coordenadas registra por QR (coords de
- *      evidencia opcionales); la ubicación sola guarda radio/distancia y el
- *      enfriamiento cuenta SOLO metodo='ubicacion'; el INSERT manual pasa.
+ *      REVOKE DELETE en puntos (42501).
+ *   3. Únicos parciales: UN registro por (tenant, token, phone) para filas
+ *      `qr` históricas y dedupe de redelivery por `message_id` (23505 en
+ *      duplicado directo; el INSERT del repositorio con ON CONFLICT DO
+ *      NOTHING devuelve 0 filas).
+ *   4. CHECKs: coherencia `metodo='qr'` ↔ token (histórico), dominio de
+ *      `tipo` (entrada/salida/NULL — 23514 en un valor ajeno), teléfono de
+ *      8+ dígitos, motivo↔método manual, radio del punto 10–5000.
+ *   5. ENTRADA/SALIDA: el INSERT espejo de `registrarPorPalabra` pasa con
+ *      tipo, geocerca y token NULL; la tabla `reloj_tokens` YA NO EXISTE
+ *      (el QR fue retirado del panel) y su función de poda tampoco.
  *   6. Trigger `set_tenant_id`: la fila nace con el tenant del contexto.
- *   7. Poda fail-closed (`podar_reloj_tokens` / `podar_reloj_registros`
- *      devuelven 0 y no borran sin contexto) y poda real en contexto de
- *      tenant (tokens expirados; registros más allá del tope).
+ *   7. Poda fail-closed y real (`podar_reloj_registros`).
  *
  *   node scripts/verify-reloj-checador.mjs
  * Exit 0 = contrato y aislamiento efectivos; exit 1 con el detalle.
@@ -56,7 +54,6 @@ if (!appUrl) {
 const LEGACY = process.env.LEGACY_TENANT_ID || "8e83b5cc-9f43-28b2-a8f3-2882fef090a8"
 let AJENO = "11111111-2222-4333-8444-555555555555"
 const PHONE = "525500009977"
-const TOKEN = "AbC123xYz789"
 
 let failures = 0
 function fail(what) {
@@ -107,7 +104,7 @@ try {
   // ---------- RLS + aislamiento A/B sobre reloj_registros ----------
   await app.query("SELECT set_config('app.tenant_id', $1, true)", [LEGACY])
 
-  for (const tabla of ["reloj_puntos_acceso", "reloj_tokens", "reloj_registros"]) {
+  for (const tabla of ["reloj_puntos_acceso", "reloj_registros"]) {
     const rel = await app.query(
       "SELECT relrowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relname=$1",
       [tabla]
@@ -153,34 +150,34 @@ try {
     "23514"
   )
 
-  const token = await app.query(
-    `INSERT INTO reloj_tokens (punto_acceso_id, token, expira_at)
-     VALUES ($1::uuid, $2, now() + interval '10 minutes')
-     RETURNING id, tenant_id::text AS tenant`,
-    [puntoId, TOKEN]
+  // La tabla de tokens del QR YA NO EXISTE (el QR fue retirado del panel):
+  // ni la tabla ni su función de poda sobreviven a la migración.
+  const tokensReg = await app.query(
+    "SELECT to_regclass('public.reloj_tokens') AS reg, to_regprocedure('public.podar_reloj_tokens()') AS fn"
   )
-  if (token.rows[0].tenant !== LEGACY) {
-    fail("el trigger set_tenant_id no rellenó el tenant del token")
+  if (tokensReg.rows[0]?.reg !== null || tokensReg.rows[0]?.fn !== null) {
+    fail(`reloj_tokens sigue existiendo (tabla=${tokensReg.rows[0]?.reg}, fn=${tokensReg.rows[0]?.fn})`)
   } else {
-    ok("el trigger rellena tenant_id del token desde el contexto")
+    ok("reloj_tokens y podar_reloj_tokens NO existen (QR retirado)")
   }
 
   const registro = async (extra = {}) => {
-    const conToken = extra.token !== undefined ? extra.token : TOKEN
+    const conToken = extra.token !== undefined ? extra.token : null
     const metodo = extra.metodo ?? (conToken === null ? "ubicacion" : "qr")
     const mensaje = extra.message_id ?? null
     return app.query(
       `INSERT INTO reloj_registros
-         (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone,
+         (punto_acceso_id, metodo, tipo, token, qr_emitido_at, user_id, phone,
           push_name, username, lat, lng, message_id, registrado_at,
           precision_m, distancia_m, radio_aplicado_m, motivo_manual,
           registrado_por)
-       VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11,
-               coalesce($12::timestamptz, now()), $13, $14, $15, $16, $17::uuid)
+       VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7, $8, $9, $10, $11, $12,
+               coalesce($13::timestamptz, now()), $14, $15, $16, $17, $18::uuid)
        RETURNING id, tenant_id::text AS tenant`,
       [
         conToken === null ? null : puntoId,
         metodo,
+        extra.tipo ?? null,
         conToken,
         conToken === null ? null : new Date().toISOString(),
         userId,
@@ -223,8 +220,8 @@ try {
     () =>
       app.query(
         `INSERT INTO reloj_registros (metodo, token, user_id, phone, message_id, tenant_id)
-         VALUES ('qr', 'AjenA12xYz99', $2::uuid, $3, 'cross-tenant', $4::uuid)`,
-        [TOKEN, userId, PHONE, AJENO]
+         VALUES ('qr', 'AjenA12xYz99', $1::uuid, $2, 'cross-tenant', $3::uuid)`,
+        [userId, PHONE, AJENO]
       ),
     otroTenant.rows[0] ? "42501" : null
   )
@@ -247,26 +244,14 @@ try {
     () => app.query("DELETE FROM reloj_puntos_acceso WHERE id = $1::uuid", [puntoId]),
     "42501"
   )
-  await expectError(
-    "DELETE de reloj_tokens revocado (42501)",
-    () => app.query("DELETE FROM reloj_tokens WHERE id = $1::uuid", [token.rows[0].id]),
-    "42501"
-  )
 
   // ---------- Únicos parciales ----------
-  await expectError(
-    "segundo registro del MISMO teléfono con el MISMO código rechazado (23505)",
-    () => registro(),
-    "23505"
-  )
-  await expectError(
-    "message_id duplicado rechazado en insert directo (23505)",
-    () => registro({ message_id: "reloj-verify-msg" }),
-    "23505"
-  )
+  // Dedupe de redelivery por message_id (la ÚNICA unicidad activa: los
+  // únicos (tenant, token, phone) de filas `qr` históricas quedan intactos
+  // pero ya no se ejercitan — el QR fue retirado).
   const conConflicto = await registro({
-    token: "Otro12xYz345",
     message_id: "reloj-verify-msg-2",
+    tipo: "entrada",
     registrado_at: "2026-01-02T12:00:00Z",
   })
   void conConflicto
@@ -285,7 +270,9 @@ try {
     ok("el ON CONFLICT del dedupe de message_id devuelve 0 filas (como el repositorio)")
   }
 
-  // ---------- CHECK de coherencia método/token ----------
+  // ---------- CHECKs de coherencia (histórico) y dominio de tipo ----------
+  // El CHECK `(metodo='qr') = (token IS NOT NULL)` se conserva para las
+  // filas históricas: ninguna fila pierde forma.
   await expectError(
     "metodo='ubicacion' con token rechazado (23514)",
     () => registro({ metodo: "ubicacion", token: "Chequeo1a2b" }),
@@ -296,15 +283,22 @@ try {
     () => registro({ metodo: "qr", token: null }),
     "23514"
   )
+  await expectError(
+    "tipo fuera del dominio (permuta) rechazado (23514)",
+    () => registro({ tipo: "permuta", message_id: "reloj-verify-tipo-malo" }),
+    "23514"
+  )
 
   // ---------- Lite: geocerca como evidencia, motivo↔método y manual ------
   const geocerca = await registro({
     token: "Geo12xYzLoca",
     message_id: "reloj-verify-geo",
+    registrado_at: new Date(Date.now() - 5 * 60_000).toISOString(),
     precision_m: 12,
     distancia_m: 47,
     radio_aplicado_m: 150,
   })
+  void geocerca
   const leida = await app.query(
     `SELECT precision_m, distancia_m, radio_aplicado_m
        FROM reloj_registros WHERE id = $1::uuid`,
@@ -352,11 +346,15 @@ try {
   // El INSERT manual ESPEJO del repositorio (`registrarManual`): SELECT con
   // el WhatsApp del trabajador, motivo ya validado (el borde de la ruta
   // recorta), autor y SIN token/coords.
+  // Timestamp EXPLÍCITO en el pasado: todas las filas de la transacción
+  // comparten el now() del BEGIN y el ÚLTIMO registro del teléfono (la
+  // consulta espejo del dedupe) debe ser determinista.
   const manual = await app.query(
     `INSERT INTO reloj_registros
        (punto_acceso_id, metodo, token, user_id, phone, motivo_manual,
-        registrado_por)
-     SELECT $1::uuid, 'manual', NULL, $2::uuid, u.whatsapp_phone, $3, $4::uuid
+        registrado_por, registrado_at)
+     SELECT $1::uuid, 'manual', NULL, $2::uuid, u.whatsapp_phone, $3, $4::uuid,
+            now() - interval '3 minutes'
        FROM users u
       WHERE u.id = $2::uuid AND u.whatsapp_phone IS NOT NULL
      RETURNING id, registrado_at`,
@@ -441,114 +439,105 @@ try {
     ok("los puntos nacen en 'simple' (Lite)")
   }
 
-  // ---------- Registro por UBICACIÓN SOLA (Lite) ----------
-  // INSERT ESPEJO de `registrarPorUbicacion`: metodo='ubicacion', token
-  // NULL, punto asignado y evidencia (coords del trabajador + distancia).
-  const ubicacion = await app.query(
+  // ---------- ENTRADA/SALIDA: INSERT ESPEJO de `registrarPorPalabra` ------
+  // metodo='ubicacion', nivel simple, TIPO, token NULL, punto asignado y
+  // evidencia (coords del trabajador + distancia/radio). El dedupe de
+  // redelivery por message_id y el dominio del tipo son el contrato.
+  // Timestamps EXPLÍCITOS en los dos fixtures recientes: todas las filas de
+  // la transacción comparten el now() del BEGIN (empate en ORDER BY
+  // registrado_at); con -2/-1 minutos el ÚLTIMO registro del teléfono es
+  // determinista (la SALIDA de la evidencia fuera de radio).
+  const palabra = await app.query(
     `INSERT INTO reloj_registros
-        (punto_acceso_id, metodo, token, user_id, phone, push_name, username,
-          lat, lng, precision_m, distancia_m, radio_aplicado_m, message_id)
-      VALUES ($1::uuid, 'ubicacion', NULL, $2::uuid, $3, 'Prueba',
-              'prueba@reloj.test', 19.4001, -99.1001, 12, 12, 150, $4)
-      RETURNING id, punto_acceso_id::text AS punto, metodo, token, distancia_m,
-                radio_aplicado_m, lat, lng`,
-    [puntoId, userId, PHONE, "reloj-verify-ub-1"]
+        (punto_acceso_id, metodo, nivel, tipo, token, user_id, phone,
+          push_name, username, lat, lng, precision_m, distancia_m,
+          radio_aplicado_m, message_id, registrado_at)
+      VALUES ($1::uuid, 'ubicacion', 'simple', 'entrada', NULL, $2::uuid, $3,
+              'Prueba', 'prueba@reloj.test', 19.4001, -99.1001, 12, 12, 150, $4,
+              now() - interval '2 minutes')
+      RETURNING id, punto_acceso_id::text AS punto, metodo, tipo, token,
+                distancia_m, radio_aplicado_m, lat, lng`,
+    [puntoId, userId, PHONE, "reloj-verify-palabra-1"]
   )
-  const ubicFila = ubicacion.rows[0]
+  const palabraFila = palabra.rows[0]
   if (
-    ubicFila?.punto !== puntoId ||
-    ubicFila?.metodo !== "ubicacion" ||
-    ubicFila?.token !== null ||
-    Number(ubicFila?.distancia_m) !== 12 ||
-    Number(ubicFila?.radio_aplicado_m) !== 150 ||
-    Number(ubicFila?.lat) !== 19.4001
+    palabraFila?.punto !== puntoId ||
+    palabraFila?.metodo !== "ubicacion" ||
+    palabraFila?.tipo !== "entrada" ||
+    palabraFila?.token !== null ||
+    Number(palabraFila?.distancia_m) !== 12 ||
+    Number(palabraFila?.radio_aplicado_m) !== 150 ||
+    Number(palabraFila?.lat) !== 19.4001
   ) {
-    fail(`el registro por ubicación no quedó como debe: ${JSON.stringify(ubicFila)}`)
+    fail(`el registro por palabra no quedó como debe: ${JSON.stringify(palabraFila)}`)
   } else {
-    ok("el INSERT por ubicación pasa con punto asignado, token NULL y evidencia")
+    ok("el INSERT por palabra (ENTRADA) pasa con punto, tipo, token NULL y evidencia")
   }
   await expectError(
-    "redelivery de ubicación (mismo message_id) rechazado (23505)",
+    "redelivery de palabra (mismo message_id) rechazado (23505)",
     () =>
       app.query(
         `INSERT INTO reloj_registros
-            (punto_acceso_id, metodo, token, user_id, phone, push_name, username,
-              lat, lng, precision_m, distancia_m, radio_aplicado_m, message_id)
-          VALUES ($1::uuid, 'ubicacion', NULL, $2::uuid, $3, 'Prueba',
-                  'prueba@reloj.test', 19.4001, -99.1001, 12, 12, 150, $4)`,
-        [puntoId, userId, PHONE, "reloj-verify-ub-1"]
+            (punto_acceso_id, metodo, nivel, tipo, token, user_id, phone,
+              push_name, username, lat, lng, precision_m, distancia_m,
+              radio_aplicado_m, message_id)
+          VALUES ($1::uuid, 'ubicacion', 'simple', 'entrada', NULL, $2::uuid, $3,
+                  'Prueba', 'prueba@reloj.test', 19.4001, -99.1001, 12, 12, 150, $4)`,
+        [puntoId, userId, PHONE, "reloj-verify-palabra-1"]
       ),
     "23505"
   )
-  // Consulta ESPEJO del enfriamiento: el registro de hace un instante deja
-  // el teléfono en ventana de 2 h para ESTE punto (solo metodo='ubicacion').
-  const enfriamiento = await app.query(
-    `SELECT EXTRACT(EPOCH FROM (now() - max(registrado_at))) AS segundos
-       FROM reloj_registros
-      WHERE phone = $1 AND punto_acceso_id = $2::uuid AND metodo = 'ubicacion'`,
-    [PHONE, puntoId]
+  // Consulta ESPEJO del DUPLICADO del mismo tipo (15 min): el registro de
+  // hace un instante deja al teléfono con ENTRADA reciente. La consulta del
+  // repositorio trae el ÚLTIMO registro del teléfono con su tipo.
+  const ultimo = await app.query(
+    `SELECT EXTRACT(EPOCH FROM (now() - registrado_at)) AS segundos, tipo
+        FROM reloj_registros
+       WHERE phone = $1
+       ORDER BY registrado_at DESC
+       LIMIT 1`,
+    [PHONE]
   )
-  const segundosUbicacion = Number(enfriamiento.rows[0]?.segundos ?? -1)
-  if (!(segundosUbicacion >= 0 && segundosUbicacion * 1000 < 7_200_000)) {
-    fail(`el enfriamiento no ve el registro reciente (${segundosUbicacion}s)`)
+  const ultimoFila = ultimo.rows[0]
+  // La ÚLTIMA fila del teléfono en este verificador es la SALIDA de la
+  // evidencia fuera de radio (se insertó después de la ENTRADA): el punto
+  // de la aserción es que la consulta del repositorio trae el TIPO real de
+  // la última fila (el dedupe compara ESE tipo contra la palabra nueva).
+  if (
+    (ultimoFila?.tipo !== "entrada" && ultimoFila?.tipo !== "salida") ||
+    !(Number(ultimoFila?.segundos ?? -1) >= 0 && Number(ultimoFila.segundos) * 1000 < 900_000)
+  ) {
+    fail(`la consulta del último registro no trae su TIPO reciente: ${JSON.stringify(ultimoFila)}`)
   } else {
-    ok("la consulta de enfriamiento encuentra el registro por ubicación reciente")
-  }
-  // La misma consulta NO debe ver registros QR: el QR no consume la ventana.
-  // Un SEGUNDO teléfono con SOLO registros QR en el punto debe salir NULL.
-  const telefonoSoloQr = `${PHONE}8`
-  await app.query(
-    `INSERT INTO reloj_registros
-        (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone, message_id)
-      VALUES ($1::uuid, 'qr', $2, now(), $3::uuid, $4, 'reloj-verify-solo-qr')`,
-    [puntoId, "SoloQr12xYz3", userId, telefonoSoloQr]
-  )
-  const enfriamientoQr = await app.query(
-    `SELECT EXTRACT(EPOCH FROM (now() - max(registrado_at))) AS segundos
-       FROM reloj_registros
-      WHERE phone = $1 AND punto_acceso_id = $2::uuid AND metodo = 'ubicacion'`,
-    [telefonoSoloQr, puntoId]
-  )
-  if (enfriamientoQr.rows[0]?.segundos === null) {
-    ok("el enfriamiento cuenta SOLO registros metodo='ubicacion' (QR no consume)")
-  } else {
-    fail("el enfriamiento está contando registros que no son de ubicación")
+    ok(`la consulta del último registro del teléfono trae su TIPO (${ultimoFila.tipo}) reciente (< 15 min)`)
   }
 
-  // ---------- Lite: un punto SIN coordenadas registra por QR ----------
-  // Coordenadas de evidencia opcionales: el punto sin lat/lng emite QR y el
-  // registro QR pasa (la geocerca guarda NULL sin coords del trabajador).
+  // ---------- Puntos sin coordenadas: NO pueden estar activos ----------
+  // La migración deja INACTIVOS los activos sin lat/lng (sin QR ya no hay
+  // vía de registro sin geocerca). Un punto nuevo sin coordenadas sigue
+  // pudiendo CREARSE (queda inactivo, aviso «Falta ubicación»).
   const puntoSinCoords = await app.query(
     `INSERT INTO reloj_puntos_acceso (codigo, nombre, activo, created_by, updated_by)
-     VALUES ($1, $2, true, $3::uuid, $3::uuid)
-     RETURNING id::text AS id`,
+     VALUES ($1, $2, false, $3::uuid, $3::uuid)
+     RETURNING id::text AS id, activo`,
     ["Zz9TeC", "Punto sin GPS (Lite)", userId]
   )
-  const qrSinCoords = await app.query(
-    `INSERT INTO reloj_registros
-        (punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone, message_id)
-      VALUES ($1::uuid, 'qr', $2, now(), $3::uuid, $4, 'reloj-verify-sin-coords')
-      RETURNING id, lat, lng, distancia_m`,
-    [puntoSinCoords.rows[0].id, "SinCoo12xYz3", userId, PHONE]
-  )
-  if (
-    qrSinCoords.rows[0]?.lat !== null ||
-    qrSinCoords.rows[0]?.lng !== null ||
-    qrSinCoords.rows[0]?.distancia_m !== null
-  ) {
-    fail("el registro QR en punto sin coordenadas no nace con evidencia NULL")
+  if (puntoSinCoords.rows[0]?.activo !== false) {
+    fail("el punto sin coordenadas nace activo (debe nacer inactivo)")
   } else {
-    ok("un punto SIN coordenadas registra por QR con evidencia NULL (Lite)")
+    ok("un punto SIN coordenadas existe inactivo (aviso «Falta ubicación»)")
   }
-  // Y una ubicación SOLA con coordenadas del punto guarda radio/distancia
-  // incluso cuando el trabajador queda fuera del radio (evidencia, no
-  // rechazo — el rechazo por radio era del doble factor RETIRADO).
+  // Evidencia de geocerca incluso FUERA del radio (el rechazo por radio era
+  // del doble factor RETIRADO; hoy la geocerca bloquea solo al ELEGIR el
+  // punto, y la evidencia de la bitácora guarda distancia/radio igual).
   const ubicFuera = await app.query(
     `INSERT INTO reloj_registros
-        (punto_acceso_id, metodo, token, user_id, phone, push_name, username,
-          lat, lng, precision_m, distancia_m, radio_aplicado_m, message_id)
-      VALUES ($1::uuid, 'ubicacion', NULL, $2::uuid, $3, 'Prueba',
-              'prueba@reloj.test', 19.5000, -99.2000, 12, 260, 150, $4)
+        (punto_acceso_id, metodo, tipo, token, user_id, phone, push_name, username,
+          lat, lng, precision_m, distancia_m, radio_aplicado_m, message_id,
+          registrado_at)
+      VALUES ($1::uuid, 'ubicacion', 'salida', NULL, $2::uuid, $3, 'Prueba',
+              'prueba@reloj.test', 19.5000, -99.2000, 12, 260, 150, $4,
+              now() - interval '1 minute')
       RETURNING id, distancia_m, radio_aplicado_m`,
     [puntoId, userId, PHONE, "reloj-verify-ub-fuera"]
   )
@@ -558,7 +547,7 @@ try {
   ) {
     fail("la evidencia fuera de radio no persiste (distancia/radio)")
   } else {
-    ok("la ubicación sola guarda evidencia incluso fuera del radio (Lite)")
+    ok("la evidencia de geocerca guarda distancia/radio incluso fuera del radio")
   }
 
   // La fila más reciente (para la aserción de poda de más abajo): el manual
@@ -566,22 +555,6 @@ try {
   const esperadaRestante = await app.query(
     "SELECT id::text AS id FROM reloj_registros ORDER BY registrado_at DESC, id DESC LIMIT 1"
   )
-
-  // ---------- Poda de tokens ----------
-  await app.query(
-    `INSERT INTO reloj_tokens (punto_acceso_id, token, expira_at)
-     VALUES ($1::uuid, $2, now() - interval '1 minute')`,
-    [puntoId, "Vencido0x9Qz"]
-  )
-  await app.query("SELECT set_config('app.tenant_id','',true), set_config('app.platform','',true)")
-  const podaCerrada = await app.query("SELECT podar_reloj_tokens() AS n")
-  if (Number(podaCerrada.rows[0].n) !== 0) fail("podar_reloj_tokens borró sin contexto (debe devolver 0)")
-  else ok("podar_reloj_tokens es fail-closed sin contexto")
-
-  await app.query("SELECT set_config('app.tenant_id', $1, true)", [LEGACY])
-  const podados = await app.query("SELECT podar_reloj_tokens() AS n")
-  if (Number(podados.rows[0].n) < 1) fail("podar_reloj_tokens no borró el token expirado")
-  else ok("podar_reloj_tokens borra los expirados del tenant")
 
   // ---------- Poda de registros ----------
   await app.query("SELECT set_config('app.tenant_id','',true), set_config('app.platform','',true)")
@@ -612,7 +585,7 @@ try {
   // ---------- CHECK de forma del teléfono ----------
   await expectError(
     "teléfono fuera de forma rechazado (23514)",
-    () => registro({ token: "XxYy12zZab34", phone: "123" }),
+    () => registro({ tipo: "entrada", message_id: "reloj-verify-phone", phone: "123" }),
     "23514"
   )
 

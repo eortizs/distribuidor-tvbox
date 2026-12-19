@@ -11,6 +11,7 @@ import {
   RELOJ_PDF_MAX_FILAS,
   coordenadasEtiqueta,
   metodoEtiqueta,
+  tipoEtiqueta,
   fechaCdmx,
   fechaHoraCdmx,
   type FilaBitacora,
@@ -53,6 +54,7 @@ function descripcionFiltros(filtros: FiltrosBitacoraNormalizados): string {
       `Método: ${metodoEtiqueta(filtros.metodo)}`
     )
   }
+  if (filtros.tipo) partes.push(`Tipo: ${tipoEtiqueta(filtros.tipo)}`)
   if (filtros.soloAnomalias) partes.push("Solo filas con anomalías")
   return partes.length > 0 ? partes.join(" · ") : "Sin filtros (bitácora completa)"
 }
@@ -142,6 +144,7 @@ export function htmlBitacoraPdf(input: {
         celda(usuario),
         celda(fila.telefonoVisible),
         celda(puntoConMotivo),
+        celda(tipoEtiqueta(fila.tipo)),
         celda(nivelYExtras),
         coordenadas
           ? `<td class="coord">${escaparHtml(coordenadas)}</td>`
@@ -183,6 +186,7 @@ export function htmlBitacoraPdf(input: {
         <th>Usuario</th>
         <th>WhatsApp</th>
         <th>Punto de acceso</th>
+        <th>Tipo</th>
         <th>Método / nivel</th>
         <th>Coordenadas</th>
         <th>Hash</th>

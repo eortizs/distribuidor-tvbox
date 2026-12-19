@@ -1,37 +1,29 @@
 /**
  * Dominio puro del módulo «Reloj checador» versión LITE
- * (`/modulos/reloj-checador`): tokens opacos de 12 caracteres para el QR de
- * punto de acceso, clasificación del contenido de un QR fotografiado por
- * WhatsApp (reloj / generador / ajeno), geocerca del registro por ubicación
- * (distancia haversine + tolerancia por precisión), textos deterministas de
- * respuesta al trabajador, filtros de la bitácora y la forma de fila que
- * viaja a la UI y al PDF.
+ * (`/modulos/reloj-checador`): registro de accesos por ENTRADA/SALIDA con
+ * ubicación en vivo de WhatsApp — sin códigos (el QR y sus tokens fueron
+ * RETIRADOS, plan reloj-checador-entrada-salida-ubicacion) —, geocerca
+ * bloqueante (distancia haversine + tolerancia por precisión), textos
+ * deterministas de respuesta al trabajador, filtros de la bitácora y la
+ * forma de fila que viaja a la UI y al PDF.
  *
- * Lite = el trabajador registra con la foto del QR (la ubicación en vivo
- * fresca del teléfono se adjunta como EVIDENCIA y jamás rechaza) o con la
- * ubicación en vivo sola (punto más cercano dentro de su radio, 1 vez por
- * sesión y 1 vez cada 2 h por punto). El doble factor y el tercer factor
- * (blindado + kiosco) fueron RETIRADOS (plan reloj-checador-lite): la
- * bitácora conserva las filas históricas con sus niveles y anomalías.
+ * Lite = el trabajador comparte su UBICACIÓN EN TIEMPO REAL y escribe
+ * ENTRADA o SALIDA; el servidor registra en el punto activo con
+ * coordenadas más cercano dentro de su radio. La ubicación en vivo SOLA
+ * (sin palabra) solo guarda evidencia en `wa_ubicaciones`. El registro
+ * manual del propietario también lleva tipo. La bitácora conserva las
+ * filas históricas (incluidas las `qr` de eras anteriores) con sus
+ * niveles y anomalías.
  *
  * Sin React y sin imports `@/` para que las pruebas la importen con Node
- * directo (`node scripts/test-reloj-checador.mjs`). Reusa el alfabeto base62
- * del generador (`QR_ALFABETO`) sin duplicarlo; la distinción con el
- * generador actual es POR LONGITUD (8 = generador, 12 = reloj).
+ * directo (`node scripts/test-reloj-checador.mjs`). Reusa el alfabeto
+ * base62 del generador (`QR_ALFABETO`) solo para el código de soporte del
+ * punto.
  */
 
 import { QR_ALFABETO, esCadenaValida } from "./generador-qr.ts"
 
 /* ------------------------------- constantes ------------------------------- */
-
-/** Longitud del token opaco del QR (12 base62 ≈ 71 bits). */
-export const RELOJ_TOKEN_LONGITUD = 12
-
-/** Cadencia de rotación del QR en la pantalla del punto. */
-export const RELOJ_ROTACION_MS = 30_000
-
-/** Vigencia de un token emitido (5 minutos; la rotación sigue en 30 s). */
-export const RELOJ_VIGENCIA_MS = 300_000
 
 /** Radio de la geocerca por defecto de un punto de acceso (metros). */
 export const RELOJ_RADIO_DEFAULT_M = 150
@@ -44,16 +36,26 @@ export const RELOJ_RADIO_MAX_M = 5000
 
 /**
  * Antigüedad máxima de la ubicación EN VIVO de un trabajador para que cuente
- * como factor de sesión al registrar por QR (15 minutos).
+ * al registrar con ENTRADA/SALIDA (15 minutos): sin ubicación vigente hay
+ * guía, nunca registro.
  */
 export const RELOJ_UBICACION_VIGENCIA_MS = 900_000
 
 /**
- * Enfriamiento del registro por UBICACIÓN SOLA (factor simple): el mismo
- * teléfono vuelve a registrar en el MISMO punto por este método cada 2 h.
- * Registrar antes exige el QR del punto.
+ * Enfriamiento del registro por UBICACIÓN SOLA de Pro (`registrarPorUbicacion`,
+ * vía API de dispositivos): el mismo teléfono vuelve a registrar en el MISMO
+ * punto por este método cada 2 h. El flujo LITE (ENTRADA/SALIDA) NO usa esta
+ * ventana: su dedupe es el intervalo de 60 s por teléfono y el duplicado del
+ * mismo tipo en 15 min (`RELOJ_TIPO_DUPLICADO_MS`).
  */
 export const RELOJ_UBICACION_ENFRIAMIENTO_MS = 7_200_000
+
+/**
+ * El MISMO tipo (ENTRADA o SALIDA) registrado hace MENOS de esto es un
+ * DUPLICADO: se avisa y no se crea fila. Registrar el tipo contrario no
+ * exige alternancia: una salida sin entrada previa se registra.
+ */
+export const RELOJ_TIPO_DUPLICADO_MS = 900_000
 
 /* ------------------------- modo de validación del punto ---------------------- */
 
@@ -96,18 +98,8 @@ export const RELOJ_PRECISION_TOPE_M = 100
 /** Umbral informativo de «precisión baja» del GPS (no rechaza). */
 export const RELOJ_PRECISION_BAJA_M = 50
 
-/**
- * Un token emitido hace MENOS de esto se reutiliza en la siguiente petición
- * del mismo punto (dos pantallas muestran el mismo QR y se escriben menos
- * filas).
- */
-export const RELOJ_REUTILIZACION_MS = 30_000
-
 /** Mínimo entre registros del mismo teléfono. */
 export const RELOJ_INTERVALO_MIN_MS = 60_000
-
-/** Tope de registros (trabajadores distintos) por código emitido. */
-export const RELOJ_TOKEN_USOS_MAX = 20
 
 /** Tope de puntos de acceso por tenant. */
 export const RELOJ_PUNTOS_MAX = 100
@@ -127,9 +119,6 @@ export const RELOJ_LISTA_MAX = 200
 /** PDFs por minuto por usuario (bucket en memoria del endpoint). */
 export const RELOJ_PDF_RATE_MAX = 6
 
-/** Tokens por minuto por usuario en POST /qr (bucket en memoria). */
-export const RELOJ_QR_RATE_MAX = 30
-
 /** Tope de longitud del nombre visible guardado. */
 export const RELOJ_NOMBRE_MAX = 80
 
@@ -147,7 +136,7 @@ export const RELOJ_NOMBRE_SIN_RESERVA = "Sin nombre"
 
 export type MetodoRegistro = "qr" | "ubicacion" | "manual" | "kiosco"
 
-/* ------------------------- tokens y clasificación ------------------------- */
+/* ---------------------- código de soporte del punto ----------------------- */
 
 /** Fuente aleatoria con la firma de `crypto.getRandomValues`. */
 export type FuenteAleatoria = (destino: Uint8Array) => Uint8Array
@@ -158,9 +147,7 @@ const LIMITE_SESGO = Math.floor(256 / QR_ALFABETO.length) * QR_ALFABETO.length
 /**
  * Sorteo uniforme de `longitud` caracteres del alfabeto: descarta bytes
  * ≥ 248 antes de mapear. Con una fuente degenerada completa de forma
- * determinista (siempre termina; sin requisito de mayúscula/minúscula —
- * con 12 caracteres la probabilidad de perder un token válido por ese
- * requisito sería ~1.6e-5 y la distinción con el generador es por longitud).
+ * determinista (siempre termina; sin requisito de mayúscula/minúscula).
  */
 function sortearSimbolos(longitud: number, aleatorio: FuenteAleatoria): string {
   const aceptados: string[] = []
@@ -192,29 +179,11 @@ function fuenteDe(opciones?: { aleatorio?: FuenteAleatoria }): FuenteAleatoria {
   )
 }
 
-/** Token opaco del QR del reloj: 12 caracteres uniformes del alfabeto. */
-export function generarTokenReloj(
-  opciones: { aleatorio?: FuenteAleatoria } = {}
-): string {
-  return sortearSimbolos(RELOJ_TOKEN_LONGITUD, fuenteDe(opciones))
-}
-
 /** Código de soporte de un punto de acceso: 6 caracteres uniformes. */
 export function generarCodigoPunto(
   opciones: { aleatorio?: FuenteAleatoria } = {}
 ): string {
   return sortearSimbolos(RELOJ_CODIGO_PUNTO_LONGITUD, fuenteDe(opciones))
-}
-
-/** ¿La cadena tiene la forma exacta de un token del reloj? */
-export function esTokenReloj(cadena: string): boolean {
-  if (typeof cadena !== "string" || cadena.length !== RELOJ_TOKEN_LONGITUD) {
-    return false
-  }
-  for (const caracter of cadena) {
-    if (!QR_ALFABETO.includes(caracter)) return false
-  }
-  return true
 }
 
 /** ¿La cadena tiene la forma exacta del código de soporte de un punto? */
@@ -231,16 +200,61 @@ export function esCodigoPunto(cadena: string): boolean {
   return true
 }
 
-export type ContenidoQr = "reloj" | "generador" | "ajeno"
+/* --------------------- ENTRADA / SALIDA (palabra de registro) -------------- */
+
+/** El tipo de registro que el trabajador pide por WhatsApp. */
+export type TipoRegistro = "entrada" | "salida"
 
 /**
- * Clasifica el contenido decodificado de un QR fotografiado: 12 base62 →
- * reloj; el contrato del generador (8 con mayúscula y minúscula) → generador;
- * cualquier otra cosa → ajeno.
+ * Interpreta el texto de un mensaje como la PALABRA de registro: NFD sin
+ * acentos, minúsculas, trim, fuera invisibles y puntuación FINAL
+ * (`. , ; : ! ¡ ? ¿`). Solo coincide si el texto ENTERO es `entrada` o
+ * `salida` (frase CERRADA): «salida de caja», «mi entrada» o «entradas» NO
+ * se interceptan — el turno sigue su curso normal. Fail-closed.
+ */
+export function parsePalabraRegistro(texto: unknown): TipoRegistro | null {
+  if (typeof texto !== "string") return null
+  const limpio = texto
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, "")
+    .trim()
+    .replace(/[.,;:!\u00a1?\u00bf]+$/g, "")
+    .trim()
+  return limpio === "entrada" ? "entrada" : limpio === "salida" ? "salida" : null
+}
+
+/** Etiqueta visible del tipo: «Entrada» / «Salida» (null si no es válido). */
+export function tipoEtiqueta(tipo: TipoRegistro | null | undefined): string | null {
+  return tipo === "entrada" ? "Entrada" : tipo === "salida" ? "Salida" : null
+}
+
+export type ResultadoTipo =
+  | { ok: true; tipo: TipoRegistro }
+  | { ok: false; code: string; error: string }
+
+/** Valida el `tipo` explícito de la API (registro manual). Fail-closed. */
+export function validarTipoRegistro(raw: unknown): ResultadoTipo {
+  return raw === "entrada" || raw === "salida"
+    ? { ok: true, tipo: raw }
+    : {
+        ok: false,
+        code: "tipo_invalido",
+        error: "El tipo debe ser «entrada» o «salida».",
+      }
+}
+
+export type ContenidoQr = "generador" | "ajeno"
+
+/**
+ * Clasifica el contenido decodificado de un QR fotografiado: el contrato del
+ * generador (8 con mayúscula y minúscula) → generador; cualquier otra cosa →
+ * ajeno. El contrato del reloj (12 base62) fue RETIRADO con el QR: una foto
+ * del viejo QR de un punto ya no se distingue de un QR ajeno.
  */
 export function clasificarContenidoQr(contenido: string | null): ContenidoQr {
   if (contenido === null) return "ajeno"
-  if (esTokenReloj(contenido)) return "reloj"
   if (esCadenaValida(contenido)) return "generador"
   return "ajeno"
 }
@@ -410,6 +424,8 @@ export interface FiltrosBitacoraNormalizados {
   hastaIso: string | null
   puntoId: string | null
   metodo: MetodoRegistro | null
+  /** Tipo del registro (entrada/salida); null = sin filtro. */
+  tipo: TipoRegistro | null
   /** Solo filas CON anomalías registradas (filtro «Con anomalías»). */
   soloAnomalias: boolean
 }
@@ -432,6 +448,7 @@ export function normalizarFiltrosBitacora(raw: {
   hasta?: unknown
   punto?: unknown
   metodo?: unknown
+  tipo?: unknown
   soloAnomalias?: unknown
 }): ResultadoFiltros {
   const texto = (valor: unknown): string =>
@@ -486,6 +503,18 @@ export function normalizarFiltrosBitacora(raw: {
     metodo = metodoCrudo
   }
 
+  let tipo: TipoRegistro | null = null
+  const tipoCrudo = texto(raw.tipo)
+  if (tipoCrudo.length > 0 && tipoCrudo !== "all") {
+    if (tipoCrudo !== "entrada" && tipoCrudo !== "salida") {
+      return {
+        ok: false,
+        error: "El tipo indicado no es válido (entrada o salida).",
+      }
+    }
+    tipo = tipoCrudo
+  }
+
   return {
     ok: true,
     filtros: {
@@ -494,6 +523,7 @@ export function normalizarFiltrosBitacora(raw: {
       hastaIso: hasta === null ? null : rangoDiaCdmx(hasta).hastaIso,
       puntoId,
       metodo,
+      tipo,
       soloAnomalias: raw.soloAnomalias === true || raw.soloAnomalias === "1",
     },
   }
@@ -503,7 +533,7 @@ export function normalizarFiltrosBitacora(raw: {
 
 export interface PuntoInputValido {
   nombre: string
-  /** null = sin coordenadas: solo el QR registra (la ubicación sola no). */
+  /** null = sin coordenadas: solo admite puntos INACTIVOS (aviso «Falta ubicación»). */
   lat: number | null
   lng: number | null
   radioM: number
@@ -515,11 +545,11 @@ export type ResultadoPunto =
   | { ok: false; code: string; error: string }
 
 /**
- * Valida la forma de un punto de acceso LITE: nombre 1–80 y coordenadas
- * OPCIONALES (si viene una, debe venir la otra; en rango y nunca el
- * marcador (0,0) — con coordenadas la ubicación en vivo sola también
- * registra; sin ellas solo el QR). `radioM` entero entre 10 y 5000
- * (default 150). `activo` booleano (default true).
+ * Valida la forma de un punto de acceso LITE: nombre 1–80 y `radioM` entero
+ * entre 10 y 5000 (default 150). Las coordenadas son OBLIGATORIAS para
+ * ACTIVAR el punto (sin QR ya no hay vía de registro sin ellas — código
+ * `coordenadas_requeridas`); con `activo === false` son opcionales (si viene
+ * una, debe venir la otra; en rango y nunca el marcador (0,0)).
  */
 export function validarPuntoInput(raw: {
   nombre?: unknown
@@ -540,6 +570,7 @@ export function validarPuntoInput(raw: {
       error: `El nombre no puede exceder ${RELOJ_NOMBRE_MAX} caracteres.`,
     }
   }
+  const activo = raw.activo === undefined ? true : raw.activo === true
   const numero = (valor: unknown): number | null =>
     typeof valor === "number" && Number.isFinite(valor) ? valor : null
   const lat = numero(raw.lat)
@@ -550,6 +581,14 @@ export function validarPuntoInput(raw: {
         ok: false,
         code: "coordenadas_incompletas",
         error: "Las coordenadas deben incluir latitud y longitud.",
+      }
+    }
+    if (activo) {
+      return {
+        ok: false,
+        code: "coordenadas_requeridas",
+        error:
+          "Para activar el punto necesitas sus coordenadas: pega el enlace de Google Maps o escríbelas a mano. Sin ubicación no hay geocerca con qué registrar; guarda el punto inactivo si aún no las tienes.",
       }
     }
   } else {
@@ -584,7 +623,6 @@ export function validarPuntoInput(raw: {
       error: `El radio debe estar entre ${RELOJ_RADIO_MIN_M} y ${RELOJ_RADIO_MAX_M} metros.`,
     }
   }
-  const activo = raw.activo === undefined ? true : raw.activo === true
   return { ok: true, punto: { nombre, lat, lng, radioM: radio, activo } }
 }
 
@@ -797,57 +835,58 @@ export function metodoEtiqueta(metodo: MetodoRegistro): string {
         : "Ubicación"
 }
 
-/** Texto de confirmación de un registro por QR (sin aviso CANCELAR). */
-export function textoRegistroQr(input: {
+/**
+ * Texto de confirmación de un registro por ENTRADA/SALIDA (sin aviso
+ * CANCELAR): «Entrada registrada: Juana en Recepción a 43 m del punto —
+ * fecha. Folio 123E4567.»
+ */
+export function textoRegistroPalabra(input: {
   nombre: string
   punto: string
+  tipo: TipoRegistro
   fechaIso: string
   folio: string
   distanciaM?: number | null
 }): string {
+  const etiqueta = tipoEtiqueta(input.tipo) ?? "Registro"
   const distancia =
     typeof input.distanciaM === "number" && Number.isFinite(input.distanciaM)
       ? ` a ${Math.round(input.distanciaM)} m del punto`
       : ""
-  return `Registro de acceso: ${input.nombre} en ${input.punto}${distancia} — ${fechaHoraCdmx(input.fechaIso)}. Folio ${input.folio}.`
+  return `${etiqueta} registrada: ${input.nombre} en ${input.punto}${distancia} — ${fechaHoraCdmx(input.fechaIso)}. Folio ${input.folio}.`
 }
 
-/** El código fotografiado ya venció (el QR de la pantalla rotó hace más de 5 min). */
-export const TEXTO_TOKEN_VENCIDO =
-  "El código ya no está vigente. Pide que actualicen el QR de la pantalla del punto de acceso e inténtalo de nuevo."
+/** El mensaje llega pero el teléfono no tiene ubicación en vivo vigente. */
+export function textoPalabraSinUbicacion(tipo: TipoRegistro): string {
+  const etiqueta = tipoEtiqueta(tipo) ?? "acceso"
+  return `No tengo una ubicación en tiempo real vigente de tu teléfono, así que no pude registrar tu ${etiqueta.toLowerCase()}. Comparte tu UBICACIÓN EN TIEMPO REAL (Adjuntar → Ubicación → Compartir ubicación en tiempo real) y escribe ${etiqueta.toUpperCase()} de nuevo para registrar tu acceso.`
+}
 
-/** El código alcanzó su tope de registros (20 trabajadores distintos). */
-export const TEXTO_TOKEN_AGOTADO =
-  "Este código ya alcanzó su límite de registros. Pide que actualicen el QR de la pantalla del punto de acceso."
+/**
+ * El MISMO tipo registrado hace menos de 15 minutos: duplicado, no se crea
+ * fila. La salida sin entrada previa SÍ se registra (sin alternancia).
+ */
+export function textoPalabraDuplicada(tipo: TipoRegistro, minutos: number): string {
+  const etiqueta = tipoEtiqueta(tipo) ?? "acceso"
+  const plazo = Math.max(1, Math.round(minutos))
+  return `Ya habías registrado tu ${etiqueta.toUpperCase()} hace ${plazo} minuto${plazo === 1 ? "" : "s"}. No es necesario repetirla.`
+}
 
-/** El mismo teléfono ya registró con este código: idempotente. */
-export const TEXTO_YA_REGISTRADO =
-  "Ya habías registrado tu acceso con este código. No es necesario volver a enviarlo."
-
-/** El teléfono registró hace menos de un minuto. */
+/** El mismo teléfono registró hace menos de un minuto. */
 export const TEXTO_MUY_PRONTO =
   "Acabas de registrar tu acceso. Espera un minuto antes de registrar de nuevo."
 
-/** Token de forma válida que no existe para este tenant (otro negocio o falso). */
-export const TEXTO_QR_AJENO =
-  "No reconocí ese código QR. Acércate a la pantalla del punto de acceso y fotografía su código actual."
-
-/** El punto de acceso del código fue desactivado. */
-export const TEXTO_PUNTO_INACTIVO =
-  "El punto de acceso de este código está desactivado. Consulta con el encargado del negocio."
+/** Redelivery del mismo mensaje (mismo message_id): idempotente. */
+export const TEXTO_YA_REGISTRADO =
+  "Ya habías registrado tu acceso con ese mensaje. No es necesario volver a enviarlo."
 
 /**
  * La ubicación estática (pin elegido en el mapa) no cuenta como registro:
- * el trabajador comparte su UBICACIÓN EN TIEMPO REAL o fotografía el QR.
- *
- * OJO: SIN consumidor en el flujo desde Lite — la ubicación estática
- * responde la confirmación genérica + `textoPistaRegistro()` (el pendiente
- * del doble factor que lo usaba fue retirado). Texto conservado a propósito
- * por el plan Lite (el plan lo mantiene como texto único): no re-cablearlo
- * creyendo que sigue siendo el mensaje dedicado de la ubicación estática.
+ * el trabajador comparte su UBICACIÓN EN TIEMPO REAL y escribe ENTRADA o
+ * SALIDA.
  */
 export function textoUbicacionEstatica(): string {
-  return "Esa ubicación estática no me sirve para registrar tu acceso (se puede elegir cualquier punto del mapa). Comparte tu UBICACIÓN EN TIEMPO REAL (Adjuntar → Ubicación → Compartir ubicación en tiempo real) o fotografía el QR del punto de acceso: con cualquiera de las dos registro tu acceso."
+  return "Esa ubicación estática no me sirve para registrar tu acceso (se puede elegir cualquier punto del mapa). Comparte tu UBICACIÓN EN TIEMPO REAL (Adjuntar → Ubicación → Compartir ubicación en tiempo real) y escribe ENTRADA o SALIDA para registrar tu acceso."
 }
 
 /**
@@ -857,26 +896,28 @@ export function textoUbicacionEstatica(): string {
  */
 export function textoSinPuntoCercano(cercano: PuntoCercanoInfo | null): string {
   if (!cercano) {
-    return "Registré tu ubicación, pero no encontré un punto de acceso cercano habilitado para registrar con ubicación. Acércate al punto y fotografía su QR para registrar tu acceso."
+    return "Registré tu ubicación, pero no encontré un punto de acceso cercano habilitado para registrar tu acceso. Acércate al punto de acceso y escribe ENTRADA o SALIDA."
   }
-  return `Registré tu ubicación, pero estás a ${Math.round(cercano.distanciaM)} m de ${cercano.nombre} y su radio es de ${Math.round(cercano.radioM)} m. Acércate al punto para registrar con tu ubicación, o fotografía el QR del punto de acceso.`
+  return `Registré tu ubicación, pero estás a ${Math.round(cercano.distanciaM)} m de ${cercano.nombre} y su radio es de ${Math.round(cercano.radioM)} m. Acércate al punto y escribe ENTRADA o SALIDA para registrar tu acceso.`
 }
 
 /**
- * Enfriamiento del registro por ubicación sola: el teléfono ya registró en
- * ese punto por este método hace menos de 2 h. El QR registra al instante.
+ * Enfriamiento del registro por ubicación sola (Pro): el teléfono ya
+ * registró en ese punto por este método hace menos de 2 h. El flujo LITE
+ * (ENTRADA/SALIDA) no usa esta ventana.
  */
 export function textoEnfriamiento(minutos: number, punto: string): string {
   const plazo = Math.max(1, Math.round(minutos))
-  return `Ya registraste tu acceso en ${punto} por ubicación hace poco; este punto vuelve a registrar por ubicación en ${plazo} minuto${plazo === 1 ? "" : "s"}. Para registrar antes, fotografía el QR del punto de acceso.`
+  return `Ya registraste tu acceso en ${punto} por ubicación hace poco; este punto vuelve a registrar por ubicación en ${plazo} minuto${plazo === 1 ? "" : "s"}.`
 }
 
 /**
- * Pista para una ubicación suelta (el QR o la ubicación en vivo dentro del
- * radio registran). Solo se envía si el tenant usa el reloj (≥ 1 punto activo).
+ * Pista para una ubicación suelta o al inicio de una sesión en vivo: el
+ * registro LITE es compartir la ubicación en tiempo real y escribir
+ * ENTRADA o SALIDA. Solo se envía si el tenant usa el reloj.
  */
 export function textoPistaRegistro(): string {
-  return "Nota: para registrar tu acceso puedes fotografíar el QR del punto de acceso o compartir tu ubicación en tiempo real estando dentro del radio del punto."
+  return "Para registrar tu acceso: comparte tu UBICACIÓN EN TIEMPO REAL y escribe ENTRADA o SALIDA."
 }
 
 /** Confirmación del registro MANUAL del propietario (casos sin GPS). */
@@ -895,6 +936,8 @@ export interface FilaBitacora {
   folio: string
   metodo: MetodoRegistro
   metodoEtiqueta: string
+  /** Tipo del registro (entrada/salida); null = histórico, manual o Pro. */
+  tipo: TipoRegistro | null
   registradoAt: string
   fechaCdmx: string
   horaCdmx: string
@@ -938,6 +981,7 @@ export interface FilaBitacora {
 export interface FilaBitacoraCruda {
   id: string
   metodo: MetodoRegistro
+  tipo?: string | null
   registrado_at: Date | string
   user_id: string
   username?: string | null
@@ -979,6 +1023,10 @@ function nivelDe(row: Pick<FilaBitacoraCruda, "nivel">): NivelRegistro | null {
     : null
 }
 
+function tipoDe(row: Pick<FilaBitacoraCruda, "tipo">): TipoRegistro | null {
+  return row.tipo === "entrada" || row.tipo === "salida" ? row.tipo : null
+}
+
 /** Anomalías guardadas como text[]; tolera jsonb y arreglo directo. */
 function anomaliasDe(valor: unknown): string[] {
   if (!Array.isArray(valor)) return []
@@ -1015,6 +1063,7 @@ export function filaBitacoraDe(row: FilaBitacoraCruda): FilaBitacora {
     folio: folioCorto(String(row.id)),
     metodo,
     metodoEtiqueta: metodoEtiqueta(metodo),
+    tipo: tipoDe(row),
     registradoAt,
     fechaCdmx: fechaCdmx(registradoAt),
     horaCdmx: horaCdmx(registradoAt),

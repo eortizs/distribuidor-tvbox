@@ -73,7 +73,6 @@ const TABLES = [
   "qr_lecturas",
   "wa_ubicaciones",
   "reloj_puntos_acceso",
-  "reloj_tokens",
   "reloj_registros",
   "reloj_cadena",
   "video_agent_conversations",

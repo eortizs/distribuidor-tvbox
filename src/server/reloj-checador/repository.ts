@@ -7,17 +7,12 @@ import {
   RELOJ_LISTA_MAX,
   RELOJ_PUNTOS_MAX,
   RELOJ_REGISTROS_MAX,
-  RELOJ_REUTILIZACION_MS,
-  RELOJ_TOKEN_USOS_MAX,
+  RELOJ_TIPO_DUPLICADO_MS,
   RELOJ_UBICACION_ENFRIAMIENTO_MS,
-  RELOJ_VIGENCIA_MS,
-  distanciaMetros,
   elegirPuntoCercano,
-  esTokenReloj,
   filaBitacoraDe,
   folioCorto,
   generarCodigoPunto,
-  generarTokenReloj,
   puntoMasCercano,
   type FilaBitacora,
   type FiltrosBitacoraNormalizados,
@@ -25,25 +20,31 @@ import {
   type PuntoCandidato,
   type PuntoCercanoInfo,
   type PuntoInputValido,
+  type TipoRegistro,
 } from "@/lib/reloj-checador"
 
 /*
- * Repositorio del «Reloj checador» versión LITE: puntos de acceso (con
- * geocerca opcional), tokens de QR y bitácora de registros. Todo corre bajo
- * RLS (el tenant sale del contexto ALS: el gateway corre el entrante bajo
- * `runWithTenant` y las rutas API bajo la sesión del usuario). Las escrituras
- * de tokens/registros aplican los topes en transacción con advisory lock por
- * tenant y publican el evento realtime `reloj_checador` SIEMPRE tras el
- * COMMIT.
+ * Repositorio del «Reloj checador» versión LITE (ENTRADA/SALIDA): puntos de
+ * acceso (con geocerca OBLIGATORIA para activar) y bitácora de registros.
+ * Todo corre bajo RLS (el tenant sale del contexto ALS: el gateway corre el
+ * entrante bajo `runWithTenant` y las rutas API bajo la sesión del usuario).
+ * Las escrituras de registros aplican los topes en transacción con advisory
+ * lock por tenant y publican el evento realtime `reloj_checador` SIEMPRE
+ * tras el COMMIT.
  *
- * LITE (plan reloj-checador-lite; doble factor y blindado retirados):
- *   - el QR registra SOLO (la ubicación en vivo fresca del teléfono se
- *     guarda como EVIDENCIA —coords, precisión, distancia/radio incluso
- *     fuera del radio— y JAMÁS rechaza);
- *   - la ubicación en vivo SOLA registra en el punto activo con coordenadas
- *     más cercano dentro de su radio (`registrarPorUbicacion`: 1 vez por
- *     sesión de ubicación y 1 vez cada 2 h por punto);
- *   - `registrarManual` cubre los casos sin GPS con motivo.
+ * ENTRADA/SALIDA (plan reloj-checador-entrada-salida-ubicacion; el QR y sus
+ * tokens fueron RETIRADOS del panel — Pro los comparte desde
+ * /home/peoplecheck-pro):
+ *   - `registrarPorPalabra`: el trabajador comparte su UBICACIÓN EN TIEMPO
+ *     REAL (≤ 15 min) y escribe ENTRADA o SALIDA; el servidor registra en el
+ *     punto activo con coordenadas más cercano dentro de su radio (geocerca
+ *     bloqueante), con intervalo de 60 s por teléfono y duplicado del mismo
+ *     tipo en 15 min;
+ *   - `registrarPorUbicacion` es SOLO de Pro (API de dispositivos): punto
+ *     más cercano dentro del radio, 1 vez por sesión y 1 vez cada 2 h por
+ *     (teléfono, punto, tipo) — la app puede mandar `tipo` (entrada/salida)
+ *     y el enfriamiento se acota AL MISMO tipo;
+ *   - `registrarManual` cubre los casos sin GPS con motivo y tipo.
  *
  * REGLAS de la casa: todo valor del SQL por placeholder y RETURNING en todo
  * UPDATE cuyo resultado se consuma; en consultas dinámicas el helper
@@ -205,158 +206,60 @@ export async function actualizarPunto(
   })
 }
 
-/* --------------------------------- tokens --------------------------------- */
-
-export interface TokenEmitido {
-  token: string
-  emitidoAt: string
-  expiraAt: string
-  punto: PuntoAcceso
-}
-
-/**
- * Emite el token del QR del punto (transacción): si el punto tiene un token
- * emitido hace < 30 s y vigente lo REUTILIZA (dos pantallas del mismo punto
- * muestran el mismo QR y se escriben menos filas); si no, inserta uno nuevo
- * con vigencia de 10 min y poda los expirados en la misma transacción (con
- * savepoint: un fallo de la poda nunca rompe la emisión). Rechaza puntos
- * inactivos (422) e ids ajenos (404, RLS sin oráculo).
- */
-export async function emitirToken(puntoAccesoId: string): Promise<TokenEmitido> {
-  const vigenciaSegundos = Math.round(RELOJ_VIGENCIA_MS / 1000)
-  const reutilizacionSegundos = Math.round(RELOJ_REUTILIZACION_MS / 1000)
-  return withTransaction(async (client) => {
-    await client.query(
-      `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`,
-      [puntoAccesoId]
-    )
-    const puntoRow = await client.query(
-      `SELECT ${PUNTO_COLUMNS}
-         FROM reloj_puntos_acceso
-        WHERE id = $1::uuid
-        LIMIT 1`,
-      [puntoAccesoId]
-    )
-    const puntoFila = puntoRow.rows[0]
-    if (!puntoFila) {
-      throw new AppError(404, "not_found", "El punto de acceso no existe.")
-    }
-    const punto = puntoDeRow(puntoFila)
-    if (punto.activo !== true) {
-      throw new AppError(
-        422,
-        "punto_inactivo",
-        "El punto de acceso está desactivado; actívalo para mostrar su QR."
-      )
-    }
-    // En Lite las coordenadas son opcionales: un punto sin ubicación sigue
-    // emitiendo QR (solo el QR registra; la ubicación sola es para puntos
-    // con coordenadas).
-    const reutilizable = await client.query(
-      `SELECT token, emitido_at, expira_at
-         FROM reloj_tokens
-        WHERE punto_acceso_id = $1::uuid
-          AND emitido_at > now() - ($2 || ' seconds')::interval
-          AND expira_at > now()
-        ORDER BY emitido_at DESC, id DESC
-        LIMIT 1`,
-      [puntoAccesoId, String(reutilizacionSegundos)]
-    )
-    const previo = reutilizable.rows[0] as
-      | { token: unknown; emitido_at: unknown; expira_at: unknown }
-      | undefined
-    if (previo) {
-      return {
-        token: String(previo.token),
-        emitidoAt: new Date(String(previo.emitido_at)).toISOString(),
-        expiraAt: new Date(String(previo.expira_at)).toISOString(),
-        punto,
-      }
-    }
-    for (let intento = 0; intento < 3; intento++) {
-      const token = generarTokenReloj()
-      try {
-        const insertado = await client.query(
-          `INSERT INTO reloj_tokens (punto_acceso_id, token, expira_at)
-           VALUES ($1::uuid, $2, now() + ($3 || ' seconds')::interval)
-           RETURNING token, emitido_at, expira_at`,
-          [puntoAccesoId, token, String(vigenciaSegundos)]
-        )
-        const fila = insertado.rows[0] as
-          | { token: unknown; emitido_at: unknown; expira_at: unknown }
-          | undefined
-        if (fila) {
-          // Poda de expirados en la misma transacción, protegida por
-          // savepoint: un fallo aquí no debe anular la emisión.
-          try {
-            await client.query("SAVEPOINT poda_reloj_tokens")
-            await client.query("SELECT podar_reloj_tokens()")
-            await client.query("RELEASE SAVEPOINT poda_reloj_tokens")
-          } catch {
-            await client
-              .query("ROLLBACK TO SAVEPOINT poda_reloj_tokens")
-              .catch(() => undefined)
-          }
-          return {
-            token: String(fila.token),
-            emitidoAt: new Date(String(fila.emitido_at)).toISOString(),
-            expiraAt: new Date(String(fila.expira_at)).toISOString(),
-            punto,
-          }
-        }
-      } catch (error) {
-        // Colisión del token (índice único GLOBAL): nuevo sorteo.
-        if ((error as { code?: string }).code === "23505" && intento < 2) {
-          continue
-        }
-        throw error
-      }
-    }
-    throw new AppError(
-      500,
-      "token_agotado",
-      "No se pudo emitir el código. Intenta de nuevo."
-    )
-  })
-}
-
 /* ------------------------------- registros -------------------------------- */
 
-export type ResultadoRegistroQr =
+/** Resultados que comparten los registros por UBICACIÓN (Pro y palabra Lite). */
+type ResultadoRegistroComun =
   | {
       tipo: "registrado"
       id: string
       folio: string
       punto: string
-      /** Distancia medida (null sin coordenadas del punto o del trabajador). */
+      /** Distancia medida al punto (siempre presente: la geocerca es bloqueante). */
       distanciaM: number | null
       registradoAt: string
     }
   | { tipo: "ya_registrado" }
-  | { tipo: "vencido" }
-  | { tipo: "agotado" }
-  | {
-      tipo: "invalido"
-      motivo: "desconocido" | "punto_inactivo"
-    }
   | { tipo: "muy_pronto" }
 
-/** Resultados que SOLO produce el registro por UBICACIÓN SOLA. */
+/** Resultados que SOLO produce el registro por UBICACIÓN SOLA (Pro, sin tipo). */
 export type ResultadoRegistroUbicacion =
-  | ResultadoRegistroQr
+  | ResultadoRegistroComun
   | { tipo: "sin_punto"; cercano: PuntoCercanoInfo | null }
   | { tipo: "enfriamiento"; minutos: number; punto: string }
 
-export interface RegistrarPorQrInput {
-  token: string
+/** Resultados del registro por PALABRA (ENTRADA/SALIDA, flujo Lite). */
+export type ResultadoRegistroPalabra =
+  | {
+      tipo: "registrado"
+      /** La palabra registrada (ENTRADA o SALIDA). */
+      palabra: TipoRegistro
+      id: string
+      folio: string
+      punto: string
+      /** Distancia medida al punto (siempre presente: la geocerca es bloqueante). */
+      distanciaM: number | null
+      registradoAt: string
+    }
+  | { tipo: "ya_registrado" }
+  | { tipo: "muy_pronto" }
+  | {
+      tipo: "duplicado"
+      /** El tipo repetido dentro de la ventana de 15 min. */
+      palabra: TipoRegistro
+      minutos: number
+    }
+  | { tipo: "sin_punto"; cercano: PuntoCercanoInfo | null }
+
+interface RegistroPalabraInput {
+  /** La palabra interpretada por `parsePalabraRegistro` en el gateway. */
+  tipo: TipoRegistro
   phone: string
   userId: string
-  /**
-   * Coordenadas del trabajador (ubicación en vivo): EVIDENCIA opcional en
-   * Lite — null registra igual y jamás rechaza.
-   */
-  lat: number | null
-  lng: number | null
+  /** Coordenadas de la UBICACIÓN EN VIVO vigente (obligatorias: el gateway
+   * responde la guía cuando no las hay). */
+  lat: number
+  lng: number
   /** Precisión del GPS del trabajador en metros (null si WhatsApp no la trae). */
   precisionM: number | null
   pushName?: string | null
@@ -431,41 +334,29 @@ async function revisarTopeRegistros(
 }
 
 /**
- * Registra un acceso por QR en UNA transacción (Lite): dedupe de redelivery
- * por `message_id` → fila del token con `FOR UPDATE` → punto activo →
- * vigente → tope de usos → sin registro previo de ese teléfono con ese
- * código → intervalo mínimo de 60 s por teléfono → INSERT + `usos + 1`.
- *
- * Las coordenadas del trabajador son EVIDENCIA opcional: con coordenadas
- * del punto y del trabajador guarda distancia/radio (aunque quede fuera del
- * radio — la geocerca nunca rechaza por QR); sin ellas guarda NULL.
- *
- * Devuelve un resultado discriminado; jamás lanza por reglas de negocio
- * (solo por fallo de infraestructura, que el gateway traduce a aviso
- * honesto).
+ * Registra un acceso por PALABRA (ENTRADA/SALIDA) en UNA transacción:
+ * dedupe de redelivery por `message_id` → candidatos (activos, con
+ * coordenadas) → `elegirPuntoCercano` (radio + tolerancia del GPS;
+ * geocerca BLOQUEANTE: fuera → `sin_punto` con el más cercano) → ÚLTIMO
+ * registro del teléfono: hace < 60 s → `muy_pronto`; mismo tipo hace <
+ * 15 min → `duplicado` (sin alternancia: el tipo contrario se registra) →
+ * INSERT `metodo='ubicacion'`, `nivel='simple'`, `tipo`, token NULL, coords
+ * DEL TRABAJADOR con su distancia/radio. Publica el evento realtime tras el
+ * COMMIT. Jamás lanza por reglas de negocio (solo por fallo de
+ * infraestructura, que el gateway traduce a aviso honesto).
  */
-export async function registrarPorQr(
-  input: RegistrarPorQrInput
-): Promise<ResultadoRegistroQr> {
-  const token = typeof input.token === "string" ? input.token.trim() : ""
-  if (!esTokenReloj(token)) {
-    return { tipo: "invalido", motivo: "desconocido" }
-  }
+export async function registrarPorPalabra(
+  input: RegistroPalabraInput
+): Promise<ResultadoRegistroPalabra> {
   const phone = input.phone.replace(/\D+/g, "")
   const pushName = acotarPushName(input.pushName)
   const username = acotarUsername(input.username)
   const messageId = acotarMessageId(input.messageId)
-  const latTrabajador = input.lat === null ? null : Number(input.lat)
-  const lngTrabajador = input.lng === null ? null : Number(input.lng)
-  const conUbicacionTrabajador =
-    latTrabajador !== null &&
-    lngTrabajador !== null &&
-    Number.isFinite(latTrabajador) &&
-    Number.isFinite(lngTrabajador)
+  const palabra = input.tipo
 
   const resultado = await withTransaction(
-    async (client): Promise<ResultadoRegistroQr> => {
-      // Redelivery de Baileys (misma foto reenviada): ya quedó registrado.
+    async (client): Promise<ResultadoRegistroPalabra> => {
+      // Redelivery de Baileys (mismo mensaje reenviado): ya quedó registrado.
       if (messageId !== null) {
         const repetido = await client.query(
           `SELECT id FROM reloj_registros
@@ -476,104 +367,83 @@ export async function registrarPorQr(
         if (repetido.rows.length > 0) return { tipo: "ya_registrado" }
       }
 
-      const filaToken = await client.query(
-        `SELECT t.id, t.token, t.emitido_at, t.expira_at, t.usos,
-                t.punto_acceso_id,
-                p.activo AS punto_activo,
-                p.nombre AS punto_nombre,
-                p.lat AS punto_lat,
-                p.lng AS punto_lng,
-                p.radio_m AS punto_radio_m
-           FROM reloj_tokens t
-           JOIN reloj_puntos_acceso p ON p.id = t.punto_acceso_id
-          WHERE t.token = $1
-          LIMIT 1
-          FOR UPDATE OF t`,
-        [token]
+      const candidatos = await client.query(
+        `SELECT id, nombre, lat, lng, radio_m
+            FROM reloj_puntos_acceso
+           WHERE activo
+             AND lat IS NOT NULL AND lng IS NOT NULL`
       )
-      const fila = filaToken.rows[0] as
-        | {
-            id: unknown
-            punto_acceso_id: unknown
-            emitido_at: unknown
-            expira_at: unknown
-            usos: unknown
-            punto_activo: unknown
-            punto_nombre: unknown
-            punto_lat: unknown
-            punto_lng: unknown
-            punto_radio_m: unknown
-          }
-        | undefined
-      if (!fila) return { tipo: "invalido", motivo: "desconocido" }
-      if (fila.punto_activo !== true) {
-        return { tipo: "invalido", motivo: "punto_inactivo" }
+      const lista: PuntoCandidato[] = candidatos.rows.map((row) => {
+        const r = row as Record<string, unknown>
+        return {
+          id: String(r.id),
+          nombre: String(r.nombre),
+          lat: r.lat === null || r.lat === undefined ? null : Number(r.lat),
+          lng: r.lng === null || r.lng === undefined ? null : Number(r.lng),
+          radioM: Number(r.radio_m ?? 150),
+          activo: true,
+        }
+      })
+      const elegido = elegirPuntoCercano(
+        lista,
+        input.lat,
+        input.lng,
+        input.precisionM
+      )
+      if (!elegido) {
+        const cercano = puntoMasCercano(lista, input.lat, input.lng)
+        return { tipo: "sin_punto", cercano }
       }
-      const latPunto =
-        fila.punto_lat === null || fila.punto_lat === undefined
-          ? null
-          : Number(fila.punto_lat)
-      const lngPunto =
-        fila.punto_lng === null || fila.punto_lng === undefined
-          ? null
-          : Number(fila.punto_lng)
-      const puntoConCoordenadas = latPunto !== null && lngPunto !== null
-      if (new Date(String(fila.expira_at)).getTime() <= Date.now()) {
-        return { tipo: "vencido" }
-      }
-      if (Number(fila.usos) >= RELOJ_TOKEN_USOS_MAX) {
-        return { tipo: "agotado" }
-      }
+      const punto = elegido.punto
 
-      const repetido = await client.query(
-        `SELECT id FROM reloj_registros
-          WHERE token = $1 AND phone = $2
+      // ÚLTIMO registro del teléfono: intervalo mínimo de 60 s y duplicado
+      // del MISMO tipo dentro de 15 min (el tipo contrario nunca es
+      // duplicado: una SALIDA sin ENTRADA previa se registra).
+      const ultimo = await client.query(
+        `SELECT EXTRACT(EPOCH FROM (now() - registrado_at)) AS segundos, tipo
+           FROM reloj_registros
+          WHERE phone = $1
+          ORDER BY registrado_at DESC
           LIMIT 1`,
-        [token, phone]
+        [phone]
       )
-      if (repetido.rows.length > 0) return { tipo: "ya_registrado" }
-
-      const segundos = await segundosDesdeUltimoRegistro(client, phone)
-      if (
-        segundos !== null &&
-        segundos * 1000 < RELOJ_INTERVALO_MIN_MS
-      ) {
-        return { tipo: "muy_pronto" }
-      }
-
-      // Evidencia de geocerca: solo con coordenadas del punto Y del
-      // trabajador. En Lite JAMÁS rechaza por ubicación — la distancia y el
-      // radio del punto quedan como dato de la bitácora.
-      let distanciaM: number | null = null
-      let radioM: number | null = null
-      if (puntoConCoordenadas && conUbicacionTrabajador) {
-        const medida = distanciaMetros(
-          latTrabajador as number,
-          lngTrabajador as number,
-          latPunto as number,
-          lngPunto as number
-        )
-        radioM = Number(fila.punto_radio_m ?? 150)
-        distanciaM = medida
+      const ultimaFila = ultimo.rows[0] as
+        | { segundos: unknown; tipo: unknown }
+        | undefined
+      if (ultimaFila) {
+        const ms = Number(ultimaFila.segundos ?? 0) * 1000
+        if (ms < RELOJ_INTERVALO_MIN_MS) return { tipo: "muy_pronto" }
+        if (
+          (ultimaFila.tipo === "entrada" || ultimaFila.tipo === "salida") &&
+          ultimaFila.tipo === palabra &&
+          ms < RELOJ_TIPO_DUPLICADO_MS
+        ) {
+          return {
+            tipo: "duplicado",
+            palabra,
+            minutos: Math.max(1, Math.ceil(ms / 60_000)),
+          }
+        }
       }
 
       try {
         const insertado = await insertarRegistroConCadena(client, {
-          puntoId: String(fila.punto_acceso_id),
-          metodo: "qr",
+          puntoId: punto.id,
+          metodo: "ubicacion",
           nivel: "simple",
-          token,
-          qrEmitidoAt: new Date(String(fila.emitido_at)).toISOString(),
+          tipo: palabra,
+          token: null,
+          qrEmitidoAt: null,
           userId: input.userId,
           phone,
           pushName,
           username,
-          lat: conUbicacionTrabajador ? latTrabajador : null,
-          lng: conUbicacionTrabajador ? lngTrabajador : null,
+          lat: input.lat,
+          lng: input.lng,
           precisionM: input.precisionM,
           altitudM: null,
-          distanciaM,
-          radioAplicadoM: radioM,
+          distanciaM: elegido.distanciaM,
+          radioAplicadoM: punto.radioM,
           messageId,
           motivoManual: null,
           registradoPor: null,
@@ -584,21 +454,18 @@ export async function registrarPorQr(
           anomalias: [],
           selfieSha256: null,
         })
-        await client.query(
-          "UPDATE reloj_tokens SET usos = usos + 1 WHERE id = $1::uuid",
-          [String(fila.id)]
-        )
         await revisarTopeRegistros(client)
         return {
           tipo: "registrado",
+          palabra,
           id: insertado.id,
           folio: folioCorto(insertado.id),
-          punto: String(fila.punto_nombre),
-          distanciaM,
+          punto: punto.nombre,
+          distanciaM: elegido.distanciaM,
           registradoAt: insertado.registradoAt,
         }
       } catch (error) {
-        // Carrera: otro turno del mismo teléfono ganó el índice único.
+        // Carrera de redelivery: otro turno insertó el mismo message_id.
         if ((error as { code?: string }).code === "23505") {
           return { tipo: "ya_registrado" }
         }
@@ -616,6 +483,8 @@ export interface RegistrarManualInput {
   userId: string
   puntoId: string
   motivo: string
+  /** ENTRADA/SALIDA del registro manual (opcional; null = sin tipo). */
+  tipo?: TipoRegistro | null
   /** Cuenta del PROPIETARIO que registra a mano (`registrado_por`). */
   autorId: string
 }
@@ -656,10 +525,12 @@ export async function registrarManual(
       )
     }
     // El registro manual no valida ningún factor: nivel NULL (histórico).
+    // El tipo (ENTRADA/SALIDA) llega validado de la ruta; por omisión NULL.
     const insertado = await insertarRegistroConCadena(client, {
       puntoId: punto.id,
       metodo: "manual",
       nivel: null,
+      tipo: input.tipo ?? null,
       token: null,
       qrEmitidoAt: null,
       userId: input.userId,
@@ -700,20 +571,26 @@ export interface RegistrarPorUbicacionInput {
   lat: number
   lng: number
   precisionM: number | null
+  /** ENTRADA/SALIDA que manda la app de Pro (opcional; null = sin tipo). */
+  tipo?: TipoRegistro | null
   pushName?: string | null
   username?: string | null
   messageId?: string | null
 }
 
 /**
- * Registro por UBICACIÓN SOLA en UNA transacción:
+ * Registro por UBICACIÓN SOLA en UNA transacción (SOLO Pro, API de
+ * dispositivos):
  * dedupe por `message_id` → candidatos (activos, con coordenadas) →
  * `elegirPuntoCercano` (radio + tolerancia del GPS) → sin punto →
  * `sin_punto` con el más cercano → enfriamiento de 2 h por (teléfono,
- * punto) contando SOLO registros `metodo='ubicacion'` → intervalo de 60 s
- * por teléfono → INSERT `metodo='ubicacion'`, token NULL, punto asignado y
- * coords DEL TRABAJADOR con su distancia/radio. Publica el evento realtime
- * tras el COMMIT. Jamás lanza por reglas de negocio.
+ * punto, tipo) contando SOLO registros `metodo='ubicacion'` — con `tipo`
+ * la ventana se acota AL MISMO tipo, así que una entrada no bloquea la
+ * salida del mismo turno → intervalo de 60 s
+ * por teléfono → INSERT `metodo='ubicacion'`, `tipo` del input (o NULL),
+ * token NULL, punto asignado y coords DEL TRABAJADOR con su distancia/radio.
+ * Publica el evento realtime tras el COMMIT. Jamás lanza por reglas de
+ * negocio.
  */
 export async function registrarPorUbicacion(
   input: RegistrarPorUbicacionInput
@@ -765,13 +642,17 @@ export async function registrarPorUbicacion(
       }
       const punto = elegido.punto
 
-      // Enfriamiento de 2 h por (teléfono, punto) SOLO por este método:
-      // el QR no consume (ni respeta) esta ventana.
+      // Enfriamiento de 2 h por (teléfono, punto, tipo) SOLO por este
+      // método: el flujo LITE (ENTRADA/SALIDA) no consume ni respeta esta
+      // ventana y, con `tipo`, la ventana se acota AL MISMO tipo — una
+      // entrada registrada por la app no bloquea la salida del mismo turno.
+      const tipoRegistro = input.tipo ?? null
       const ultimoUbicacion = await client.query(
         `SELECT EXTRACT(EPOCH FROM (now() - max(registrado_at))) AS segundos
-           FROM reloj_registros
-          WHERE phone = $1 AND punto_acceso_id = $2::uuid AND metodo = 'ubicacion'`,
-        [phone, punto.id]
+            FROM reloj_registros
+           WHERE phone = $1 AND punto_acceso_id = $2::uuid AND metodo = 'ubicacion'
+             AND tipo IS NOT DISTINCT FROM $3`,
+        [phone, punto.id, tipoRegistro]
       )
       const segundosUbicacion = ultimoUbicacion.rows[0]?.segundos
       if (
@@ -801,6 +682,7 @@ export async function registrarPorUbicacion(
           puntoId: punto.id,
           metodo: "ubicacion",
           nivel: "simple",
+          tipo: tipoRegistro,
           token: null,
           qrEmitidoAt: null,
           userId: input.userId,
@@ -849,7 +731,7 @@ export async function registrarPorUbicacion(
 /**
  * Resumen de puntos ACTIVOS: `total` = «el tenant usa el reloj» (pista de
  * ubicación suelta) y `conCoordenadas` = hay puntos que registran con la
- * ubicación en vivo sola.
+ * ubicación en vivo (palabra ENTRADA/SALIDA o la API de Pro).
  */
 export async function resumenPuntosActivos(): Promise<{
   total: number
@@ -885,6 +767,7 @@ export interface OpcionesBitacora {
 interface BitacoraRow {
   id: string
   metodo: MetodoRegistro
+  tipo: string | null
   registrado_at: Date | string
   user_id: string
   phone: string
@@ -926,6 +809,7 @@ function condicionesBitacora(
   if (filtros.hastaIso) condiciones.push(`r.registrado_at < ${p(filtros.hastaIso)}`)
   if (filtros.puntoId) condiciones.push(`r.punto_acceso_id = ${p(filtros.puntoId)}::uuid`)
   if (filtros.metodo) condiciones.push(`r.metodo = ${p(filtros.metodo)}`)
+  if (filtros.tipo) condiciones.push(`r.tipo = ${p(filtros.tipo)}`)
   if (filtros.soloAnomalias) {
     condiciones.push("cardinality(r.anomalias) > 0")
   }
@@ -954,7 +838,7 @@ export async function listarBitacora(
   const offset = Math.max(0, Math.trunc(Number(opciones.offset) || 0))
 
   const result = await pool.query<BitacoraRow>(
-    `SELECT r.id, r.metodo, r.registrado_at, r.user_id, r.phone,
+    `SELECT r.id, r.metodo, r.tipo, r.registrado_at, r.user_id, r.phone,
             r.push_name, r.username, r.punto_acceso_id,
             p.nombre AS punto_nombre, p.codigo AS punto_codigo,
             r.lat, r.lng, r.precision_m, r.distancia_m, r.radio_aplicado_m,

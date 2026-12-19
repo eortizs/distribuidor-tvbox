@@ -1,15 +1,21 @@
 #!/usr/bin/env node
 /**
- * Pruebas del dominio puro del RELOJ CHECADOR versión LITE
+ * Pruebas del dominio puro del RELOJ CHECADOR versión LITE ENTRADA/SALIDA
  * (src/lib/reloj-checador.ts):
- *  - generación uniforme de tokens (12) y códigos de punto (6) con fuentes
- *    reales y degeneradas, y forma (`esTokenReloj` / `esCodigoPunto`);
- *  - clasificación del contenido de un QR fotografiado (reloj / generador /
- *    ajeno) sin cruzar contratos;
- *  - folio corto, textos deterministas y fechas CDMX;
- *  - rango de día CDMX (offset -06:00 fijo) y filtros de bitácora;
- *  - validación de puntos de acceso (Lite: coordenadas OPCIONALES), mapeo
- *    de fila (valores HISTÓRICOS conservados) y aviso de tope.
+ *  - palabra de registro (`parsePalabraRegistro`: frase CERRADA entrada/
+ *    salida; «salida de caja» o «mi entrada» NO se interceptan);
+ *  - tipo (`tipoEtiqueta` / `validarTipoRegistro`) y textos deterministas
+ *    de la ENTRADA/SALIDA (confirmación, sin ubicación, duplicado, pista);
+ *  - código de soporte del punto (6) con fuentes reales y degeneradas;
+ *  - folio corto, fechas CDMX, rango de día CDMX y filtros de bitácora
+ *    (incluido el filtro `tipo`);
+ *  - validación de puntos de acceso (coordenadas OBLIGATORIAS para
+ *    activar), mapeo de fila (valores HISTÓRICOS conservados + tipo) y
+ *    aviso de tope.
+ *
+ * El QR y sus tokens fueron RETIRADOS (plan
+ * reloj-checador-entrada-salida-ubicacion): los casos de token/clasificación
+ * de 12 salieron con él.
  *
  * Corre con Node directo:
  *
@@ -30,26 +36,18 @@ import {
   RELOJ_RADIO_MAX_M,
   RELOJ_RADIO_MIN_M,
   RELOJ_REGISTROS_MAX,
-  RELOJ_TOKEN_LONGITUD,
-  RELOJ_TOKEN_USOS_MAX,
+  RELOJ_TIPO_DUPLICADO_MS,
   RELOJ_UBICACION_ENFRIAMIENTO_MS,
   RELOJ_UBICACION_VIGENCIA_MS,
-  RELOJ_VIGENCIA_MS,
   TEXTO_ERROR_REGISTRO,
   TEXTO_MUY_PRONTO,
-  TEXTO_PUNTO_INACTIVO,
-  TEXTO_QR_AJENO,
   TEXTO_REGISTRO_MANUAL,
-  TEXTO_TOKEN_AGOTADO,
-  TEXTO_TOKEN_VENCIDO,
   TEXTO_YA_REGISTRADO,
   avisoTopeRegistros,
-  clasificarContenidoQr,
   distanciaMetros,
   elegirPuntoCercano,
   esEnlaceCortoMapa,
   esEnlaceMapa,
-  esTokenReloj,
   microGrados,
   centesimasAltitud,
   redondearEntero,
@@ -62,21 +60,25 @@ import {
   filaBitacoraDe,
   folioCorto,
   generarCodigoPunto,
-  generarTokenReloj,
   horaCdmx,
   metodoEtiqueta,
   nombreVisibleReloj,
   normalizarFiltrosBitacora,
   normalizarModo,
+  parsePalabraRegistro,
   puntoMasCercano,
   rangoDiaCdmx,
   textoEnfriamiento,
+  textoPalabraDuplicada,
+  textoPalabraSinUbicacion,
   textoPistaRegistro,
+  textoRegistroPalabra,
   textoSinPuntoCercano,
   textoUbicacionEstatica,
+  tipoEtiqueta,
   validarMotivoManual,
   validarPuntoInput,
-  textoRegistroQr,
+  validarTipoRegistro,
 } from "../src/lib/reloj-checador.ts"
 
 let passed = 0
@@ -91,103 +93,135 @@ const ALFABETO_RE = /^[A-Za-z0-9]+$/
 const RELOJ_CDMX = { lat: 19.432608, lng: -99.133209 }
 const GRADOS_POR_METRO = 1 / 111_195
 
-/* ------------------------- tokens y códigos de punto ---------------------- */
+/* ---------------------- palabra de registro (tipo) ------------------------- */
 
-check("generarTokenReloj: 12 caracteres del alfabeto en miles de muestras", () => {
-  for (let i = 0; i < 2_000; i++) {
-    const token = generarTokenReloj()
-    assert.equal(token.length, RELOJ_TOKEN_LONGITUD)
-    assert.match(token, ALFABETO_RE)
-    assert.ok(esTokenReloj(token))
+check("parsePalabraRegistro: entrada/salida con mayúsculas, acentos y puntuación final", () => {
+  assert.equal(parsePalabraRegistro("entrada"), "entrada")
+  assert.equal(parsePalabraRegistro("ENTRADA"), "entrada")
+  assert.equal(parsePalabraRegistro("Entrada."), "entrada")
+  assert.equal(parsePalabraRegistro("  entrada  "), "entrada")
+  assert.equal(parsePalabraRegistro("entrada,"), "entrada")
+  assert.equal(parsePalabraRegistro("salida!"), "salida")
+  assert.equal(parsePalabraRegistro("SALIDA"), "salida")
+  // Solo puntuación FINAL: la inicial no se quita (fail-closed).
+  assert.equal(parsePalabraRegistro("¿salida?"), null)
+})
+
+check("parsePalabraRegistro: frases abiertas o palabras derivadas NO se interceptan", () => {
+  assert.equal(parsePalabraRegistro("salida de caja"), null)
+  assert.equal(parsePalabraRegistro("mi entrada"), null)
+  assert.equal(parsePalabraRegistro("entradas"), null)
+  assert.equal(parsePalabraRegistro("salidas"), null)
+  assert.equal(parsePalabraRegistro("la salida es por allá"), null)
+  assert.equal(parsePalabraRegistro("registrar entrada"), null)
+  assert.equal(parsePalabraRegistro(""), null)
+  assert.equal(parsePalabraRegistro(null), null)
+  assert.equal(parsePalabraRegistro(42), null)
+  assert.equal(parsePalabraRegistro(undefined), null)
+})
+
+check("tipoEtiqueta y validarTipoRegistro", () => {
+  assert.equal(tipoEtiqueta("entrada"), "Entrada")
+  assert.equal(tipoEtiqueta("salida"), "Salida")
+  assert.equal(tipoEtiqueta(null), null)
+  assert.equal(tipoEtiqueta("otro"), null)
+  const ok = validarTipoRegistro("salida")
+  assert.equal(ok.ok, true)
+  if (ok.ok) assert.equal(ok.tipo, "salida")
+  const malo = validarTipoRegistro("permuta")
+  assert.equal(malo.ok, false)
+  if (!malo.ok) assert.equal(malo.code, "tipo_invalido")
+})
+
+check("textos de la ENTRADA/SALIDA deterministas y sin QR", () => {
+  const confirmacion = textoRegistroPalabra({
+    nombre: "Juana",
+    punto: "Bodega Norte",
+    tipo: "entrada",
+    fechaIso: "2026-12-18T16:30:00.000Z",
+    folio: "123E4567",
+    distanciaM: 42.6,
+  })
+  assert.ok(confirmacion.startsWith("Entrada registrada:"))
+  assert.ok(confirmacion.includes("Juana"))
+  assert.ok(confirmacion.includes("Bodega Norte"))
+  assert.ok(confirmacion.includes("a 43 m del punto"))
+  assert.ok(confirmacion.includes("Folio 123E4567"))
+  const salida = textoRegistroPalabra({
+    nombre: "Juana",
+    punto: "Bodega Norte",
+    tipo: "salida",
+    fechaIso: "2026-12-18T16:30:00.000Z",
+    folio: "123E4567",
+  })
+  assert.ok(salida.startsWith("Salida registrada:"))
+  assert.ok(!salida.includes("m del punto"))
+  assert.ok(!confirmacion.includes("QR"))
+  assert.ok(!confirmacion.includes("undefined"))
+
+  const sinUbicacion = textoPalabraSinUbicacion("entrada")
+  assert.ok(sinUbicacion.includes("UBICACIÓN EN TIEMPO REAL"))
+  assert.ok(sinUbicacion.includes("ENTRADA"))
+  assert.ok(!sinUbicacion.includes("QR"))
+  const sinUbicacionSalida = textoPalabraSinUbicacion("salida")
+  assert.ok(sinUbicacionSalida.includes("SALIDA"))
+
+  const duplicada = textoPalabraDuplicada("entrada", 12)
+  assert.ok(duplicada.includes("Ya habías registrado tu ENTRADA"))
+  assert.ok(duplicada.includes("12 minutos"))
+  assert.ok(textoPalabraDuplicada("salida", 1).includes("1 minuto"))
+
+  const pista = textoPistaRegistro()
+  assert.ok(pista.includes("UBICACIÓN EN TIEMPO REAL"))
+  assert.ok(pista.includes("ENTRADA o SALIDA"))
+  assert.ok(!pista.includes("QR"))
+  const estatica = textoUbicacionEstatica()
+  assert.ok(estatica.includes("UBICACIÓN EN TIEMPO REAL"))
+  assert.ok(estatica.includes("ENTRADA o SALIDA"))
+  assert.ok(!estatica.includes("QR"))
+  assert.ok(!textoSinPuntoCercano(null).includes("QR"))
+  assert.ok(!textoEnfriamiento(45, "Recepción").includes("QR"))
+  for (const t of [
+    TEXTO_REGISTRO_MANUAL,
+    TEXTO_MUY_PRONTO,
+    TEXTO_YA_REGISTRADO,
+    TEXTO_ERROR_REGISTRO,
+  ]) {
+    assert.ok(t.length >= 30, `texto demasiado corto: «${t}»`)
+    assert.ok(!t.includes("QR"), `texto menciona el QR retirado: «${t}»`)
+    assert.ok(!t.includes("undefined"))
   }
 })
 
-check("generarTokenReloj: cobertura amplia de alfabeto (sin caracteres muertos)", () => {
-  const vistos = new Set()
-  for (let i = 0; i < 5_000; i++) {
-    for (const c of generarTokenReloj()) vistos.add(c)
-  }
-  // Con 60 000 caracteres sorteados, lo esperado es ver ~62*0.92 ≈ 57 distintos.
-  assert.ok(vistos.size >= 50, `solo se vieron ${vistos.size} caracteres`)
+check("constante del duplicado del mismo tipo: 15 minutos", () => {
+  assert.equal(RELOJ_TIPO_DUPLICADO_MS, 900_000)
 })
 
-check("generarTokenReloj: fuente degenerada (todo 255) igual termina con forma válida", () => {
-  const degenerada = (destino) => destino.fill(255)
-  for (let i = 0; i < 50; i++) {
-    const token = generarTokenReloj({ aleatorio: degenerada })
-    assert.ok(esTokenReloj(token))
-  }
-})
+/* ------------------------ código de soporte del punto ---------------------- */
 
-check("generarTokenReloj: fuente degenerada (todo 0) es determinista y válida", () => {
-  const ceros = (destino) => destino.fill(0)
-  const a = generarTokenReloj({ aleatorio: ceros })
-  const b = generarTokenReloj({ aleatorio: ceros })
-  assert.equal(a, b)
-  assert.ok(esTokenReloj(a))
-})
-
-check("generarTokenReloj: NO exige mayúscula+minúscula (caso todo mayúsculas válido)", () => {
-  const soloMayus = (destino) => {
-    for (let i = 0; i < destino.length; i++) destino[i] = "A".charCodeAt(0)
-    return destino
-  }
-  const token = generarTokenReloj({ aleatorio: soloMayus })
-  assert.ok(esTokenReloj(token))
-  // 65 % 62 = 3 → el alfabeto en la posición 3 es 'D': uniforme y sin sesgo.
-  assert.equal(token, "DDDDDDDDDDDD")
-})
-
-check("generarCodigoPunto: 6 caracteres y forma válida", () => {
+check("generarCodigoPunto: 6 caracteres y forma válida (miles de muestras)", () => {
+  const ALFABETO_RE = /^[A-Za-z0-9]+$/
   for (let i = 0; i < 500; i++) {
     const codigo = generarCodigoPunto()
     assert.equal(codigo.length, RELOJ_CODIGO_PUNTO_LONGITUD)
+    assert.match(codigo, ALFABETO_RE)
     assert.ok(esCodigoPunto(codigo))
   }
+  const ceros = (destino) => destino.fill(0)
+  const a = generarCodigoPunto({ aleatorio: ceros })
+  const b = generarCodigoPunto({ aleatorio: ceros })
+  assert.equal(a, b)
+  assert.ok(esCodigoPunto(a))
 })
 
-check("esTokenReloj: rechaza cortos, largos, vacíos, símbolos y acentos", () => {
-  assert.equal(esTokenReloj(""), false)
-  assert.equal(esTokenReloj("ABCD"), false)
-  assert.equal(esTokenReloj("A".repeat(11)), false)
-  assert.equal(esTokenReloj("A".repeat(13)), false)
-  assert.equal(esTokenReloj("A".repeat(11) + "!"), false)
-  assert.equal(esTokenReloj("Á".repeat(12)), false)
-  assert.equal(esTokenReloj("abcd-1234-xyz"), false)
-  assert.equal(esTokenReloj(null), false)
-  assert.equal(esTokenReloj(undefined), false)
-  assert.equal(esTokenReloj(123456789012), false)
-})
-
-check("esCodigoPunto: rechaza 5 y 7 caracteres", () => {
+check("esCodigoPunto: rechaza cortos, largos, vacíos, símbolos y acentos", () => {
+  assert.equal(esCodigoPunto(""), false)
   assert.equal(esCodigoPunto("A".repeat(5)), false)
   assert.equal(esCodigoPunto("A".repeat(7)), false)
-})
-
-/* ---------------------------- clasificación QR ---------------------------- */
-
-check("clasificarContenidoQr: 12 base62 → reloj", () => {
-  assert.equal(clasificarContenidoQr("AbC123xYz789"), "reloj")
-  assert.equal(clasificarContenidoQr("aaaaaaaaaaaa"), "reloj")
-  assert.equal(clasificarContenidoQr("AAAAAAAAAAAA"), "reloj")
-})
-
-check("clasificarContenidoQr: 8 con mayúscula y minúscula → generador", () => {
-  assert.equal(clasificarContenidoQr("AbCdEf12"), "generador")
-  assert.equal(clasificarContenidoQr("HMB2mN5v"), "generador")
-})
-
-check("clasificarContenidoQr: 8 sin los dos casos → ajeno", () => {
-  assert.equal(clasificarContenidoQr("AAAAAAAA"), "ajeno")
-  assert.equal(clasificarContenidoQr("aaaaaaaa"), "ajeno")
-  assert.equal(clasificarContenidoQr("12345678"), "ajeno")
-})
-
-check("clasificarContenidoQr: URL, JSON, vacío y null → ajeno", () => {
-  assert.equal(clasificarContenidoQr("https://spei.link/ABCD"), "ajeno")
-  assert.equal(clasificarContenidoQr('{"url":"x"}'), "ajeno")
-  assert.equal(clasificarContenidoQr(""), "ajeno")
-  assert.equal(clasificarContenidoQr(null), "ajeno")
+  assert.equal(esCodigoPunto("A".repeat(5) + "!"), false)
+  assert.equal(esCodigoPunto("Á".repeat(6)), false)
+  assert.equal(esCodigoPunto(null), false)
+  assert.equal(esCodigoPunto(123456), false)
 })
 
 /* -------------------------------- folio ---------------------------------- */
@@ -233,9 +267,23 @@ check("normalizarFiltrosBitacora: sin filtros → todo null", () => {
       hastaIso: null,
       puntoId: null,
       metodo: null,
+      tipo: null,
       soloAnomalias: false,
     })
   }
+})
+
+check("normalizarFiltrosBitacora: filtro tipo entrada/salida; inválido falla", () => {
+  const entrada = normalizarFiltrosBitacora({ tipo: "entrada" })
+  assert.equal(entrada.ok, true)
+  if (entrada.ok) assert.equal(entrada.filtros.tipo, "entrada")
+  const salida = normalizarFiltrosBitacora({ tipo: "salida" })
+  assert.equal(salida.ok, true)
+  if (salida.ok) assert.equal(salida.filtros.tipo, "salida")
+  const all = normalizarFiltrosBitacora({ tipo: "all" })
+  assert.equal(all.ok, true)
+  if (all.ok) assert.equal(all.filtros.tipo, null)
+  assert.equal(normalizarFiltrosBitacora({ tipo: "permuta" }).ok, false)
 })
 
 check("normalizarFiltrosBitacora: periodo válido produce rango CDMX", () => {
@@ -253,6 +301,7 @@ check("normalizarFiltrosBitacora: «all» limpia los filtros", () => {
     hasta: "all",
     punto: "all",
     metodo: "all",
+    tipo: "all",
     nombre: "  ",
   })
   assert.equal(r.ok, true)
@@ -263,6 +312,7 @@ check("normalizarFiltrosBitacora: «all» limpia los filtros", () => {
       hastaIso: null,
       puntoId: null,
       metodo: null,
+      tipo: null,
       soloAnomalias: false,
     })
   }
@@ -318,14 +368,23 @@ check("validarPuntoInput: alta con coordenadas, radio por omisión y activo", ()
   }
 })
 
-check("validarPuntoInput (Lite): coordenadas OPCIONALES; si viene una, viene la otra", () => {
-  const sinCoords = validarPuntoInput({ nombre: "Oficina móvil" })
-  assert.equal(sinCoords.ok, true)
-  if (sinCoords.ok) {
-    assert.equal(sinCoords.punto.lat, null)
-    assert.equal(sinCoords.punto.lng, null)
+check("validarPuntoInput: coordenadas OBLIGATORIAS al ACTIVAR; inactivo opcional", () => {
+  // Activo sin coordenadas → rechazado con código específico.
+  const activoSin = validarPuntoInput({ nombre: "Oficina móvil", activo: true })
+  assert.equal(activoSin.ok, false)
+  if (!activoSin.ok) assert.equal(activoSin.code, "coordenadas_requeridas")
+  const activoDefault = validarPuntoInput({ nombre: "Oficina móvil" })
+  assert.equal(activoDefault.ok, false)
+  if (!activoDefault.ok) assert.equal(activoDefault.code, "coordenadas_requeridas")
+  // Inactivo: opcionales (par válido o ambos null).
+  const inactivoSin = validarPuntoInput({ nombre: "Oficina móvil", activo: false })
+  assert.equal(inactivoSin.ok, true)
+  if (inactivoSin.ok) {
+    assert.equal(inactivoSin.punto.lat, null)
+    assert.equal(inactivoSin.punto.lng, null)
+    assert.equal(inactivoSin.punto.activo, false)
   }
-  const nulos = validarPuntoInput({ nombre: "X", lat: null, lng: null })
+  const nulos = validarPuntoInput({ nombre: "X", lat: null, lng: null, activo: false })
   assert.equal(nulos.ok, true)
   if (nulos.ok) {
     assert.equal(nulos.punto.lat, null)
@@ -342,13 +401,17 @@ check("validarPuntoInput (Lite): coordenadas OPCIONALES; si viene una, viene la 
   const cero = validarPuntoInput({ nombre: "X", lat: 0, lng: 0 })
   assert.equal(cero.ok, false)
   if (!cero.ok) assert.equal(cero.code, "coordenadas_invalidas")
-  // No-strings para lat/lng cuentan como ausentes (null), no como error.
-  const texto = validarPuntoInput({ nombre: "X", lat: "19", lng: "-99" })
+  // No-números para lat/lng cuentan como ausentes (null): con el punto
+  // activo cae al requerimiento de coordenadas; inactivo pasa con nulls.
+  const texto = validarPuntoInput({ nombre: "X", lat: "19", lng: "-99", activo: false })
   assert.equal(texto.ok, true)
   if (texto.ok) {
     assert.equal(texto.punto.lat, null)
     assert.equal(texto.punto.lng, null)
   }
+  const textoActivo = validarPuntoInput({ nombre: "X", lat: "19", lng: "-99" })
+  assert.equal(textoActivo.ok, false)
+  if (!textoActivo.ok) assert.equal(textoActivo.code, "coordenadas_requeridas")
 })
 
 check("normalizarModo: solo «simple» es modo; lo demás → null", () => {
@@ -458,21 +521,6 @@ check("puntoMasCercano: el activo más cercano SIN evaluar radio; null sin candi
 
 /* ------------------------------- textos Lite ------------------------------- */
 
-check("textos Lite: pista y estática son textos únicos (QR o ubicación en vivo)", () => {
-  const pista = textoPistaRegistro()
-  assert.ok(pista.includes("QR"))
-  assert.ok(pista.includes("ubicación en tiempo real"))
-  const estatica = textoUbicacionEstatica()
-  assert.ok(estatica.includes("QR"))
-  assert.ok(estatica.includes("UBICACIÓN EN TIEMPO REAL"))
-  for (const t of [pista, estatica]) {
-    assert.ok(t.length >= 30, `texto demasiado corto: «${t}»`)
-    assert.ok(!t.includes("undefined"))
-    assert.ok(!t.includes("doble factor"), "no debe mencionar el doble factor retirado")
-    assert.ok(!t.includes("Blindado"), "no debe mencionar el blindado retirado")
-  }
-})
-
 check("textoSinPuntoCercano: con y sin punto de referencia", () => {
   const conCercano = textoSinPuntoCercano({
     nombre: "Recepción",
@@ -482,16 +530,18 @@ check("textoSinPuntoCercano: con y sin punto de referencia", () => {
   assert.ok(conCercano.includes("312 m"))
   assert.ok(conCercano.includes("Recepción"))
   assert.ok(conCercano.includes("150 m"))
+  assert.ok(conCercano.includes("ENTRADA o SALIDA"))
   const sinCercano = textoSinPuntoCercano(null)
-  assert.ok(sinCercano.includes("QR"))
+  assert.ok(sinCercano.includes("ENTRADA o SALIDA"))
+  assert.ok(!sinCercano.includes("QR"))
   assert.ok(!sinCercano.includes("undefined"))
 })
 
-check("textoEnfriamiento cita punto y minutos restantes", () => {
+check("textoEnfriamiento cita punto y minutos restantes (sin QR)", () => {
   const texto = textoEnfriamiento(45, "Recepción")
   assert.ok(texto.includes("Recepción"))
   assert.ok(texto.includes("45 minuto"))
-  assert.ok(texto.includes("QR"))
+  assert.ok(!texto.includes("QR"))
   assert.ok(textoEnfriamiento(1, "X").includes("1 minuto"))
   assert.equal(RELOJ_UBICACION_ENFRIAMIENTO_MS, 7_200_000)
 })
@@ -598,21 +648,6 @@ check("validarMotivoManual: obligatorio, recorta espacios y tope 200", () => {
 
 /* --------------------------------- textos --------------------------------- */
 
-check("textoRegistroQr incluye la distancia al punto cuando la hay", () => {
-  const base = {
-    nombre: "Juana",
-    punto: "Bodega Norte",
-    fechaIso: "2026-12-15T16:30:00.000Z",
-    folio: "123E4567",
-  }
-  const conDistancia = textoRegistroQr({ ...base, distanciaM: 42.6 })
-  assert.ok(conDistancia.includes("a 43 m del punto"))
-  assert.ok(conDistancia.includes("Juana"))
-  assert.ok(conDistancia.includes("Folio 123E4567"))
-  const sinDistancia = textoRegistroQr(base)
-  assert.ok(!sinDistancia.includes("m del punto"))
-})
-
 check("textos Lite deterministas y específicos", () => {
   for (const t of [
     TEXTO_REGISTRO_MANUAL,
@@ -623,21 +658,6 @@ check("textos Lite deterministas y específicos", () => {
     assert.ok(!t.includes("undefined"))
   }
   assert.ok(textoUbicacionEstatica().includes("tiempo real"))
-})
-
-check("constantes de texto no vacías y específicas", () => {
-  for (const t of [
-    TEXTO_TOKEN_VENCIDO,
-    TEXTO_TOKEN_AGOTADO,
-    TEXTO_YA_REGISTRADO,
-    TEXTO_MUY_PRONTO,
-    TEXTO_QR_AJENO,
-    TEXTO_PUNTO_INACTIVO,
-    TEXTO_ERROR_REGISTRO,
-  ]) {
-    assert.ok(t.length >= 30, `texto demasiado corto: «${t}»`)
-  }
-  assert.ok(!TEXTO_YA_REGISTRADO.includes("undefined"))
 })
 
 check("metodoEtiqueta y nombreVisibleReloj", () => {
@@ -858,8 +878,6 @@ check("registro: consultar_puntos_reloj es lectura sin parámetros", () => {
 /* -------------------------------- constantes ------------------------------- */
 
 check("constantes de topes alineadas con el plan", () => {
-  assert.equal(RELOJ_TOKEN_LONGITUD, 12)
-  assert.equal(RELOJ_TOKEN_USOS_MAX, 20)
   assert.equal(RELOJ_PUNTOS_MAX, 100)
   assert.equal(RELOJ_REGISTROS_MAX, 250_000)
   assert.equal(RELOJ_PDF_MAX_FILAS, 5_000)
@@ -867,8 +885,7 @@ check("constantes de topes alineadas con el plan", () => {
 })
 
 check("constantes Lite alineadas con el plan", () => {
-  // La rotación sigue en 30 s: con vigencia de 5 min conviven ~10 tokens.
-  assert.equal(RELOJ_VIGENCIA_MS, 300_000)
+  assert.equal(RELOJ_TIPO_DUPLICADO_MS, 900_000)
   assert.equal(RELOJ_RADIO_DEFAULT_M, 150)
   assert.equal(RELOJ_RADIO_MIN_M, 10)
   assert.equal(RELOJ_RADIO_MAX_M, 5000)
@@ -1047,6 +1064,45 @@ check("filaBitacoraDe: valores HISTÓRICOS conservados (nivel, anomalías, hash,
   })
   assert.equal(kiosco.metodo, "kiosco")
   assert.equal(kiosco.metodoEtiqueta, "Kiosco")
+})
+
+check("filaBitacoraDe: tipo entrada/salida mapea; null/basura → null", () => {
+  const entrada = filaBitacoraDe({
+    id: "aaa04567-e89b-12d3-a456-426614174001",
+    metodo: "ubicacion",
+    tipo: "entrada",
+    registrado_at: "2026-12-18T15:00:00.000Z",
+    user_id: "u9",
+    phone: "525510102030",
+  })
+  assert.equal(entrada.tipo, "entrada")
+  const salida = filaBitacoraDe({
+    id: "aaa04567-e89b-12d3-a456-426614174002",
+    metodo: "ubicacion",
+    tipo: "salida",
+    registrado_at: "2026-12-18T15:30:00.000Z",
+    user_id: "u9",
+    phone: "525510102030",
+  })
+  assert.equal(salida.tipo, "salida")
+  // Histórico sin tipo / valor ajeno → null (manual y Pro también null).
+  const sinTipo = filaBitacoraDe({
+    id: "aaa04567-e89b-12d3-a456-426614174003",
+    metodo: "manual",
+    registrado_at: "2026-12-18T16:00:00.000Z",
+    user_id: "u9",
+    phone: "525510102030",
+  })
+  assert.equal(sinTipo.tipo, null)
+  const basura = filaBitacoraDe({
+    id: "aaa04567-e89b-12d3-a456-426614174004",
+    metodo: "qr",
+    tipo: "permuta",
+    registrado_at: "2026-12-18T16:30:00.000Z",
+    user_id: "u9",
+    phone: "525510102030",
+  })
+  assert.equal(basura.tipo, null)
 })
 
 /* --------------------- enteros deterministas del canon --------------------- */

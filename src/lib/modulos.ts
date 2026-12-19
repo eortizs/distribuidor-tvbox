@@ -268,7 +268,7 @@ export const MODULOS: Modulo[] = [
   {
     title: "Reloj checador",
     description:
-      "Registro de accesos: puntos con QR que rota cada 30 s en una pantalla y los trabajadores lo fotografían por WhatsApp; la ubicación enviada también deja registro, con bitácora y PDF.",
+      "Registro de accesos: puntos de acceso con su ubicación y radio; el trabajador comparte su ubicación en tiempo real por WhatsApp y escribe ENTRADA o SALIDA, con bitácora y PDF.",
     href: "/modulos/reloj-checador",
     modulo: "core",
     icon: ClockIcon,

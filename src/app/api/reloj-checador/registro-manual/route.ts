@@ -8,20 +8,21 @@ import {
 } from "@/server/auth/api"
 import { errorResponse, readJsonBody } from "@/server/http"
 import { AppError } from "@/server/umejson/types"
-import { validarMotivoManual } from "@/lib/reloj-checador"
+import { validarMotivoManual, validarTipoRegistro } from "@/lib/reloj-checador"
 import { listDestinatariosPostIt } from "@/server/postit/repository"
 import { registrarManual } from "@/server/reloj-checador/repository"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
- * POST /api/reloj-checador/registro-manual { userId, puntoId, motivo } →
- * registro MANUAL del propietario para los casos sin GPS (método «manual»,
- * motivo obligatorio 1–200). SOLO propietario; el `userId` debe ser una
- * cuenta del tenant con WhatsApp registrado (la MISMA fuente que los
- * destinatarios del post-it) y el `puntoId` un punto del tenant — 404 sin
- * oráculo para cualquiera de los dos. El registro no crea sesión de WhatsApp
- * ni toca el teléfono del trabajador.
+ * POST /api/reloj-checador/registro-manual { userId, puntoId, motivo,
+ * tipo? } → registro MANUAL del propietario para los casos sin GPS (método
+ * «manual», motivo obligatorio 1–200; `tipo` opcional «entrada»/«salida»,
+ * por omisión «entrada»). SOLO propietario; el `userId` debe ser una cuenta
+ * del tenant con WhatsApp registrado (la MISMA fuente que los destinatarios
+ * del post-it) y el `puntoId` un punto del tenant — 404 sin oráculo para
+ * cualquiera de los dos. El registro no crea sesión de WhatsApp ni toca el
+ * teléfono del trabajador.
  */
 export async function POST(request: Request) {
   try {
@@ -57,6 +58,16 @@ export async function POST(request: Request) {
     if (!motivo.ok) {
       throw new AppError(422, motivo.code, motivo.error)
     }
+    // El tipo es opcional (la UI arranca en Entrada): vacío/ausente →
+    // «entrada»; cualquier otra cosa → 422 fail-closed.
+    const tipoCrudo =
+      typeof data.tipo === "string" && data.tipo.trim().length > 0
+        ? data.tipo.trim()
+        : "entrada"
+    const tipo = validarTipoRegistro(tipoCrudo)
+    if (!tipo.ok) {
+      throw new AppError(422, tipo.code, tipo.error)
+    }
 
     // Misma fuente que los destinatarios del post-it: cuentas del tenant con
     // WhatsApp registrado. Un id ajeno (otro tenant / sin WhatsApp) → 404.
@@ -74,6 +85,7 @@ export async function POST(request: Request) {
       userId,
       puntoId,
       motivo: motivo.motivo,
+      tipo: tipo.tipo,
       autorId: admin.id,
     })
     return Response.json(

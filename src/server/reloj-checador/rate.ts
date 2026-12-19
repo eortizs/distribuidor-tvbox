@@ -1,14 +1,15 @@
-import { RELOJ_PDF_RATE_MAX, RELOJ_QR_RATE_MAX } from "@/lib/reloj-checador"
+import { RELOJ_PDF_RATE_MAX } from "@/lib/reloj-checador"
 
 /*
  * Buckets en memoria de tope por usuario del reloj checador:
- *  - POST /api/reloj-checador/qr → RELOJ_QR_RATE_MAX por minuto;
  *  - GET /api/reloj-checador/bitacora.pdf → RELOJ_PDF_RATE_MAX por minuto
  *    (cada descarga lanza un Chrome headless);
  *  - POST /api/reloj-checador/mapa → 20/min (resolución de enlace corto);
  *  - GET /api/reloj-checador/cadena/verificar → 6/min (bucket propio).
- * Mismo contrato que los buckets del gateway: ventana fija de 60 s,
- * expirados se reciclan al superar el tope de claves.
+ * El bucket del QR fue RETIRADO con el QR (plan
+ * reloj-checador-entrada-salida-ubicacion). Mismo contrato que los buckets
+ * del gateway: ventana fija de 60 s, expirados se reciclan al superar el
+ * tope de claves.
  */
 
 interface Bucket {
@@ -20,7 +21,6 @@ const VENTANA_MS = 60_000
 const MAX_CLAVES = 5_000
 
 const TOPE_ACCION: Record<string, number> = {
-  qr: RELOJ_QR_RATE_MAX,
   pdf: RELOJ_PDF_RATE_MAX,
   mapa: 20,
   cadena: 6,
@@ -34,8 +34,8 @@ function buckets(): Map<string, Bucket> {
   return (globalForRate.__relojRateBuckets ??= new Map())
 }
 
-/** ¿Le toca al usuario? `accion` distingue el bucket (qr/pdf/mapa). */
-export function permitirReloj(userId: string, accion: "qr" | "pdf" | "mapa" | "cadena"): boolean {
+/** ¿Le toca al usuario? `accion` distingue el bucket (pdf/mapa/cadena). */
+export function permitirReloj(userId: string, accion: "pdf" | "mapa" | "cadena"): boolean {
   const max = TOPE_ACCION[accion] ?? 20
   const ahora = Date.now()
   const mapa = buckets()

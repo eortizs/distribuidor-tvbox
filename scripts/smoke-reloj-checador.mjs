@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 /**
- * Smoke E2E del RELOJ CHECADOR (Lite) contra el build desplegado (bajo
- * demanda).
+ * Smoke E2E del RELOJ CHECADOR (Lite ENTRADA/SALIDA) contra el build
+ * desplegado (bajo demanda).
  *
  * Crea una sesión temporal del propietario del tenant legado y ejercita las
- * RUTAS HTTP reales: puntos (coordenadas OPCIONALES, radio de la geocerca,
- * PATCH CAS y 409, 422 sin versión), emisión de QR con reutilización del
- * token (< 30 s) —incluido un punto SIN coordenadas, que en Lite sí emite
- * QR—, registro MANUAL del propietario (403 para sucursal, 422/404 de
- * guardias), bitácora con la evidencia (distancia/radio/precisión), PDF del
- * propietario, pantalla del QR y guardias sin sesión (401/307). Las rutas y
- * APIs del doble factor y del tercer factor retirados (`/checar`,
- * `/kiosco`, modo, padrón, enlaces, intentos, selfie) ya NO existen.
- * Al final BORRA todos los fixtures (registros, tokens, puntos, usuario
- * sucursal y sesiones).
+ * RUTAS HTTP reales: puntos (coordenadas OBLIGATORIAS para activar — 422
+ * `coordenadas_requeridas` al activar sin ellas; radio de la geocerca,
+ * PATCH CAS y 409, 422 sin versión), registro MANUAL del propietario con
+ * TIPO (403 para sucursal, 422/404 de guardias), bitácora con la evidencia
+ * (distancia/radio/precisión + tipo) y el filtro por tipo, PDF del
+ * propietario y guardias sin sesión (401/307). Las rutas del QR retirado
+ * (`/api/reloj-checador/qr`, pantalla `/pantalla/[id]`) y las del doble
+ * factor y del tercer factor (`/checar`, `/kiosco`, modo, padrón, enlaces,
+ * intentos, selfie) ya NO existen (404/405). Al final BORRA todos los
+ * fixtures (registros, puntos, usuario sucursal y sesiones).
  *
  *   node scripts/smoke-reloj-checador.mjs
  */
@@ -62,9 +62,10 @@ let sessionCreada = false
 let sucursalCreada = false
 let puntoId = null
 let puntoSinCoordsId = null
-let registroId = null
-let registroFueraId = null
+let registroEntradaId = null
+let registroSalidaId = null
 let registroManualId = null
+let registroManualSinTipoId = null
 
 try {
   const usuario = await owner.query(
@@ -127,11 +128,11 @@ try {
     (await anonimo("/api/reloj-checador/puntos")) === 401
   )
   ok(
-    "POST qr sin sesión → 401",
+    "POST qr (API retirada) sin sesión → 404",
     (await anonimo("/api/reloj-checador/qr", {
       method: "POST",
       body: JSON.stringify({ puntoId: "00000000-0000-4000-8000-000000000000" }),
-    })) === 401
+    })) === 404
   )
   ok(
     "bitácora sin sesión → 401",
@@ -158,16 +159,30 @@ try {
   )
 
   /* ------------------------------- puntos ------------------------------- */
+  // Sin QR ya no hay vía de registro sin coordenadas: un punto ACTIVO sin
+  // ellas se rechaza (la exigencia vive en el dominio `validarPuntoInput`).
   const sinCoords = await api("/api/reloj-checador/puntos", {
     method: "POST",
-    body: JSON.stringify({ nombre: `ZZSMOKE Sin GPS ${sufijo}` }),
+    body: JSON.stringify({ nombre: `ZZSMOKE Sin GPS ${sufijo}`, activo: true }),
   })
   ok(
-    "POST punto SIN coordenadas → 200 (Lite: coords opcionales)",
-    sinCoords.status === 200 && sinCoords.body?.data?.lat === null,
+    "POST punto ACTIVO sin coordenadas → 422 coordenadas_requeridas",
+    sinCoords.status === 422 && sinCoords.body?.error?.code === "coordenadas_requeridas",
     JSON.stringify(sinCoords.body)
   )
-  puntoSinCoordsId = sinCoords.body?.data?.id
+  // Inactivo sí se puede guardar sin coordenadas (queda «Falta ubicación»).
+  const inactivoSinCoords = await api("/api/reloj-checador/puntos", {
+    method: "POST",
+    body: JSON.stringify({ nombre: `ZZSMOKE Sin GPS ${sufijo}`, activo: false }),
+  })
+  ok(
+    "POST punto INACTIVO sin coordenadas → 200",
+    inactivoSinCoords.status === 200 &&
+      inactivoSinCoords.body?.data?.lat === null &&
+      inactivoSinCoords.body?.data?.activo === false,
+    JSON.stringify(inactivoSinCoords.body)?.slice(0, 300)
+  )
+  puntoSinCoordsId = inactivoSinCoords.body?.data?.id
 
   const radioMalo = await api("/api/reloj-checador/puntos", {
     method: "POST",
@@ -258,71 +273,16 @@ try {
     `radioM=${versionBuena.body?.data?.radioM}`
   )
 
-  /* ----------------------------- emisión QR ----------------------------- */
+  /* -------------------- rutas del QR RETIRADAS (404/405) ------------------ */
   const qrUno = await api("/api/reloj-checador/qr", {
     method: "POST",
     body: JSON.stringify({ puntoId }),
   })
-  ok("POST qr 200", qrUno.status === 200, JSON.stringify(qrUno.body))
-  const tokenQr = qrUno.body?.data?.token
-  ok("token de 12 base62", /^[A-Za-z0-9]{12}$/.test(tokenQr ?? ""))
-  ok(
-    "expiraAt posterior a emitidoAt",
-    new Date(qrUno.body?.data?.expiraAt ?? 0).getTime() >
-      new Date(qrUno.body?.data?.emitidoAt ?? 0).getTime()
-  )
+  ok("POST qr (API retirada) → 404 con sesión", qrUno.status === 404, `status ${qrUno.status}`)
 
-  const qrDos = await api("/api/reloj-checador/qr", {
-    method: "POST",
-    body: JSON.stringify({ puntoId }),
-  })
-  ok(
-    "segundo POST inmediato REUTILIZA el token (< 30 s)",
-    qrDos.status === 200 && qrDos.body?.data?.token === tokenQr
-  )
-
-  const puntoFantasma = await api("/api/reloj-checador/qr", {
-    method: "POST",
-    body: JSON.stringify({ puntoId: "00000000-0000-4000-8000-000000000000" }),
-  })
-  ok("qr de punto inexistente → 404", puntoFantasma.status === 404)
-
-  // Punto SIN coordenadas: en Lite SÍ emite QR (solo el QR registra).
-  const qrSinCoords = await api("/api/reloj-checador/qr", {
-    method: "POST",
-    body: JSON.stringify({ puntoId: puntoSinCoordsId }),
-  })
-  ok(
-    "qr de punto sin coordenadas → 200 (Lite)",
-    qrSinCoords.status === 200 &&
-      /^[A-Za-z0-9]{12}$/.test(qrSinCoords.body?.data?.token ?? ""),
-    JSON.stringify(qrSinCoords.body)?.slice(0, 200)
-  )
-
-  // Coordenadas incompletas o marcador (0,0) siguen rechazadas.
-  const patchUnaCoord = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
-    method: "PATCH",
-    body: JSON.stringify({
-      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
-      lat: 19.4,
-      lng: null,
-      activo: true,
-      version: 1,
-    }),
-  })
-  ok("PATCH con UNA coordenada → 422", patchUnaCoord.status === 422)
-  const patchCeroCero = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
-    method: "PATCH",
-    body: JSON.stringify({
-      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
-      lat: 0,
-      lng: 0,
-      activo: true,
-      version: 1,
-    }),
-  })
-  ok("PATCH con (0,0) → 422", patchCeroCero.status === 422)
-  const sinCoordsOk = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
+  // PATCH activando un punto SIN coordenadas → 422 (la activación exige
+  // geocerca; la migración ya dejó inactivos los históricos sin ellas).
+  const activarSinCoords = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
     method: "PATCH",
     body: JSON.stringify({
       nombre: `ZZSMOKE Sin GPS ${sufijo}`,
@@ -333,7 +293,46 @@ try {
     }),
   })
   ok(
-    "PATCH sin coordenadas → 200 y sin modo en la fila",
+    "PATCH activar punto sin coordenadas → 422 coordenadas_requeridas",
+    activarSinCoords.status === 422 &&
+      activarSinCoords.body?.error?.code === "coordenadas_requeridas",
+    JSON.stringify(activarSinCoords.body)?.slice(0, 300)
+  )
+  // Coordenadas incompletas o marcador (0,0) siguen rechazadas.
+  const patchUnaCoord = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
+      lat: 19.4,
+      lng: null,
+      activo: false,
+      version: 1,
+    }),
+  })
+  ok("PATCH con UNA coordenada → 422", patchUnaCoord.status === 422)
+  const patchCeroCero = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
+      lat: 0,
+      lng: 0,
+      activo: false,
+      version: 1,
+    }),
+  })
+  ok("PATCH con (0,0) → 422", patchCeroCero.status === 422)
+  const sinCoordsOk = await api(`/api/reloj-checador/puntos/${puntoSinCoordsId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      nombre: `ZZSMOKE Sin GPS ${sufijo}`,
+      lat: null,
+      lng: null,
+      activo: false,
+      version: 1,
+    }),
+  })
+  ok(
+    "PATCH sin coordenadas (inactivo) → 200 y sin modo en la fila",
     sinCoordsOk.status === 200 &&
       sinCoordsOk.body?.data?.lat === null &&
       !("modo" in (sinCoordsOk.body?.data ?? {})),
@@ -360,6 +359,7 @@ try {
     body: JSON.stringify({
       userId: trabajadorId,
       puntoId,
+      tipo: "entrada",
       motivo: `ZZSMOKE sin GPS ${sufijo}`,
     }),
   })
@@ -368,6 +368,34 @@ try {
   ok(
     "el registro manual trae folio y punto",
     typeof manual.body?.data?.folio === "string" && manual.body.data.punto.length > 0
+  )
+  const manualSinTipo = await api("/api/reloj-checador/registro-manual", {
+    method: "POST",
+    body: JSON.stringify({
+      userId: trabajadorId,
+      puntoId,
+      motivo: `ZZSMOKE sin tipo ${sufijo}`,
+    }),
+  })
+  ok(
+    "registro manual SIN tipo → 200 (por omisión entrada)",
+    manualSinTipo.status === 200,
+    JSON.stringify(manualSinTipo.body)?.slice(0, 200)
+  )
+  registroManualSinTipoId = manualSinTipo.body?.data?.id
+  const manualTipoMalo = await api("/api/reloj-checador/registro-manual", {
+    method: "POST",
+    body: JSON.stringify({
+      userId: trabajadorId,
+      puntoId,
+      tipo: "permuta",
+      motivo: "x",
+    }),
+  })
+  ok(
+    "registro manual con tipo inválido → 422",
+    manualTipoMalo.status === 422 && manualTipoMalo.body?.error?.code === "tipo_invalido",
+    JSON.stringify(manualTipoMalo.body)?.slice(0, 200)
   )
 
   const manualVacio = await api("/api/reloj-checador/registro-manual", {
@@ -414,7 +442,7 @@ try {
       "Content-Type": "application/json",
       Cookie: `reseller_session=${sucursalToken}`,
     },
-    body: JSON.stringify({ userId: trabajadorId, puntoId, motivo: "x" }),
+    body: JSON.stringify({ userId: trabajadorId, puntoId, tipo: "salida", motivo: "x" }),
   })
   ok("registro manual como SUCURSAL → 403", sucursalManual.status === 403, `status ${sucursalManual.status}`)
 
@@ -456,54 +484,58 @@ try {
   ok("mapa: enlace ajeno → 422", mapaAjeno.status === 422)
 
   /* ------------------------- bitácora con registro ----------------------- */
+  // Fixtures de ENTRADA/SALIDA (metodo ubicacion, tipo): la evidencia de
+  // geocerca (distancia/radio/precisión) y el filtro por tipo.
   const insertado = await owner.query(
     `INSERT INTO reloj_registros
-       (tenant_id, punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone,
+       (tenant_id, punto_acceso_id, metodo, tipo, user_id, phone,
         push_name, username, lat, lng, precision_m, distancia_m, radio_aplicado_m)
-     VALUES ($1::uuid, $2::uuid, 'qr', $3, now() - interval '2 minutes', $4::uuid,
+     VALUES ($1::uuid, $2::uuid, 'ubicacion', 'entrada', $3::uuid,
              '525500009955', 'ZZSMOKE Trabajador', 'smoke@reloj.test', 19.4005, -99.1000,
              15, 214, 250)
      RETURNING id::text`,
-    [LEGACY, puntoId, tokenQr, userId]
+    [LEGACY, puntoId, userId]
   )
-  registroId = insertado.rows[0].id
+  registroEntradaId = insertado.rows[0].id
 
   const bitacora = await api("/api/reloj-checador/bitacora")
   ok("GET bitácora 200", bitacora.status === 200, JSON.stringify(bitacora.body)?.slice(0, 200))
   const filaFixture = Array.isArray(bitacora.body?.data?.items)
-    ? bitacora.body.data.items.find((f) => f.id === registroId)
+    ? bitacora.body.data.items.find((f) => f.id === registroEntradaId)
     : null
   ok("la bitácora incluye el registro fixture", filaFixture !== null)
   ok(
-    "la fila fixture trae la evidencia de geocerca (distancia/radio/precisión)",
+    "la fila fixture trae la evidencia de geocerca y su TIPO (entrada)",
     filaFixture !== null &&
       Number(filaFixture.distanciaM) === 214 &&
       Number(filaFixture.radioAplicadoM) === 250 &&
       Number(filaFixture.precisionM) === 15 &&
+      filaFixture.tipo === "entrada" &&
       filaFixture.origenCoordenadas === "trabajador" &&
       filaFixture.fueraDeRadio === false,
     JSON.stringify(filaFixture)?.slice(0, 300)
   )
   const insertadoFuera = await owner.query(
     `INSERT INTO reloj_registros
-        (tenant_id, punto_acceso_id, metodo, token, qr_emitido_at, user_id, phone,
+        (tenant_id, punto_acceso_id, metodo, tipo, user_id, phone,
           push_name, username, lat, lng, precision_m, distancia_m, radio_aplicado_m)
-      VALUES ($1::uuid, $2::uuid, 'qr', $3, now() - interval '1 minute', $4::uuid,
+      VALUES ($1::uuid, $2::uuid, 'ubicacion', 'salida', $3::uuid,
               '525500009956', 'ZZSMOKE Trabajador 2', 'smoke2@reloj.test', 19.42, -99.12,
               25, 812, 250)
       RETURNING id::text`,
-    [LEGACY, puntoId, tokenQr, userId]
+    [LEGACY, puntoId, userId]
   )
-  registroFueraId = insertadoFuera.rows[0].id
+  registroSalidaId = insertadoFuera.rows[0].id
   const bitacora2 = await api("/api/reloj-checador/bitacora")
   const filaFuera = Array.isArray(bitacora2.body?.data?.items)
-    ? bitacora2.body.data.items.find((f) => f.id === registroFueraId)
+    ? bitacora2.body.data.items.find((f) => f.id === registroSalidaId)
     : null
   ok(
-    "la evidencia con distancia > radio marca fueraDeRadio",
+    "la evidencia con distancia > radio marca fueraDeRadio y trae TIPO (salida)",
     filaFuera !== null &&
       Number(filaFuera.distanciaM) === 812 &&
       Number(filaFuera.radioAplicadoM) === 250 &&
+      filaFuera.tipo === "salida" &&
       filaFuera.fueraDeRadio === true,
     JSON.stringify(filaFuera)?.slice(0, 300)
   )
@@ -511,29 +543,41 @@ try {
     ? bitacora.body.data.items.find((f) => f.id === registroManualId)
     : null
   ok(
-    "la fila manual trae método Manual y su motivo",
+    "la fila manual trae método Manual, TIPO entrada y su motivo",
     filaManual !== null &&
       filaManual.metodo === "manual" &&
       filaManual.metodoEtiqueta === "Manual" &&
+      filaManual.tipo === "entrada" &&
       filaManual.motivoManual === `ZZSMOKE sin GPS ${sufijo}`,
     JSON.stringify(filaManual)?.slice(0, 300)
   )
+  const filaManualSinTipo = Array.isArray(bitacora.body?.data?.items)
+    ? bitacora.body.data.items.find((f) => f.id === registroManualSinTipoId)
+    : null
+  ok(
+    "la fila manual sin tipo explícito nace con TIPO entrada",
+    filaManualSinTipo !== null && filaManualSinTipo.tipo === "entrada",
+    JSON.stringify(filaManualSinTipo)?.slice(0, 200)
+  )
   ok("totalTenant es número", typeof bitacora.body?.data?.totalTenant === "number")
 
-  const filtrada = await api("/api/reloj-checador/bitacora?nombre=ZZSMOKE&metodo=qr")
+  const filtradaTipo = await api("/api/reloj-checador/bitacora?tipo=salida")
   ok(
-    "filtros nombre+método acotan al fixture",
-    filtrada.status === 200 &&
-      filtrada.body?.data?.items.length >= 1 &&
-      filtrada.body.data.items.every((f) => f.metodo === "qr")
+    "filtro tipo=salida devuelve solo salidas",
+    filtradaTipo.status === 200 &&
+      Array.isArray(filtradaTipo.body?.data?.items) &&
+      filtradaTipo.body.data.items.length >= 1 &&
+      filtradaTipo.body.data.items.every((f) => f.tipo === "salida")
   )
-  const filtradaManual = await api("/api/reloj-checador/bitacora?metodo=manual")
+  const filtradaEntrada = await api("/api/reloj-checador/bitacora?tipo=entrada")
   ok(
-    "filtro método=manual devuelve el registro manual",
-    filtradaManual.status === 200 &&
-      Array.isArray(filtradaManual.body?.data?.items) &&
-      filtradaManual.body.data.items.some((f) => f.id === registroManualId)
+    "filtro tipo=entrada incluye los fixtures de entrada",
+    filtradaEntrada.status === 200 &&
+      Array.isArray(filtradaEntrada.body?.data?.items) &&
+      filtradaEntrada.body.data.items.some((f) => f.id === registroEntradaId)
   )
+  const filtradaTipoMalo = await api("/api/reloj-checador/bitacora?tipo=permuta")
+  ok("filtro tipo inválido → 422", filtradaTipoMalo.status === 422)
 
   const filtrosMalos = await api("/api/reloj-checador/bitacora?desde=no-es-fecha")
   ok("filtro con fecha inválida → 422", filtrosMalos.status === 422)
@@ -571,19 +615,29 @@ try {
     `status ${checarMalConSesion.status}`
   )
   ok("padrón (API retirada) → 404", (await api("/api/reloj-checador/padron")).status === 404)
+  ok(
+    "pantalla (ruta retirada) sin sesión → 307 (gate del proxy)",
+    (await anonimo("/modulos/reloj-checador/pantalla/x")) === 307
+  )
   ok("enlace/reto (API retirada) → 404", (await anonimo("/api/reloj-checador/enlace/reto")) === 404)
   ok("kiosco (API retirada) → 404", (await api("/api/reloj-checador/kiosco", { method: "POST", body: JSON.stringify({ puntoId, accion: "emitir" }) })).status === 404)
   ok("intentos (API retirada) → 404", (await api("/api/reloj-checador/intentos")).status === 404)
-  ok("selfie (API retirada) → 404", (await api(`/api/reloj-checador/selfie/${registroId ?? "00000000-0000-4000-8000-000000000000"}`)).status === 404)
+  ok(
+    "pantalla del QR retirada → 404 con sesión",
+    (await fetch(`${BASE}/modulos/reloj-checador/pantalla/${puntoId}`, {
+      headers: { Cookie: cookie },
+      redirect: "manual",
+    })).status === 404
+  )
 
   // Verificación de la cadena: sin sesión → 401 (la íntegra se afirma al
-  // FINAL, tras re-encadenar: los fixtures del smoke deletan filas
-  // encadenadas a propósito con el rol dueño).
+  // FINAL, en el finally: la limpieza del smoke deleta filas encadenadas
+  // a propósito con el rol dueño y ahí se re-encadena con los applies).
   const cadenaAnon = await anonimo("/api/reloj-checador/cadena/verificar")
   ok("verificar cadena sin sesión → 401", cadenaAnon === 401)
 
   /* --------------------------------- PDF --------------------------------- */
-  const pdf = await fetch(`${BASE}/api/reloj-checador/bitacora.pdf`, {
+  const pdf = await fetch(`${BASE}/api/reloj-checador/bitacora.pdf?tipo=entrada`, {
     headers: { Cookie: cookie },
   })
   const esPdf =
@@ -597,39 +651,6 @@ try {
     ok("PDF 503 honesto (Chrome no disponible)", pdf.status === 503, `status ${pdf.status}`)
   }
 
-  /* ----------------------------- pantalla QR ----------------------------- */
-  // La limpieza de fixtures (DELETE del dueño) deja agujeros en la cadena
-  // de integridad por diseño: re-encadenar con el apply idempotente.
-  execSync("node db/apply-reloj-checador-blindado.mjs", {
-    cwd: root,
-    env: process.env,
-    stdio: "pipe",
-  })
-  execSync("node db/apply-reloj-checador-lite.mjs", {
-    cwd: root,
-    env: process.env,
-    stdio: "pipe",
-  })
-  ok("cadena re-encadenada tras la limpieza (applies idempotentes)", true)
-  const cadenaFinal = await api("/api/reloj-checador/cadena/verificar")
-  ok(
-    "cadena íntegra vía API tras re-encadenar",
-    cadenaFinal.status === 200 && cadenaFinal.body?.data?.ok === true,
-    `status=${cadenaFinal.status} cuerpo=${JSON.stringify(cadenaFinal.body).slice(0, 300)}`
-  )
-
-  const pantalla = await fetch(`${BASE}/modulos/reloj-checador/pantalla/${puntoId}`, {
-    headers: { Cookie: cookie },
-    redirect: "manual",
-  })
-  ok("pantalla QR con sesión → 200", pantalla.status === 200, `status ${pantalla.status}`)
-  pantalla.body?.cancel?.()
-  try {
-    await pantalla.text()
-  } catch {
-    // cuerpo consumido.
-  }
-
   const pagina = await fetch(`${BASE}/modulos/reloj-checador`, {
     headers: { Cookie: cookie },
   })
@@ -640,19 +661,19 @@ try {
   console.error(error)
 } finally {
   const limpieza = async () => {
-    if (registroId) {
-      await owner.query("DELETE FROM reloj_registros WHERE id = $1::uuid", [registroId])
-    }
-    if (registroFueraId) {
-      await owner.query("DELETE FROM reloj_registros WHERE id = $1::uuid", [registroFueraId])
-    }
-    if (registroManualId) {
-      await owner.query("DELETE FROM reloj_registros WHERE id = $1::uuid", [registroManualId])
+    for (const id of [
+      registroEntradaId,
+      registroSalidaId,
+      registroManualId,
+      registroManualSinTipoId,
+    ]) {
+      if (id) {
+        await owner.query("DELETE FROM reloj_registros WHERE id = $1::uuid", [id])
+      }
     }
     for (const puntoDe of [puntoId, puntoSinCoordsId]) {
       if (puntoDe) {
         await owner.query("DELETE FROM reloj_registros WHERE punto_acceso_id = $1::uuid", [puntoDe])
-        await owner.query("DELETE FROM reloj_tokens WHERE punto_acceso_id = $1::uuid", [puntoDe])
         await owner.query("DELETE FROM reloj_puntos_acceso WHERE id = $1::uuid", [puntoDe])
       }
     }
@@ -660,11 +681,48 @@ try {
       await owner.query("DELETE FROM sessions WHERE id = $1::uuid", [sucursalSessionId])
       await owner.query("DELETE FROM users WHERE id = $1::uuid", [sucursalUserId])
     }
-    if (sessionCreada) {
-      await owner.query("DELETE FROM sessions WHERE id = $1::uuid", [sessionId])
-    }
+    // La sesión del PROPIETARIO se borra AL FINAL del finally: después de
+    // re-encadenar, la verificación de la cadena via API la necesita.
   }
   await limpieza()
+
+  // Los DELETE del dueño dejan agujeros en la cadena por diseño: los
+  // applies idempotentes re-encadenan y la verificación via API cierra
+  // (con la sesión del propietario aún viva).
+  try {
+    execSync("node db/apply-reloj-checador-blindado.mjs", {
+      cwd: root,
+      env: process.env,
+      stdio: "pipe",
+    })
+    execSync("node db/apply-reloj-checador-lite.mjs", {
+      cwd: root,
+      env: process.env,
+      stdio: "pipe",
+    })
+    ok("cadena re-encadenada tras la limpieza (applies idempotentes)", true)
+  } catch (error) {
+    failures.push(`re-encadenado: ${error?.message}`)
+  }
+  // `api`/`cookie` viven en el try: fetch directo con la sesión del dueño.
+  let cadenaFinal = { status: 0, body: null }
+  try {
+    const res = await fetch(`${BASE}/api/reloj-checador/cadena/verificar`, {
+      headers: { Cookie: `reseller_session=${token}` },
+    })
+    cadenaFinal = { status: res.status, body: await res.json().catch(() => null) }
+  } catch (error) {
+    cadenaFinal = { status: 0, body: null, error: error?.message }
+  }
+  ok(
+    "cadena íntegra vía API tras re-encadenar",
+    cadenaFinal.status === 200 && cadenaFinal.body?.data?.ok === true,
+    `status=${cadenaFinal.status} cuerpo=${JSON.stringify(cadenaFinal.body).slice(0, 300)}`
+  )
+
+  if (sessionCreada) {
+    await owner.query("DELETE FROM sessions WHERE id = $1::uuid", [sessionId])
+  }
   const residuales = await owner.query(
     `SELECT count(*)::int AS n FROM reloj_puntos_acceso WHERE nombre LIKE 'ZZSMOKE%'`
   )

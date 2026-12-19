@@ -6,6 +6,7 @@ import {
   microGrados,
   type MetodoRegistro,
   type NivelRegistro,
+  type TipoRegistro,
 } from "@/lib/reloj-checador"
 
 /*
@@ -107,6 +108,9 @@ export function hashRegistro(
 /** Entrada de `insertarRegistroConCadena` (todo lo que se persiste). */
 export interface RegistroConCadena
   extends Omit<DatosParaHash, "tenantId" | "registroId" | "registradoAt"> {
+  /** Tipo ENTRADA/SALIDA del flujo Lite; NULL = histórico, manual o Pro.
+   * NO entra al canon del hash (el canon no cambia de formato). */
+  tipo: TipoRegistro | null
   qrEmitidoAt: Date | string | null
   radioAplicadoM: number | null
   messageId: string | null
@@ -185,14 +189,14 @@ export async function insertarRegistroConCadena(
 
   await client.query(
     `INSERT INTO reloj_registros (
-       id, registrado_at, punto_acceso_id, metodo, token, qr_emitido_at,
+       id, registrado_at, punto_acceso_id, metodo, tipo, token, qr_emitido_at,
        user_id, phone, push_name, username, lat, lng, precision_m,
        altitud_m, distancia_m, radio_aplicado_m, message_id, motivo_manual,
        registrado_por, nivel,
        ip_pais, ip_lat, ip_lng, ip_distancia_m, anomalias,
        selfie_sha256, hash, hash_anterior
      ) VALUES (
-       $1::uuid, $2::timestamptz, $3::uuid, $4, $5, $6::timestamptz,
+       $1::uuid, $2::timestamptz, $3::uuid, $4, $29, $5, $6::timestamptz,
        $7::uuid, $8, $9, $10, $11, $12, $13,
        $14, $15, $16, $17, $18,
        $19::uuid, $20,
@@ -230,6 +234,7 @@ export async function insertarRegistroConCadena(
       datos.selfieSha256,
       hash,
       hashAnterior,
+      datos.tipo,
     ]
   )
 

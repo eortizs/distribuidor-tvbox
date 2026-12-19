@@ -23,6 +23,7 @@ const SIN_FILTROS = {
   hastaIso: null,
   puntoId: null,
   metodo: null,
+  tipo: null,
   soloAnomalias: false,
 }
 

@@ -2,7 +2,6 @@
 
 import * as React from "react"
 
-import Link from "next/link"
 import { toast } from "sonner"
 import {
   ClockIcon,
@@ -11,7 +10,6 @@ import {
   MapPinIcon,
   PencilIcon,
   PlusIcon,
-  QrCodeIcon,
   SearchIcon,
   ShieldCheckIcon,
   UserPlusIcon,
@@ -78,14 +76,14 @@ import {
 } from "@/lib/reloj-checador"
 
 /*
- * Vista del módulo «Reloj checador» (Lite): puntos de acceso con QR rotativo
- * y bitácora de registros de acceso. El trabajador registra con la foto del
- * QR o con su ubicación en tiempo real (esta última solo en puntos con
- * coordenadas y dentro del radio, 1 vez cada 2 h por punto). El propietario
- * configura los puntos, ve toda la bitácora, verifica la cadena de
- * integridad, descarga el PDF y registra a mano; una sucursal con el módulo
- * visible abre la pantalla del QR y solo ve SUS registros (sin PDF ni
- * configuración). El punto de acceso id + nombre viajan en cada fila.
+ * Vista del módulo «Reloj checador» (Lite ENTRADA/SALIDA): puntos de acceso
+ * con ubicación y radio de geocerca, y bitácora de registros. El trabajador
+ * comparte su UBICACIÓN EN TIEMPO REAL por WhatsApp y escribe ENTRADA o
+ * SALIDA (el servidor registra en el punto más cercano dentro de su radio).
+ * El propietario configura los puntos, ve toda la bitácora, verifica la
+ * cadena de integridad, descarga el PDF y registra a mano (con tipo); una
+ * sucursal con el módulo visible solo ve SUS registros (sin PDF ni
+ * configuración).
  */
 
 export interface PuntoView {
@@ -165,6 +163,7 @@ interface FiltrosEstado {
   hasta: string
   punto: string
   metodo: string
+  tipo: string
   soloAnomalias: boolean
 }
 
@@ -174,6 +173,7 @@ const FILTROS_VACIOS: FiltrosEstado = {
   hasta: "",
   punto: "all",
   metodo: "all",
+  tipo: "all",
   soloAnomalias: false,
 }
 
@@ -184,6 +184,7 @@ function queryDe(filtros: FiltrosEstado): string {
   if (filtros.hasta) params.set("hasta", filtros.hasta)
   if (filtros.punto !== "all") params.set("punto", filtros.punto)
   if (filtros.metodo !== "all") params.set("metodo", filtros.metodo)
+  if (filtros.tipo !== "all") params.set("tipo", filtros.tipo)
   if (filtros.soloAnomalias) params.set("soloAnomalias", "1")
   return params.toString()
 }
@@ -350,6 +351,15 @@ export function RelojChecadorView({
     const lat = latPunto.trim() === "" ? null : Number(latPunto.trim())
     const lng = lngPunto.trim() === "" ? null : Number(lngPunto.trim())
     const radioCrudo = Number(radioPunto.trim())
+    // Coordenadas OBLIGATORIAS para activar (misma regla del dominio): sin
+    // QR ya no hay vía de registro sin ubicación. Error INLINE, no aviso.
+    if (activoPunto && (lat === null || lng === null)) {
+      setErrorPunto({
+        texto:
+          "Para activar el punto necesitas sus coordenadas: pega el enlace de Google Maps o escríbelas a mano. Sin ubicación no hay geocerca con qué registrar; guarda el punto inactivo si aún no las tienes.",
+      })
+      return
+    }
     const cuerpo = {
       nombre: nombrePunto,
       lat,
@@ -464,7 +474,7 @@ export function RelojChecadorView({
     }, 300)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busqueda, filtros.desde, filtros.hasta, filtros.punto, filtros.metodo, filtros.soloAnomalias, cargarBitacora])
+  }, [busqueda, filtros.desde, filtros.hasta, filtros.punto, filtros.metodo, filtros.tipo, filtros.soloAnomalias, cargarBitacora])
 
   useRealtimeEvent(["reloj_checador"], () => {
     if (document.hidden) return
@@ -545,6 +555,7 @@ export function RelojChecadorView({
   const [trabajadoresCargando, setTrabajadoresCargando] = React.useState(false)
   const [trabajadorId, setTrabajadorId] = React.useState("")
   const [puntoManualId, setPuntoManualId] = React.useState("")
+  const [tipoManual, setTipoManual] = React.useState<"entrada" | "salida">("entrada")
   const [motivoManual, setMotivoManual] = React.useState("")
   const [errorManual, setErrorManual] = React.useState<Aviso>(null)
   const [guardandoManual, setGuardandoManual] = React.useState(false)
@@ -552,6 +563,7 @@ export function RelojChecadorView({
   const abrirRegistroManual = () => {
     setTrabajadorId("")
     setPuntoManualId("")
+    setTipoManual("entrada")
     setMotivoManual("")
     setErrorManual(null)
     setTrabajadores(null)
@@ -592,6 +604,7 @@ export function RelojChecadorView({
         body: JSON.stringify({
           userId: trabajadorId,
           puntoId: puntoManualId,
+          tipo: tipoManual,
           motivo: motivoLimpio,
         }),
       })
@@ -622,17 +635,16 @@ export function RelojChecadorView({
           Reloj checador
         </h2>
         <InfoHint label="Más información sobre el reloj checador" titulo="Reloj checador">
-          Pon un punto de acceso en la entrada y abre su pantalla en una
-          tablet o monitor: el QR se renueva cada 30 segundos. El trabajador
-          registra con la FOTO del QR (si su teléfono ya compartió ubicación
-          en tiempo real, se guarda junto al registro como evidencia) o con
-          su UBICACIÓN en tiempo real estando dentro del radio de un punto
-          con coordenadas (esta última 1 vez por sesión y 1 vez cada 2 horas
-          por punto). Cada teléfono registra una vez por código, con al
+          Crea un punto de acceso con su ubicación (enlace de Google Maps) y
+          su radio. El trabajador comparte su UBICACIÓN EN TIEMPO REAL desde
+          WhatsApp —estando dentro del radio del punto— y escribe ENTRADA o
+          SALIDA para registrar; sin ubicación en vivo vigente (más de 15
+          minutos) el servidor responde con la guía en lugar de registrar.
+          El mismo tipo en menos de 15 minutos cuenta como duplicado y hay al
           menos un minuto entre registros. La ubicación ayuda a comprobar
-          dónde estaba el teléfono, pero no es una garantía de presencia:
-          si un trabajador no puede compartirla, puedes registrarlo a mano
-          con el botón «Registrar manualmente».
+          dónde estaba el teléfono, pero no es una garantía de presencia: si
+          un trabajador no puede compartirla, puedes registrarlo a mano con
+          el botón «Registrar manualmente».
         </InfoHint>
       </div>
 
@@ -680,8 +692,9 @@ export function RelojChecadorView({
                 <EmptyTitle>Sin puntos de acceso</EmptyTitle>
                 <EmptyDescription>
                   Crea el punto de la entrada (por ejemplo «Recepción») con su
-                  enlace de Google Maps, abre su pantalla en una tablet o
-                  monitor y los trabajadores fotografían su QR por WhatsApp.
+                  enlace de Google Maps: el trabajador comparte su ubicación
+                  en tiempo real por WhatsApp dentro del radio y escribe
+                  ENTRADA o SALIDA para registrar.
                 </EmptyDescription>
               </EmptyHeader>
               {esPropietario ? (
@@ -714,7 +727,7 @@ export function RelojChecadorView({
                           <Badge variant="warning-light">Inactivo</Badge>
                         )}
                         {punto.lat === null || punto.lng === null ? (
-                          <Badge variant="secondary">Sin coordenadas</Badge>
+                          <Badge variant="warning-light">Falta ubicación</Badge>
                         ) : null}
                       </div>
                       <div className="text-muted-foreground text-sm">
@@ -737,21 +750,6 @@ export function RelojChecadorView({
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
-                      {punto.activo ? (
-                        <Button
-                          size="lg"
-                          variant="outline"
-                          render={
-                            <Link
-                              href={`/modulos/reloj-checador/pantalla/${punto.id}`}
-                              target="_blank"
-                            />
-                          }
-                        >
-                          <QrCodeIcon aria-hidden="true" />
-                          Mostrar QR
-                        </Button>
-                      ) : null}
                       {esPropietario ? (
                         <Button
                           size="icon"
@@ -843,7 +841,7 @@ export function RelojChecadorView({
             ) : null}
           </div>
 
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
             <div className="flex flex-col gap-1">
               <Label htmlFor="reloj-desde" className="text-muted-foreground text-xs">
                 Desde
@@ -925,6 +923,29 @@ export function RelojChecadorView({
                 </SelectContent>
               </Select>
             </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-muted-foreground text-xs">Tipo</Label>
+              <Select
+                value={filtros.tipo}
+                onValueChange={(valor) =>
+                  setFiltros((previo) => ({ ...previo, tipo: valor ?? "all" }))
+                }
+                items={[
+                  { value: "all", label: "Todos" },
+                  { value: "entrada", label: "Entrada" },
+                  { value: "salida", label: "Salida" },
+                ]}
+              >
+                <SelectTrigger aria-label="Filtrar por tipo">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
+                  <SelectItem value="entrada">Entrada</SelectItem>
+                  <SelectItem value="salida">Salida</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           {avisoTope ? (
@@ -963,8 +984,8 @@ export function RelojChecadorView({
                   {enBusqueda
                     ? "Ningún registro coincide con los filtros actuales."
                     : esPropietario
-                      ? "Cuando un trabajador fotografíe el QR de un punto o envíe su ubicación por WhatsApp, el acceso aparecerá aquí."
-                      : "Cuando fotografíes el QR de un punto o envíes tu ubicación por WhatsApp, tus accesos aparecerán aquí."}
+                      ? "Cuando un trabajador comparta su ubicación en tiempo real por WhatsApp y escriba ENTRADA o SALIDA dentro del radio de un punto, el acceso aparecerá aquí."
+                      : "Cuando compartas tu ubicación en tiempo real por WhatsApp y escribas ENTRADA o SALIDA dentro del radio de un punto, tus accesos aparecerán aquí."}
                 </EmptyDescription>
               </EmptyHeader>
               {enBusqueda ? (
@@ -1015,6 +1036,17 @@ export function RelojChecadorView({
                         >
                           {metodoEtiqueta(fila.metodo)}
                         </Badge>
+                        {fila.tipo ? (
+                          <Badge
+                            variant={
+                              fila.tipo === "entrada"
+                                ? "success-light"
+                                : "info-light"
+                            }
+                          >
+                            {fila.tipo === "entrada" ? "Entrada" : "Salida"}
+                          </Badge>
+                        ) : null}
                         {fila.nivel !== null ? (
                           <Badge
                             variant={
@@ -1136,16 +1168,17 @@ export function RelojChecadorView({
             </div>
             <div className="flex flex-col gap-1">
               <div className="flex w-full items-center gap-1">
-                <Label htmlFor="reloj-punto-enlace">Enlace de Google Maps (opcional)</Label>
+                <Label htmlFor="reloj-punto-enlace">Enlace de Google Maps</Label>
                 <InfoHint
                   label="Más información sobre el enlace de Google Maps"
                   titulo="Enlace de Google Maps"
                 >
                   Compartir → Copiar enlace en Google Maps: la latitud y
                   longitud se llenan solas; también puedes escribirlas abajo.
-                  Sin coordenadas el punto solo registra con el QR; con ellas
-                  la ubicación en tiempo real del trabajador también registra
-                  (siempre dentro del radio del punto).
+                  Son OBLIGATORIAS para activar el punto: la geocerca (radio)
+                  decide si el trabajador está en el lugar al escribir
+                  ENTRADA o SALIDA. Sin coordenadas el punto solo puede
+                  guardarse inactivo (queda con el aviso «Falta ubicación»).
                 </InfoHint>
               </div>
               <div className="relative">
@@ -1177,7 +1210,7 @@ export function RelojChecadorView({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1">
-                <Label htmlFor="reloj-punto-lat">Latitud (opcional)</Label>
+                <Label htmlFor="reloj-punto-lat">Latitud</Label>
                 <Input
                   id="reloj-punto-lat"
                   inputMode="decimal"
@@ -1187,7 +1220,7 @@ export function RelojChecadorView({
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <Label htmlFor="reloj-punto-lng">Longitud (opcional)</Label>
+                <Label htmlFor="reloj-punto-lng">Longitud</Label>
                 <Input
                   id="reloj-punto-lng"
                   inputMode="decimal"
@@ -1206,8 +1239,8 @@ export function RelojChecadorView({
                 >
                   Distancia máxima del punto para validar al trabajador (10 a
                   5000 m); la precisión del GPS suma tolerancia hasta 100 m.
-                  Con ubicación sola solo registran los puntos con
-                  coordenadas.
+                  Solo registran los trabajadores DENTRO del radio (con la
+                  palabra ENTRADA o SALIDA y su ubicación en tiempo real).
                 </InfoHint>
               </div>
               <Input
@@ -1225,7 +1258,10 @@ export function RelojChecadorView({
                   label="Más información sobre el punto activo"
                   titulo="Punto activo"
                 >
-                  Inactivo deja de emitir QR y de registrar accesos.
+                  Un punto inactivo no registra accesos y no aparece en el
+                  registro manual. Para activarlo necesitas sus coordenadas:
+                  sin ellas el punto queda guardado inactivo con el aviso
+                  «Falta ubicación».
                 </InfoHint>
               </div>
               <Switch
@@ -1331,6 +1367,25 @@ export function RelojChecadorView({
                       {punto.nombre}
                     </SelectItem>
                   ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="reloj-manual-tipo">Tipo</Label>
+              <Select
+                value={tipoManual}
+                onValueChange={(valor) => setTipoManual(valor === "salida" ? "salida" : "entrada")}
+                items={[
+                  { value: "entrada", label: "Entrada" },
+                  { value: "salida", label: "Salida" },
+                ]}
+              >
+                <SelectTrigger id="reloj-manual-tipo" aria-label="Elegir tipo de registro">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="entrada">Entrada</SelectItem>
+                  <SelectItem value="salida">Salida</SelectItem>
                 </SelectContent>
               </Select>
             </div>

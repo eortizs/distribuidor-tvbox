@@ -16,8 +16,8 @@ import { verificarCadena, type ResultadoVerificacionCadena } from "@/server/relo
 
 /**
  * GET /api/reloj-checador/bitacora.pdf?nombre=&desde=&hasta=&punto=&metodo=
- * → application/pdf como adjunto. SOLO propietario; tope 6 PDFs/min por
- * usuario (cada descarga lanza un Chrome headless); sin Chrome responde
+ * &tipo= → application/pdf como adjunto. SOLO propietario; tope 6 PDFs/min
+ * por usuario (cada descarga lanza un Chrome headless); sin Chrome responde
  * 503 honesto, jamás un PDF incompleto. Tope de RELOJ_PDF_MAX_FILAS filas
  * con nota explícita de truncado. Cada fila lleva su hash corto y el
  * documento declara el estado de la verificación de la cadena (porciones
@@ -48,6 +48,7 @@ export async function GET(request: Request) {
       hasta: params.get("hasta") ?? undefined,
       punto: params.get("punto") ?? undefined,
       metodo: params.get("metodo") ?? undefined,
+      tipo: params.get("tipo") ?? undefined,
       soloAnomalias: params.get("soloAnomalias") ?? undefined,
     })
     if (!filtros.ok) {

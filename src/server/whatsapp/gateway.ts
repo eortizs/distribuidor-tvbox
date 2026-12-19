@@ -80,21 +80,20 @@ import {
 import {
   clasificarContenidoQr,
   nombreVisibleReloj,
+  parsePalabraRegistro,
   RELOJ_NOMBRE_SIN_RESERVA,
   RELOJ_UBICACION_VIGENCIA_MS,
   TEXTO_ERROR_REGISTRO,
   TEXTO_MUY_PRONTO,
-  TEXTO_PUNTO_INACTIVO,
-  TEXTO_QR_AJENO,
-  TEXTO_TOKEN_AGOTADO,
-  TEXTO_TOKEN_VENCIDO,
   TEXTO_YA_REGISTRADO,
-  textoEnfriamiento,
+  textoPalabraDuplicada,
+  textoPalabraSinUbicacion,
   textoPistaRegistro,
-  textoRegistroQr,
+  textoRegistroPalabra,
   textoSinPuntoCercano,
+  type TipoRegistro,
 } from "@/lib/reloj-checador"
-import type { ResultadoRegistroUbicacion } from "@/server/reloj-checador/repository"
+import type { ResultadoRegistroPalabra } from "@/server/reloj-checador/repository"
 
 /*
  * Gateway WhatsApp POR TENANT (§4.5 2A del plan): registro `Map<tenantId,
@@ -937,10 +936,9 @@ async function maybeHandleQrPhoto(input: {
 
   // Diagnóstico para próximos reportes «mandé un QR y no lo leyó»: deja
   // constancia de si falló la descarga, si no hubo QR o si el contenido no
-  // cumplió ningún contrato (sin registrar el contenido ajeno en claro).
-  // La clasificación por LONGITUD separa los contratos: 12 base62 = reloj
-  // checador, 8 con mayúscula y minúscula = generador; el CHECK de
-  // `qr_lecturas.codigo` sigue siendo de 8 y nunca guarda tokens de 12.
+  // cumplió el contrato del GENERADOR (sin registrar el contenido ajeno en
+  // claro). El contrato del reloj (12 base62) fue RETIRADO con el QR del
+  // panel: el CHECK de `qr_lecturas.codigo` sigue siendo de 8.
   const clasificacion = clasificarContenidoQr(contenido)
   if (contenido === null || clasificacion === "ajeno") {
     logInfo("whatsapp.qr_no_leido", {
@@ -957,19 +955,6 @@ async function maybeHandleQrPhoto(input: {
   }
 
   const { logWhatsAppMessageDetached } = await import("./service")
-
-  if (clasificacion === "reloj" && contenido !== null) {
-    return await manejarQrReloj({
-      session,
-      jid,
-      phone,
-      user,
-      m,
-      messageText,
-      mediaMime: mediaInfo.mimeType,
-      token: contenido,
-    })
-  }
 
   if (contenido !== null && esCadenaDelGenerador(contenido)) {
     const pushNameCrudo =
@@ -1071,7 +1056,7 @@ async function maybeHandleQrPhoto(input: {
 }
 
 /* -------------------------------------------------------------------------- */
-/*              RELOJ CHECADOR: registro de acceso por QR (usuarios)          */
+/*        RELOJ CHECADOR: ENTRADA/SALIDA por WhatsApp (usuarios)              */
 /* -------------------------------------------------------------------------- */
 
 /** Nombre visible del trabajador: pushName → perfil de la cuenta → reserva. */
@@ -1089,17 +1074,18 @@ async function nombreTrabajadorReloj(
   return nombre
 }
 
-/** Texto y etiqueta de log para CADA resultado de los registros del reloj. */
-function respuestaDeResultadoQr(
-  resultado: ResultadoRegistroUbicacion,
+/** Texto y etiqueta de log para CADA resultado del registro por palabra. */
+function respuestaDeResultadoPalabra(
+  resultado: ResultadoRegistroPalabra,
   nombre: string
 ): { texto: string; etiqueta: string; distancia: number | null } {
   switch (resultado.tipo) {
     case "registrado":
       return {
-        texto: textoRegistroQr({
+        texto: textoRegistroPalabra({
           nombre,
           punto: resultado.punto,
+          tipo: resultado.palabra,
           fechaIso: resultado.registradoAt,
           folio: resultado.folio,
           distanciaM: resultado.distanciaM,
@@ -1107,35 +1093,22 @@ function respuestaDeResultadoQr(
         etiqueta: "registrado",
         distancia: resultado.distanciaM,
       }
+    case "duplicado":
+      return {
+        texto: textoPalabraDuplicada(resultado.palabra, resultado.minutos),
+        etiqueta: "duplicado",
+        distancia: null,
+      }
     case "sin_punto":
       return {
         texto: textoSinPuntoCercano(resultado.cercano),
         etiqueta: "sin_punto",
         distancia: resultado.cercano?.distanciaM ?? null,
       }
-    case "enfriamiento":
-      return {
-        texto: textoEnfriamiento(resultado.minutos, resultado.punto),
-        etiqueta: "enfriamiento",
-        distancia: null,
-      }
     case "ya_registrado":
       return { texto: TEXTO_YA_REGISTRADO, etiqueta: "ya_registrado", distancia: null }
-    case "vencido":
-      return { texto: TEXTO_TOKEN_VENCIDO, etiqueta: "vencido", distancia: null }
-    case "agotado":
-      return { texto: TEXTO_TOKEN_AGOTADO, etiqueta: "agotado", distancia: null }
     case "muy_pronto":
       return { texto: TEXTO_MUY_PRONTO, etiqueta: "muy_pronto", distancia: null }
-    case "invalido":
-      return {
-        texto:
-          resultado.motivo === "punto_inactivo"
-            ? TEXTO_PUNTO_INACTIVO
-            : TEXTO_QR_AJENO,
-        etiqueta: `invalido:${resultado.motivo}`,
-        distancia: null,
-      }
   }
 }
 
@@ -1150,7 +1123,8 @@ async function responderRegistroReloj(input: {
   resultadoLog: string
   distanciaLog: number | null
   ramaEntrante: string
-  metodo: "qr" | "ubicacion"
+  /** La palabra interpretada (entrada/salida); null = sin tipo. */
+  tipoLog: TipoRegistro | null
 }): Promise<void> {
   const { session, jid, phone, userId } = input
   const { logWhatsAppMessageDetached } = await import("./service")
@@ -1167,7 +1141,7 @@ async function responderRegistroReloj(input: {
   })
   await sendTextToJid(session, jid, input.respuesta, {
     sinAvisoOptOut: true,
-  }).catch((error: unknown) => log("reloj_qr_reply_send", error))
+  }).catch((error: unknown) => log("reloj_palabra_reply_send", error))
   logWhatsAppMessageDetached({
     direction: "out",
     userId,
@@ -1182,67 +1156,110 @@ async function responderRegistroReloj(input: {
   logInfo("whatsapp.reloj_registro", {
     tenant: session.tenantId,
     phone: maskNumber(phone),
-    metodo: input.metodo,
+    metodo: "ubicacion",
+    tipo: input.tipoLog,
     resultado: input.resultadoLog,
     ...(input.distanciaLog !== null ? { distancia_m: input.distanciaLog } : {}),
   })
 }
 
 /**
- * Rama del RELOJ CHECADOR dentro del lector de QR (Lite): el contenido
- * decodificado es un token opaco de 12 caracteres y el servidor registra con
- * la FOTO SOLA — la ubicación en vivo vigente del teléfono (≤
- * RELOJ_UBICACION_VIGENCIA_MS) se adjunta como EVIDENCIA y nunca rechaza.
- * Respuesta determinista SIN aviso CANCELAR. Los logs nunca llevan el token
- * ni coordenadas. Cualquier fallo de BD se avisa honesto y consume el turno.
+ * Rama del RELOJ CHECADOR por palabra (Lite): el texto entrante es
+ * exactamente ENTRADA o SALIDA. Devuelve `true` solo si CONSUMIÓ el turno
+ * (ubicación vigente → registro con su resultado determinista; sin ella →
+ * guía). Con `false` el tenant no tiene puntos capaces de registrar y el
+ * turno SIGUE su curso normal (asistente, link de pago o silencio).
+ * Cualquier fallo de BD se avisa honesto y consume el turno.
  */
-async function manejarQrReloj(input: {
+async function manejarPalabraReloj(input: {
   session: WhatsAppSession
   jid: string
   phone: string
   user: { id: string; username: string }
   m: WAMessage
-  messageText: string
-  mediaMime: string
-  token: string
+  tipo: TipoRegistro
 }): Promise<boolean> {
-  const { session, jid, phone, user, m, messageText, mediaMime, token } = input
+  const { session, jid, phone, user, m, tipo } = input
+
+  // Tope general de ráfagas por teléfono (20/min): consumir en silencio.
+  if (!allowInbound(session, phone)) return true
+
+  // Sin puntos activos con coordenadas no hay geocerca con qué registrar:
+  // no interceptar — la palabra sigue su curso normal del chat.
+  let resumen: { total: number; conCoordenadas: number } | null = null
+  try {
+    const { resumenPuntosActivos } = await import(
+      "@/server/reloj-checador/repository"
+    )
+    resumen = await resumenPuntosActivos()
+  } catch (error) {
+    log("reloj_palabra_resumen", error)
+  }
+  if (!resumen || resumen.conCoordenadas < 1) return false
+
   const nombre = await nombreTrabajadorReloj(user, m)
+  const textoEntrante = (extractText(m.message) || "").trim()
+  const pushName = nombre === RELOJ_NOMBRE_SIN_RESERVA ? null : nombre
+
+  // Ubicación EN VIVO vigente (≤ RELOJ_UBICACION_VIGENCIA_MS): OBLIGATORIA —
+  // la geocerca del punto es la prueba del registro; sin ella hay guía y el
+  // turno se consume.
+  const { ubicacionVivaReciente } = await import("./ubicaciones")
+  const viva = await ubicacionVivaReciente(
+    user.id,
+    RELOJ_UBICACION_VIGENCIA_MS
+  ).catch(() => null)
+  if (!viva) {
+    logInfo("whatsapp.reloj_sin_ubicacion", {
+      tenant: session.tenantId,
+      phone: maskNumber(phone),
+      tipo,
+    })
+    await responderRegistroReloj({
+      session,
+      jid,
+      phone,
+      userId: user.id,
+      textoEntrante,
+      respuesta: textoPalabraSinUbicacion(tipo),
+      resultadoLog: "sin_ubicacion",
+      distanciaLog: null,
+      ramaEntrante: "reloj_palabra",
+      tipoLog: tipo,
+    })
+    return true
+  }
 
   let respuesta: string
   let resultadoLog: string
   let distanciaLog: number | null = null
   try {
-    const { registrarPorQr } = await import(
+    const { registrarPorPalabra } = await import(
       "@/server/reloj-checador/repository"
     )
-    // Un solo árbol de decisiones (`registrarPorQr`, con locks): cubre todas
-    // las salidas (registrado, ya_registrado, vencido, agotado, muy pronto,
-    // inválido) con textos idénticos a los de una prevalidación — sin
-    // duplicar lecturas en el camino caliente.
-    // Ubicación EN VIVO vigente (≤ RELOJ_UBICACION_VIGENCIA_MS): en Lite es
-    // EVIDENCIA opcional — se guarda con el registro y JAMÁS rechaza.
-    const { ubicacionVivaReciente } = await import("./ubicaciones")
-    const viva = await ubicacionVivaReciente(user.id, RELOJ_UBICACION_VIGENCIA_MS)
-    const resultado = await registrarPorQr({
-      token,
+    // Un solo árbol de decisiones (`registrarPorPalabra`, con locks): cubre
+    // todas las salidas (registrado, duplicado, muy_pronto, sin_punto,
+    // ya_registrado) con textos idénticos a los de una prevalidación.
+    const resultado = await registrarPorPalabra({
+      tipo,
       phone,
       userId: user.id,
-      lat: viva?.lat ?? null,
-      lng: viva?.lng ?? null,
-      precisionM: viva?.precisionM ?? null,
-      pushName: nombre === RELOJ_NOMBRE_SIN_RESERVA ? null : nombre,
+      lat: viva.lat,
+      lng: viva.lng,
+      precisionM: viva.precisionM,
+      pushName,
       username: user.username,
       messageId: m.key?.id ?? null,
     })
     ;({ texto: respuesta, etiqueta: resultadoLog, distancia: distanciaLog } =
-      respuestaDeResultadoQr(resultado, nombre))
+      respuestaDeResultadoPalabra(resultado, nombre))
   } catch (error) {
     // Fallo de infraestructura: aviso honesto, jamás afirmar que quedó.
     logInfo("whatsapp.reloj_registro_fallido", {
       tenant: session.tenantId,
       phone: maskNumber(phone),
-      metodo: "qr",
+      metodo: "ubicacion",
+      tipo,
       error: error instanceof Error ? error.message : String(error),
     })
     respuesta = TEXTO_ERROR_REGISTRO
@@ -1254,12 +1271,12 @@ async function manejarQrReloj(input: {
     jid,
     phone,
     userId: user.id,
-    textoEntrante: messageText || `[archivo: ${mediaMime}]`,
+    textoEntrante,
     respuesta,
     resultadoLog,
     distanciaLog,
-    ramaEntrante: "reloj_qr",
-    metodo: "qr",
+    ramaEntrante: "reloj_palabra",
+    tipoLog: tipo,
   })
   return true
 }
@@ -1269,18 +1286,18 @@ async function manejarQrReloj(input: {
 /* -------------------------------------------------------------------------- */
 
 /**
- * Interceptor de UBICACIÓN (solo USUARIOS REGISTRADOS, sesiones legado y de
- * negocio): una ubicación fija o en tiempo real se registra en
- * `wa_ubicaciones` y se confirma con un texto fijo del servidor (sin LLM);
- * el turno queda persistido en la conversación del asistente. Las
- * actualizaciones posteriores de una ubicación en vivo solo actualizan la
- * fila viva: sin respuesta, sin turno de conversación ni bitácora.
- *
- * Reloj checador Lite: al INICIO de una sesión de ubicación en vivo, si el
- * tenant tiene puntos activos con coordenadas, el servidor registra en el
- * punto más cercano dentro de su radio. Una ubicación suelta sin sesión
- * nueva solo guarda evidencia (pista del reloj si el tenant lo usa).
- */
+  * Interceptor de UBICACIÓN (solo USUARIOS REGISTRADOS, sesiones legado y de
+  * negocio): una ubicación fija o en tiempo real se registra en
+  * `wa_ubicaciones` y se confirma con un texto fijo del servidor (sin LLM);
+  * el turno queda persistido en la conversación del asistente. Las
+  * actualizaciones posteriores de una ubicación en vivo solo actualizan la
+  * fila viva: sin respuesta, sin turno de conversación ni bitácora.
+  *
+  * Reloj checador (ENTRADA/SALIDA): la ubicación NO registra por sí sola —
+  * solo guarda evidencia. Al INICIO de una sesión en vivo (o en una
+  * estática) se añade la pista del reloj si el tenant lo usa con puntos
+  * capaces de registrar.
+  */
 async function handleLocationMessage(input: {
   session: WhatsAppSession
   jid: string
@@ -1310,21 +1327,6 @@ async function handleLocationMessage(input: {
       (error: unknown) => log("ubicacion_ilegible_send", error)
     )
     return
-  }
-
-  /*
-   * Factor de sesión por ubicación en vivo: leer la fila viva ANTES de
-   * registrar (este mismo mensaje la actualizaría y ya no se distinguiría
-   * un inicio de sesión de una actualización en curso).
-   */
-  let iniciaSesionUbicacion = false
-  if (ubicacion.enVivo) {
-    const { ubicacionVivaReciente } = await import("./ubicaciones")
-    const vivaPrevia = await ubicacionVivaReciente(
-      user.id,
-      RELOJ_UBICACION_VIGENCIA_MS
-    )
-    iniciaSesionUbicacion = vivaPrevia === null
   }
 
   const { registrarUbicacion } = await import("./ubicaciones")
@@ -1368,73 +1370,6 @@ async function handleLocationMessage(input: {
   // respuesta, sin turno de conversación y sin entrada en wa_message_log.
   if (ubicacion.enVivo && !primeraVezEnVivo) return
 
-  /*
-   * RELOJ CHECADOR — UBICACIÓN SOLA: al INICIO de una sesión de ubicación en
-   * vivo, si el tenant tiene puntos activos CON COORDENADAS, el servidor
-   * registra en el punto más cercano dentro de su radio (1 vez por sesión y
-   * 1 vez cada 2 h por punto) y responde el resultado determinista,
-   * consumiendo el turno sin la confirmación genérica. Si no hay punto cerca
-   * se lo dice (con el más cercano como referencia); jamás silencio al
-   * inicio de una sesión con puntos con coordenadas.
-   */
-  if (ubicacion.enVivo && iniciaSesionUbicacion) {
-    let resumen: { total: number; conCoordenadas: number } | null = null
-    try {
-      const { resumenPuntosActivos } = await import(
-        "@/server/reloj-checador/repository"
-      )
-      resumen = await resumenPuntosActivos()
-    } catch (error) {
-      log("ubicacion_reloj_resumen", error)
-    }
-    if (resumen && resumen.conCoordenadas >= 1) {
-      let respuesta: string
-      let resultadoLog: string
-      let distanciaLog: number | null = null
-      try {
-        const { registrarPorUbicacion } = await import(
-          "@/server/reloj-checador/repository"
-        )
-        const nombre = await nombreTrabajadorReloj(user, m)
-        const resultado = await registrarPorUbicacion({
-          phone,
-          userId: user.id,
-          lat: ubicacion.lat,
-          lng: ubicacion.lng,
-          precisionM: ubicacion.precisionM,
-          pushName: nombre === RELOJ_NOMBRE_SIN_RESERVA ? null : nombre,
-          username: user.username,
-          messageId: m.key?.id ?? null,
-        })
-        ;({ texto: respuesta, etiqueta: resultadoLog, distancia: distanciaLog } =
-          respuestaDeResultadoQr(resultado, nombre))
-      } catch (error) {
-        // Fallo de infraestructura: aviso honesto, jamás afirmar que quedó.
-        logInfo("whatsapp.reloj_registro_fallido", {
-          tenant: session.tenantId,
-          phone: maskNumber(phone),
-          metodo: "ubicacion",
-          error: error instanceof Error ? error.message : String(error),
-        })
-        respuesta = TEXTO_ERROR_REGISTRO
-        resultadoLog = "error"
-      }
-      await responderRegistroReloj({
-        session,
-        jid,
-        phone,
-        userId: user.id,
-        textoEntrante: textoTurnoUbicacion(ubicacion, new Date().toISOString()),
-        respuesta,
-        resultadoLog,
-        distanciaLog,
-        ramaEntrante: "reloj_ubicacion",
-        metodo: "ubicacion",
-      })
-      return
-    }
-  }
-
   const fechaIso = new Date().toISOString()
   const textoTurno = textoTurnoUbicacion(ubicacion, fechaIso)
   const respuesta = textoConfirmacionUbicacion(ubicacion, fechaIso, {
@@ -1442,22 +1377,26 @@ async function handleLocationMessage(input: {
   })
 
   /*
-   * Pista del reloj checador para una ubicación SUELTA (estática): no crea
-   * asistencia — solo si el tenant usa el módulo (≥ 1 punto activo).
+   * Pista del reloj checador: NO registra por sí sola. En una ubicación
+   * SUELTA (estática) basta que el tenant use el módulo (≥ 1 punto activo);
+   * al INICIO de una sesión en vivo se exige ≥ 1 punto activo CON
+   * COORDENADAS (sin ellas no hay geocerca con qué registrar). El registro
+   * real llega cuando el trabajador escribe ENTRADA o SALIDA.
    */
   let pistaReloj: string | null = null
-  if (!ubicacion.enVivo) {
-    try {
-      const { resumenPuntosActivos } = await import(
-        "@/server/reloj-checador/repository"
-      )
-      const resumen = await resumenPuntosActivos()
-      if (resumen.total >= 1) {
-        pistaReloj = textoPistaRegistro()
-      }
-    } catch (error) {
-      log("ubicacion_pista_reloj", error)
+  try {
+    const { resumenPuntosActivos } = await import(
+      "@/server/reloj-checador/repository"
+    )
+    const resumen = await resumenPuntosActivos()
+    const usaReloj = ubicacion.enVivo
+      ? resumen.conCoordenadas >= 1
+      : resumen.total >= 1
+    if (usaReloj) {
+      pistaReloj = textoPistaRegistro()
     }
+  } catch (error) {
+    log("ubicacion_pista_reloj", error)
   }
 
   // El turno queda en la conversación compartida (PWA/WhatsApp) para que el
@@ -1892,6 +1831,26 @@ async function handleIncomingMessage(
     // huella del teléfono resuelto para ver la forma del JID entrante.
     log(`incoming_contact_silent phone=${phone} jid=${jid}`)
     return
+  }
+
+  /*
+   * RELOJ CHECADOR — ENTRADA/SALIDA (usuarios registrados, AMBAS sesiones):
+   * texto SIN adjuntos y SIN mensaje de ubicación cuyo texto ENTERO
+   * normalizado es `entrada` o `salida` (frase CERRADA — «salida de caja» o
+   * «mi entrada» siguen su curso normal). Solo se intercepta si el tenant
+   * tiene ≥ 1 punto activo CON COORDENADAS (sin puntos, la palabra es un
+   * mensaje como cualquier otro). Con ubicación en vivo vigente (≤ 15 min)
+   * se registra en el punto más cercano dentro de su radio; sin ella, guía.
+   * Respuesta determinista SIN aviso CANCELAR; los logs nunca llevan
+   * coordenadas. Los números NO registrados jamás llegan aquí (su bloque
+   * if (!user) ya terminó: silencio, sin cambios).
+   */
+  if (!extractMediaInfo(m.message) && !extractLocationInfo(m.message)) {
+    const palabra = parsePalabraRegistro(extractText(m.message))
+    if (palabra) {
+      await manejarPalabraReloj({ session, jid, phone, user, m, tipo: palabra })
+      return
+    }
   }
 
   /*
