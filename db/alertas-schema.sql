@@ -115,12 +115,14 @@ CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx
 -- recordatorio. Protegido con to_regclass para que el archivo sea
 -- independiente del orden (sin la tabla, las sentencias abortarían toda la
 -- migración). Idempotente: se suelta el CHECK previo y se vuelve a crear.
--- La lista es el SUPERSET COMPLETO de kinds vigentes (los mismos 7 de
--- client-renewal-schema.sql y payment-orders-schema.sql, que recrean el
--- mismo CHECK más adelante en la cadena): si faltara un kind ya escrito en
--- la tabla, el ADD CONSTRAINT de una re-ejecución fallaría con 23514 y
--- rompería la cadena de despliegue. Al agregar un kind nuevo, actualizar
--- la lista en los TRES archivos.
+-- La lista es el SUPERSET COMPLETO de kinds vigentes (los mismos 8 de
+-- client-renewal-schema.sql, payment-orders-schema.sql y
+-- renewal-stuck-schema.sql, que recrean el mismo CHECK más adelante en la
+-- cadena): si faltara un kind ya escrito en la tabla, el ADD CONSTRAINT de una
+-- re-ejecución fallaría con 23514 y rompería la cadena de despliegue. Al
+-- agregar un kind nuevo, actualizar la lista en los CINCO archivos que lo
+-- recrean (incluido reloj-checador-blindado-schema.sql, el ÚLTIMO de la
+-- cadena); notifications-schema.sql solo participa en instalación fresca.
 DO $$
 BEGIN
   IF to_regclass('public.notifications') IS NOT NULL THEN
@@ -129,7 +131,7 @@ BEGIN
       CHECK (kind IN (
         'renewal_success', 'renewal_failed', 'transfer_rejected',
         'alert_hit', 'reminder', 'client_renewal_notice', 'payment_order',
-        'reloj_alerta'
+        'renewal_stuck', 'reloj_alerta'
       ));
   END IF;
 END $$;

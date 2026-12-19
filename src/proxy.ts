@@ -195,6 +195,20 @@ export async function proxy(request: NextRequest) {
     return neutral404()
   }
 
+  // Sitio de ventas de People Express (people-express.com): reescritura
+  // interna a /people-express ANTES del gate de sesión — el visitante es
+  // público y jamás debe ver /login. SOLO existe la raíz (`/`): cualquier
+  // otra ruta devuelve 404 neutro, el panel nunca se sirve en este dominio.
+  if (resolvedHost.kind === "express") {
+    const { pathname } = request.nextUrl
+    if (pathname === "/") {
+      const url = request.nextUrl.clone()
+      url.pathname = "/people-express"
+      return NextResponse.rewrite(url)
+    }
+    return neutral404()
+  }
+
   // QR de afiliación (recompensas.club): el apex sirve la página mínima
   // (`/` → redirect a people-rewards.com, `/privacidad` → aviso del
   // programa) y `<slug>.recompensas.club` reescribe a `/recompensas/<slug>`

@@ -100,6 +100,14 @@ withEnv({ NODE_ENV: "production", TENANT_HOST_ROUTING: undefined, HOST_SLUG_PREF
     assert.deepEqual(resolveTenantHost("login.people-rewards.com"), { kind: "unknown" })
   })
 
+  check("el sitio de People Express resuelve `express` (apex y www)", () => {
+    assert.deepEqual(resolveTenantHost("people-express.com"), { kind: "express" })
+    assert.deepEqual(resolveTenantHost("www.people-express.com"), { kind: "express" })
+    assert.deepEqual(resolveTenantHost("people-express.com:443"), { kind: "express" })
+    // Un subdominio NO existe (solo apex y www): fail-closed.
+    assert.deepEqual(resolveTenantHost("demo.people-express.com"), { kind: "unknown" })
+  })
+
   check("el apex del QR de afiliación resuelve `rewards` (apex y www)", () => {
     assert.deepEqual(resolveTenantHost("recompensas.club"), { kind: "rewards" })
     assert.deepEqual(resolveTenantHost("www.recompensas.club"), { kind: "rewards" })
@@ -215,8 +223,9 @@ withEnv({ TENANT_HOST_ROUTING: "off" }, () => {
     assert.deepEqual(resolveTenantHost("spei.link"), { kind: "legacy" })
   })
 
-  check("con routing apagado, marketing y QR siguen resolviéndose (no son tenancy)", () => {
+  check("con routing apagado, marketing, express y QR siguen resolviéndose (no son tenancy)", () => {
     assert.deepEqual(resolveTenantHost("people-rewards.com"), { kind: "marketing" })
+    assert.deepEqual(resolveTenantHost("people-express.com"), { kind: "express" })
     assert.deepEqual(resolveTenantHost("tvbox.recompensas.club"), {
       kind: "rewards-tenant",
       slug: "tvbox",

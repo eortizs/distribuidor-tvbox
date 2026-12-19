@@ -8,7 +8,11 @@ import {
 
 import { canonicalWhatsAppDigits } from "./config.ts"
 import { log } from "./log.ts"
-import { OPT_OUT_NOTICE, conAvisoOptOut } from "../../lib/whatsapp-opt-out.ts"
+import {
+  AVISO_OPT_OUT_ACTIVO,
+  OPT_OUT_NOTICE,
+  conAvisoOptOut,
+} from "../../lib/whatsapp-opt-out.ts"
 
 /*
  * Sesión WhatsApp POR TENANT (§4.5 2A del plan): el tipo y las primitivas
@@ -247,7 +251,9 @@ export async function sendImageToJid(
   if (!socket) throw new Error("whatsapp_socket_not_ready")
   const caption = imagen.sinAvisoOptOut
     ? imagen.caption
-    : conAvisoOptOut(imagen.caption ?? OPT_OUT_NOTICE)
+    : conAvisoOptOut(
+        imagen.caption ?? (AVISO_OPT_OUT_ACTIVO ? OPT_OUT_NOTICE : "")
+      )
   await socket.sendMessage(jid, {
     image: imagen.data,
     mimetype: imagen.mimetype,

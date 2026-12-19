@@ -1,4 +1,5 @@
 import { renewalSchedulerTick } from "./service"
+import { renewalStuckTick } from "./renewal-stuck"
 import { runTickPerTenant } from "@/server/tenant/scheduler"
 
 /**
@@ -8,6 +9,10 @@ import { runTickPerTenant } from "@/server/tenant/scheduler"
  * pm2 (`next start`), así que un intervalo basta (los delays de backoff son
  * de minutos); el guard `ticking` evita solapar pasadas cuando el panel está
  * lento, porque cada intento puede tardar decenas de segundos.
+ *
+ * El mismo intervalo alimenta el DETECTOR DE RENOVACIONES ATASCADAS
+ * (`renewalStuckTick`): corre primero y con guarda propia para que una tanda
+ * lenta de intentos no retrase el aviso al administrador.
  *
  * Arranque: `src/instrumentation.ts` (hook `register` de Next.js, runtime
  * Node). La conciliación por lectura (`reconcilePendingOrder`) sigue de
@@ -20,6 +25,22 @@ let timer: ReturnType<typeof setInterval> | null = null
 let ticking = false
 
 async function tick(): Promise<void> {
+  // Detector de atascos: una consulta barata; nunca espera a los intentos.
+  try {
+    await runTickPerTenant("flujo", async (tenantId) => {
+      await renewalStuckTick(tenantId)
+    }, "mercadopago: renewal stuck detector")
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        error: `mercadopago: renewal stuck detector: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      })
+    )
+  }
+
   if (ticking) return
   ticking = true
   try {
@@ -53,6 +74,7 @@ export function startRenewalRetryScheduler(): void {
       ts: new Date().toISOString(),
       event: "mercadopago.renewal_scheduler_started",
       tick_ms: TICK_MS,
+      stuck_detector: true,
     })
   )
 }

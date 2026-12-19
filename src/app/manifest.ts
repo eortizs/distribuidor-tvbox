@@ -25,6 +25,26 @@ const HOUSE_ICONS: MetadataRoute.Manifest["icons"] = [
   },
 ]
 
+/** Iconos del isotipo de People Express (sitio de ventas). */
+const EXPRESS_ICONS: MetadataRoute.Manifest["icons"] = [
+  {
+    src: "/people-express-icon-192.png",
+    sizes: "192x192",
+    type: "image/png",
+  },
+  {
+    src: "/people-express-icon-512.png",
+    sizes: "512x512",
+    type: "image/png",
+  },
+  {
+    src: "/people-express-icon-maskable-512.png",
+    sizes: "512x512",
+    type: "image/png",
+    purpose: "maskable",
+  },
+]
+
 /**
  * Manifiesto PWA por HOST (reestructura de bloques 2026-11-24): el host de
  * plataforma se llama SPEILink (el dueño lo pidió — la pestaña/PWA no debe
@@ -38,6 +58,18 @@ const HOUSE_ICONS: MetadataRoute.Manifest["icons"] = [
  */
 export default async function manifest(): Promise<MetadataRoute.Manifest> {
   const host = resolveTenantHost(await requestHost())
+  if (host.kind === "express") {
+    return {
+      name: "People Express",
+      short_name: "People Express",
+      description: "Pedidos locales por WhatsApp para tu negocio",
+      start_url: "/",
+      display: "standalone",
+      background_color: "#ffffff",
+      theme_color: "#08222F",
+      icons: EXPRESS_ICONS,
+    }
+  }
   if (host.kind === "platform") {
     return {
       name: "SPEILink",

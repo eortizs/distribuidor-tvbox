@@ -8,6 +8,7 @@
  * | `distribuidor-tvbox.people-ia.com` (legacy) | `legacy`            |
  * | `<slug>.spei.link`                          | `tenant:<slug>`     |
  * | `people-rewards.com` (y `www.`)             | `marketing`         |
+ * | `people-express.com` (y `www.`)             | `express`           |
  * | `recompensas.club` (y `www.`)               | `rewards`           |
  * | `<slug>.recompensas.club`                   | `rewards-tenant`    |
  * | cualquier otro                              | producción: fail-closed (`unknown`); no-producción: `legacy` |
@@ -24,6 +25,7 @@ export type TenantHost =
   | { kind: "legacy" }
   | { kind: "tenant"; slug: string }
   | { kind: "marketing" }
+  | { kind: "express" }
   | { kind: "rewards" }
   | { kind: "rewards-tenant"; slug: string }
   | { kind: "unknown" }
@@ -105,6 +107,15 @@ export function marketingHost(): string {
     .replace(/:\d+$/, "")
 }
 
+/** Host del sitio de ventas de People Express (`people-express.com`). */
+export function expressHost(): string {
+  return (process.env.PEOPLE_EXPRESS_BASE_URL || "https://people-express.com")
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+}
+
 /** Host apex del dominio del QR de afiliación (`recompensas.club`). */
 export function rewardsHost(): string {
   return (process.env.REWARDS_LINK_BASE_URL || "https://recompensas.club")
@@ -126,14 +137,17 @@ export function resolveTenantHost(rawHost: string): TenantHost {
   const host = stripPort(rawHost)
   if (!host) return { kind: "unknown" }
 
-  // Sitio de marketing y QR de afiliación (People Rewards): INDEPENDIENTES
-  // de tenancy — funcionan aunque el interruptor de emergencia
-  // TENANT_HOST_ROUTING=off trate los demás hosts como legado. El `www.`
-  // de ambos apex cuenta como el apex; `<slug>.recompensas.club` solo con
-  // forma de slug válido (los reservados quedan fuera) y UN solo label.
+  // Sitios de marketing (People Rewards) y ventas (People Express) y QR de
+  // afiliación (People Rewards): INDEPENDIENTES de tenancy — funcionan
+  // aunque el interruptor de emergencia TENANT_HOST_ROUTING=off trate los
+  // demás hosts como legado. El `www.` de cada apex cuenta como el apex;
+  // `<slug>.recompensas.club` solo con forma de slug válido (los reservados
+  // quedan fuera) y UN solo label.
   const marketing = marketingHost()
+  const express = expressHost()
   const rewards = rewardsHost()
   if (host === marketing || host === `www.${marketing}`) return { kind: "marketing" }
+  if (host === express || host === `www.${express}`) return { kind: "express" }
   if (host === rewards || host === `www.${rewards}`) return { kind: "rewards" }
   const slugAfiliacion = afiliacionSlugDeHost(host)
   if (slugAfiliacion !== null) return { kind: "rewards-tenant", slug: slugAfiliacion }

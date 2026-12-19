@@ -26,6 +26,15 @@ export const UBICACIONES_LISTA_DEFAULT = 100
 export const UBICACIONES_LISTA_MAX = 200
 /** Últimas ubicaciones propias que devuelve la herramienta del asistente. */
 export const UBICACIONES_PROPIAS_TOOL = 5
+/**
+ * Ventana para reconocer el ÚLTIMO pin estático que WhatsApp manda al
+ * detener una ubicación en tiempo real: una estática que llega poco después
+ * de la última actualización viva del mismo teléfono es el CIERRE de la
+ * sesión. Se registra (dedupe por message_id) pero NO se vuelve a confirmar:
+ * responder otra vez contradiría el aviso de «puedes detener el uso
+ * compartido, no hacemos ningún otro monitoreo».
+ */
+export const UBICACION_CIERRE_VENTANA_MS = 120_000
 
 export type TipoUbicacion = "locationMessage" | "liveLocationMessage"
 
@@ -189,16 +198,26 @@ export function textoTurnoUbicacion(
   return `${encabezado} ${formatearFechaCdmx(fechaIso)} · ${partes.join(" — ")}`
 }
 
-/** Confirmación fija del servidor (sin LLM) con el enlace de Google Maps. */
+/**
+ * Confirmación fija del servidor (sin LLM) con el enlace de Google Maps. En
+ * la PRIMERA recepción de una ubicación en vivo se informa la privacidad del
+ * registro: la ubicación solo sirve para registrar la asistencia (con
+ * `usaReloj` se menciona ENTRADA o SALIDA; sin el módulo, aviso genérico) y
+ * NO hay ningún otro monitoreo — la persona puede detener el uso compartido
+ * cuando quiera.
+ */
 export function textoConfirmacionUbicacion(
   u: UbicacionNormalizada,
   fechaIso: string,
-  opciones: { primeraVezEnVivo?: boolean } = {}
+  opciones: { primeraVezEnVivo?: boolean; usaReloj?: boolean } = {}
 ): string {
   const fecha = formatearFechaCdmx(fechaIso)
   const enlace = enlaceMapa(u.lat, u.lng)
   if (u.enVivo && opciones.primeraVezEnVivo) {
-    return `Recibí tu ubicación en tiempo real (${fecha}): ${enlace}\n\nLa guardé y la actualizaré mientras sigas compartiéndola; no te avisaré en cada actualización.`
+    const privacidad = opciones.usaReloj
+      ? "\n\nSolo usamos tu ubicación para registrar tu ENTRADA o SALIDA; no hacemos ningún otro monitoreo y puedes detener el uso compartido cuando termines."
+      : "\n\nNo hacemos ningún otro monitoreo con tu ubicación; puedes detener el uso compartido cuando quieras."
+    return `Recibí tu ubicación en tiempo real (${fecha}): ${enlace}\n\nLa guardé y la actualizaré mientras sigas compartiéndola; no te avisaré en cada actualización.${privacidad}`
   }
   if (u.enVivo) {
     return `Actualicé tu ubicación en tiempo real (${fecha}): ${enlace}`

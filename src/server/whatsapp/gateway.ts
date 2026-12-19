@@ -76,6 +76,7 @@ import {
   TEXTO_UBICACION_ILEGIBLE,
   textoConfirmacionUbicacion,
   textoTurnoUbicacion,
+  UBICACION_CIERRE_VENTANA_MS,
 } from "@/lib/wa-ubicacion"
 import {
   clasificarContenidoQr,
@@ -1365,6 +1366,30 @@ async function handleLocationMessage(input: {
   // Redelivery de una ubicación fija ya registrada: no se vuelve a confirmar.
   if (registro.duplicada) return
 
+  /*
+   * CIERRE DE SESIÓN EN VIVO: al detener la ubicación en tiempo real,
+   * WhatsApp manda un ÚLTIMO pin estático con la posición final. No es una
+   * nueva ubicación que confirmar — responder otra vez contradiría el aviso
+   * de «puedes detener el uso compartido; no hacemos ningún otro monitoreo».
+   * La fila ya quedó registrada (dedupe por message_id); silencio total:
+   * sin respuesta, sin pista, sin turnos ni bitácora.
+   */
+  if (!ubicacion.enVivo) {
+    const { ubicacionVivaReciente } = await import("./ubicaciones")
+    const cierre = await ubicacionVivaReciente(
+      user.id,
+      UBICACION_CIERRE_VENTANA_MS
+    ).catch(() => null)
+    if (cierre) {
+      logInfo("whatsapp.ubicacion_cierre_sesion", {
+        tenant: session.tenantId,
+        phone: maskNumber(phone),
+        tipo: info.tipo,
+      })
+      return
+    }
+  }
+
   const primeraVezEnVivo = ubicacion.enVivo && registro.insertada
   // Actualización en vivo posterior: solo el UPDATE de la fila; sin
   // respuesta, sin turno de conversación y sin entrada en wa_message_log.
@@ -1372,32 +1397,32 @@ async function handleLocationMessage(input: {
 
   const fechaIso = new Date().toISOString()
   const textoTurno = textoTurnoUbicacion(ubicacion, fechaIso)
-  const respuesta = textoConfirmacionUbicacion(ubicacion, fechaIso, {
-    primeraVezEnVivo,
-  })
 
   /*
-   * Pista del reloj checador: NO registra por sí sola. En una ubicación
-   * SUELTA (estática) basta que el tenant use el módulo (≥ 1 punto activo);
-   * al INICIO de una sesión en vivo se exige ≥ 1 punto activo CON
-   * COORDENADAS (sin ellas no hay geocerca con qué registrar). El registro
-   * real llega cuando el trabajador escribe ENTRADA o SALIDA.
+   * ¿El tenant usa el reloj checador? Misma puerta de la pista del reloj:
+   * ubicación SUELTA (estática) basta que use el módulo (≥ 1 punto activo);
+   * sesión EN VIVO se exige ≥ 1 punto activo CON COORDENADAS (sin ellas no
+   * hay geocerca con qué registrar). La bandera adapta la nota de privacidad
+   * de la confirmación (mención de ENTRADA o SALIDA) y decide la pista.
    */
-  let pistaReloj: string | null = null
+  let usaReloj = false
   try {
     const { resumenPuntosActivos } = await import(
       "@/server/reloj-checador/repository"
     )
     const resumen = await resumenPuntosActivos()
-    const usaReloj = ubicacion.enVivo
+    usaReloj = ubicacion.enVivo
       ? resumen.conCoordenadas >= 1
       : resumen.total >= 1
-    if (usaReloj) {
-      pistaReloj = textoPistaRegistro()
-    }
   } catch (error) {
     log("ubicacion_pista_reloj", error)
   }
+
+  const respuesta = textoConfirmacionUbicacion(ubicacion, fechaIso, {
+    primeraVezEnVivo,
+    usaReloj,
+  })
+  const pistaReloj = usaReloj ? textoPistaRegistro() : null
 
   // El turno queda en la conversación compartida (PWA/WhatsApp) para que el
   // LLM tenga la ubicación de contexto en turnos posteriores.

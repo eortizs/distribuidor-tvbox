@@ -838,7 +838,9 @@ export function metodoEtiqueta(metodo: MetodoRegistro): string {
 /**
  * Texto de confirmación de un registro por ENTRADA/SALIDA (sin aviso
  * CANCELAR): «Entrada registrada: Juana en Recepción a 43 m del punto —
- * fecha. Folio 123E4567.»
+ * fecha. Folio 123E4567.» con el aviso de privacidad final: el registro ya
+ * ocurrió y la persona puede cortar el uso compartido de su ubicación en
+ * tiempo real sin consecuencias.
  */
 export function textoRegistroPalabra(input: {
   nombre: string
@@ -853,7 +855,7 @@ export function textoRegistroPalabra(input: {
     typeof input.distanciaM === "number" && Number.isFinite(input.distanciaM)
       ? ` a ${Math.round(input.distanciaM)} m del punto`
       : ""
-  return `${etiqueta} registrada: ${input.nombre} en ${input.punto}${distancia} — ${fechaHoraCdmx(input.fechaIso)}. Folio ${input.folio}.`
+  return `${etiqueta} registrada: ${input.nombre} en ${input.punto}${distancia} — ${fechaHoraCdmx(input.fechaIso)}. Folio ${input.folio}.\n\nYa puedes detener tu ubicación en tiempo real.`
 }
 
 /** El mensaje llega pero el teléfono no tiene ubicación en vivo vigente. */

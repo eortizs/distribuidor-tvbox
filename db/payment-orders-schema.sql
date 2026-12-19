@@ -92,12 +92,14 @@ CREATE INDEX IF NOT EXISTS payment_orders_creator_idx
 -- Kind nuevo de la campana `payment_order`: avisos al creador (cobro
 -- recibido, comprobante por revisar, resolución manual de un admin). Patrón
 -- idempotente del repo: se suelta el CHECK previo y se vuelve a crear. La
--- lista es el SUPERSET COMPLETO de kinds vigentes (los mismos 7 de
--- alertas-schema.sql y client-renewal-schema.sql, que recrean el mismo CHECK
--- en otros puntos de la cadena): si faltara un kind ya escrito en la tabla,
--- el ADD CONSTRAINT de una re-ejecución fallaría con 23514 y rompería la
--- cadena de despliegue. Al agregar un kind nuevo, actualizar la lista en los
--- TRES archivos.
+-- lista es el SUPERSET COMPLETO de kinds vigentes (los mismos 8 de
+-- alertas-schema.sql, client-renewal-schema.sql y renewal-stuck-schema.sql,
+-- que recrean el mismo CHECK en otros puntos de la cadena): si faltara un
+-- kind ya escrito en la tabla, el ADD CONSTRAINT de una re-ejecución fallaría
+-- con 23514 y rompería la cadena de despliegue. Al agregar un kind nuevo,
+-- actualizar la lista en los CINCO archivos que lo recrean (incluido
+-- reloj-checador-blindado-schema.sql, el ÚLTIMO de la cadena);
+-- notifications-schema.sql solo participa en instalación fresca.
 DO $$
 BEGIN
   IF to_regclass('public.notifications') IS NOT NULL THEN
@@ -105,8 +107,8 @@ BEGIN
     ALTER TABLE notifications ADD CONSTRAINT notifications_kind_check
       CHECK (kind IN (
         'renewal_success', 'renewal_failed', 'transfer_rejected',
-        'alert_hit', 'reminder', 'client_renewal_notice',
-        'payment_order', 'reloj_alerta'
+        'alert_hit', 'reminder', 'client_renewal_notice', 'payment_order',
+        'renewal_stuck', 'reloj_alerta'
       ));
   END IF;
 END $$;

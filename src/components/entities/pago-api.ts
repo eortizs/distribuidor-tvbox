@@ -452,3 +452,76 @@ export async function refundOrder(
     }
   ).then((data) => ({ orderId: data.order.id, status: data.order.status }))
 }
+
+/* ------------------------ Renovaciones atascadas --------------------------- */
+
+export type AccionAtasco = "confirmar" | "reintentar" | "fallar"
+
+/**
+ * Orden cobrada cuya renovación no llega a un estado terminal y que el
+ * detector ya avisó (vista solo admin): p. ej. una compra que el panel de
+ * licencias dejó «en curso» después de un error.
+ */
+export interface StuckOrder {
+  id: string
+  user_name: string
+  months: number
+  /** Meses gratis del paquete (0 en renovaciones individuales). */
+  bonus_months: number
+  amount: number
+  currency: string
+  method: string
+  buyer_username: string | null
+  created_at: string
+  renewal_stuck_alerted_at: string | null
+  /** Regla vigente del detector; null si el ciclo está en un momento sano. */
+  regla: "en_curso" | "sin_resolver" | null
+  desde: string | null
+  minutos: number
+  intentos_en_curso: number
+  /** Otra orden del mismo cliente renovada después de crearse esta. */
+  otra_orden_renovada_id: string | null
+  /** Línea legible con el motivo. */
+  diagnostico: string
+  error: string | null
+}
+
+/** Órdenes atascadas avisadas que siguen varadas en pagado (solo admin). */
+export async function fetchStuckOrders(): Promise<StuckOrder[]> {
+  return requestJson<{ orders: StuckOrder[] }>(
+    "/api/mercadopago/orders/stuck",
+    { cache: "no-store" }
+  ).then((data) => data.orders)
+}
+
+/**
+ * Resuelve una orden atascada (solo admin). `confirmar` verifica en el panel
+ * la renovación hecha a mano y cierra la orden como renovada; `reintentar`
+ * lanza una compra nueva con otra clave (el resultado llega por campana);
+ * `fallar` detiene los reintentos y deja la orden para reembolso o reintento.
+ */
+export async function resolveStuckOrder(
+  orderId: string,
+  accion: AccionAtasco
+): Promise<{
+  resultado: "renovada" | "en_curso" | "fallida"
+  vencimiento_verificado: string | null
+  nota: string | null
+}> {
+  return requestJson<{
+    resultado: "renovada" | "en_curso" | "fallida"
+    vencimiento_verificado: string | null
+    nota: string | null
+  }>(
+    `/api/mercadopago/orders/${encodeURIComponent(orderId)}/stuck`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accion }),
+    }
+  ).then((data) => ({
+    resultado: data.resultado,
+    vencimiento_verificado: data.vencimiento_verificado,
+    nota: data.nota,
+  }))
+}

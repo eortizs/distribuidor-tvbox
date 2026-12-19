@@ -37,8 +37,6 @@ export type NotificationKind =
   /**
    * Aviso SOLO al admin: orden cobrada cuya renovación no llega a un estado
    * terminal (p. ej. compra colgada «en curso» en el panel de licencias).
-   * [Literal requerido para compilar: app-notifications.tsx ya lo mapea;
-   * el cuerpo del aviso vive en el changeset sin commitear.]
    */
   | "renewal_stuck"
   /**
@@ -500,6 +498,53 @@ export function createAdminTransferEscalatedNotification(
       )
     )
     .catch((error: unknown) => logError("create_admin_transfer_escalated", error))
+}
+
+export interface RenewalStuckNotificationInput {
+  /** Orden atascada (trazabilidad del aviso en la campana). */
+  orderId: string
+  /** Cliente FlujoTV cuya renovación no se ha aplicado. */
+  userName: string
+  /** Título y cuerpo ya redactados por el dominio (`textoAvisoAtasco`). */
+  title: string
+  body: string
+}
+
+/**
+ * Aviso a cada administrador de una renovación ATASCADA: el cobro quedó
+ * registrado pero la renovación no llega a un estado terminal y el ciclo no
+ * se resuelve solo (src/lib/renewal-stuck.ts). El COMPRADOR no lo recibe:
+ * desde su perspectiva la renovación sigue en curso y solo se le muestran
+ * fallos confirmados. Kind propio (`renewal_stuck`) a propósito: el índice
+ * único por (usuario, orden) solo cubre `renewal_failed`/`transfer_rejected`,
+ * así que este aviso nunca ocupa el lugar del aviso de fallo definitivo ni
+ * al revés, y cada reaviso diario entra como notificación nueva. El espejo
+ * de WhatsApp viaja por `insertNotification` como el resto. Nunca lanza.
+ */
+export function createRenewalStuckAdminNotification(
+  input: RenewalStuckNotificationInput
+): void {
+  const userName = input.userName.trim()
+  if (!userName || !input.orderId) return
+
+  void pool
+    .query<{ id: string }>(`SELECT id FROM users WHERE role = 'propietario'`)
+    .then((result) =>
+      Promise.all(
+        result.rows.map((row) =>
+          insertNotification({
+            userId: String(row.id),
+            kind: "renewal_stuck",
+            title: input.title,
+            body: input.body,
+            userName,
+            expiresAt: null,
+            orderId: input.orderId,
+          })
+        )
+      )
+    )
+    .catch((error: unknown) => logError("create_renewal_stuck", error))
 }
 
 export interface AlertNotificationInput {

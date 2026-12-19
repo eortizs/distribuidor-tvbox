@@ -285,6 +285,19 @@ export async function GET(request: NextRequest) {
     return fail("google_cancelled")
   }
   if (!state || !verifyGoogleState(stateCookie, state)) {
+    // El «La sesión con Google expiró» del usuario: sin cookie la rechazó el
+    // navegador (privado/in-app/bloqueo) o ya venció (10 min); con cookie es
+    // un segundo flujo que la pisó (dos pestañas o doble clic). Sin valores:
+    // el estado es un secreto de un solo uso.
+    console.info(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        event: "auth.google_state_rejected",
+        reason: state ? "cookie_mismatch" : "state_missing",
+        has_cookie: Boolean(stateCookie),
+        host: entry.host,
+      })
+    )
     return fail("google_state")
   }
   // El callback de un tenant solo acepta el `state` nacido en ESE tenant.
@@ -292,6 +305,14 @@ export async function GET(request: NextRequest) {
     entry.tenantSlug &&
     !isTenantOAuthState(state, entry.tenantSlug, isValidTenantSlug)
   ) {
+    console.info(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        event: "auth.google_state_rejected",
+        reason: "tenant_mismatch",
+        tenant: entry.tenantSlug,
+      })
+    )
     return fail("google_state")
   }
 

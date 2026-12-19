@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Pruebas puras de la BAJA por WhatsApp (palabra CANCELAR): la frase que se
- * lee como baja, el aviso que viaja en toda salida del canal (idempotente y
- * solo en el primero de una ráfaga) y la confirmación.
+ * lee como baja, el aviso de salida (DESACTIVADO hasta nuevo aviso: ningún
+ * mensaje lo lleva) y la confirmación.
  * Corre con Node directo:
  *
  *   node scripts/test-whatsapp-opt-out.mjs
@@ -10,6 +10,7 @@
 import assert from "node:assert/strict"
 
 import {
+  AVISO_OPT_OUT_ACTIVO,
   OPT_OUT_NOTICE,
   OPT_OUT_WORD,
   conAvisoOptOut,
@@ -53,10 +54,12 @@ check("un texto que no es la frase cerrada jamás da de baja", () => {
   assert.equal(esSolicitudDeBaja("Solicito un link de pago por $100.00 MXN (código ABCD)"), false)
 })
 
-check("el aviso se añade como último párrafo", () => {
+check("con el aviso desactivado el texto sale intacto, sin el aviso", () => {
+  assert.equal(AVISO_OPT_OUT_ACTIVO, false)
   const salida = conAvisoOptOut("Hola, te envío los datos.")
-  assert.equal(salida, `Hola, te envío los datos.\n\n${OPT_OUT_NOTICE}`)
-  assert.ok(salida.includes(OPT_OUT_WORD))
+  assert.equal(salida, "Hola, te envío los datos.")
+  assert.ok(!salida.includes(OPT_OUT_NOTICE))
+  assert.ok(!salida.includes(OPT_OUT_WORD))
 })
 
 check("el aviso es idempotente y no toca textos vacíos", () => {
@@ -66,32 +69,25 @@ check("el aviso es idempotente y no toca textos vacíos", () => {
   assert.equal(conAvisoOptOut("   \n "), "   \n ")
 })
 
-check("el aviso conserva intacto el cuerpo y quita solo el salto final", () => {
-  assert.equal(
-    conAvisoOptOut("https://ejemplo.mx/pago\n"),
-    `https://ejemplo.mx/pago\n\n${OPT_OUT_NOTICE}`
-  )
-  assert.equal(
-    conAvisoOptOut("  A\n  B"),
-    `  A\n  B\n\n${OPT_OUT_NOTICE}`
-  )
+check("con el aviso desactivado el cuerpo queda byte a byte intacto", () => {
+  assert.equal(conAvisoOptOut("https://ejemplo.mx/pago\n"), "https://ejemplo.mx/pago\n")
+  assert.equal(conAvisoOptOut("  A\n  B"), "  A\n  B")
 })
 
-check("en una ráfaga el aviso va solo en el primero", () => {
+check("en una ráfaga ningún mensaje lleva el aviso", () => {
   const [primero, concepto, clabe] = conAvisoOptOutEnPrimera([
     "Instrucciones",
     "VENTAJUANA",
     "182233040004000123",
   ])
-  assert.equal(primero, `Instrucciones\n\n${OPT_OUT_NOTICE}`)
+  assert.equal(primero, "Instrucciones")
+  assert.ok(!primero.includes(OPT_OUT_NOTICE))
   assert.equal(concepto, "VENTAJUANA")
   assert.equal(clabe, "182233040004000123")
 })
 
-check("una ráfaga de un solo mensaje lleva el aviso; la vacía no inventa nada", () => {
-  assert.deepEqual(conAvisoOptOutEnPrimera(["Solo yo"]), [
-    `Solo yo\n\n${OPT_OUT_NOTICE}`,
-  ])
+check("una ráfaga de un solo mensaje sale intacta; la vacía no inventa nada", () => {
+  assert.deepEqual(conAvisoOptOutEnPrimera(["Solo yo"]), ["Solo yo"])
   assert.deepEqual(conAvisoOptOutEnPrimera([""]), [""])
   assert.deepEqual(conAvisoOptOutEnPrimera([]), [])
 })

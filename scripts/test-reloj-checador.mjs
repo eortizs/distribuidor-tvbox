@@ -147,6 +147,9 @@ check("textos de la ENTRADA/SALIDA deterministas y sin QR", () => {
   assert.ok(confirmacion.includes("Bodega Norte"))
   assert.ok(confirmacion.includes("a 43 m del punto"))
   assert.ok(confirmacion.includes("Folio 123E4567"))
+  // Aviso de privacidad SOLO en el registro exitoso: tras registrarse la
+  // persona puede cortar el uso compartido sin consecuencias.
+  assert.ok(confirmacion.includes("Ya puedes detener tu ubicación en tiempo real"))
   const salida = textoRegistroPalabra({
     nombre: "Juana",
     punto: "Bodega Norte",
@@ -156,6 +159,7 @@ check("textos de la ENTRADA/SALIDA deterministas y sin QR", () => {
   })
   assert.ok(salida.startsWith("Salida registrada:"))
   assert.ok(!salida.includes("m del punto"))
+  assert.ok(salida.includes("Ya puedes detener tu ubicación en tiempo real"))
   assert.ok(!confirmacion.includes("QR"))
   assert.ok(!confirmacion.includes("undefined"))
 
@@ -163,6 +167,8 @@ check("textos de la ENTRADA/SALIDA deterministas y sin QR", () => {
   assert.ok(sinUbicacion.includes("UBICACIÓN EN TIEMPO REAL"))
   assert.ok(sinUbicacion.includes("ENTRADA"))
   assert.ok(!sinUbicacion.includes("QR"))
+  // Guías y duplicados NO invitan a detener la ubicación (aún hace falta).
+  assert.ok(!sinUbicacion.includes("Ya puedes detener"))
   const sinUbicacionSalida = textoPalabraSinUbicacion("salida")
   assert.ok(sinUbicacionSalida.includes("SALIDA"))
 
@@ -170,6 +176,7 @@ check("textos de la ENTRADA/SALIDA deterministas y sin QR", () => {
   assert.ok(duplicada.includes("Ya habías registrado tu ENTRADA"))
   assert.ok(duplicada.includes("12 minutos"))
   assert.ok(textoPalabraDuplicada("salida", 1).includes("1 minuto"))
+  assert.ok(!duplicada.includes("Ya puedes detener"))
 
   const pista = textoPistaRegistro()
   assert.ok(pista.includes("UBICACIÓN EN TIEMPO REAL"))

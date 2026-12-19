@@ -3,22 +3,26 @@
 import { useEffect, useState } from "react"
 import { MessageCircleIcon } from "lucide-react"
 
-import type { salesWaUrl } from "@/lib/people-rewards-site"
-
 const SHOW_AFTER_SCROLL_PX = 450
+/** Default: el pie de People Rewards (su cierre ya trae el CTA). */
+const DEFAULT_HIDE_IDS = ["people-rewards-footer"]
 
 /**
  * CTA fijo inferior en móvil (patrón FloatingCommissionBadge de la landing
- * de spei.link): aparece tras el primer scroll y desaparece cuando el pie
- * entra al viewport (ahí ya está el CTA del cierre). El `href` llega
- * horneado del build — null = sin número configurado: no se monta.
+ * de spei.link): aparece tras el primer scroll y desaparece cuando alguno de
+ * los elementos de `hideWhenVisibleIds` entra al viewport (el pie trae su
+ * propio CTA de cierre; en People Express también el video, para no tapar
+ * los controles del reproductor). El `href` llega horneado del build —
+ * null = sin número configurado: no se monta.
  */
 export function FloatingCta({
   waUrl,
   label,
+  hideWhenVisibleIds = DEFAULT_HIDE_IDS,
 }: {
-  waUrl: ReturnType<typeof salesWaUrl>
+  waUrl: string | null
   label: string
+  hideWhenVisibleIds?: string[]
 }) {
   const [visible, setVisible] = useState(false)
 
@@ -27,11 +31,11 @@ export function FloatingCta({
     let frame = 0
 
     const update = () => {
-      const footer = document.getElementById("people-rewards-footer")
-      const footerVisible =
-        footer !== null &&
-        footer.getBoundingClientRect().top <= window.innerHeight
-      setVisible(window.scrollY > SHOW_AFTER_SCROLL_PX && !footerVisible)
+      const algunoVisible = hideWhenVisibleIds.some((id) => {
+        const el = document.getElementById(id)
+        return el !== null && el.getBoundingClientRect().top <= window.innerHeight
+      })
+      setVisible(window.scrollY > SHOW_AFTER_SCROLL_PX && !algunoVisible)
     }
 
     const onScroll = () => {
@@ -45,7 +49,7 @@ export function FloatingCta({
       cancelAnimationFrame(frame)
       window.removeEventListener("scroll", onScroll)
     }
-  }, [waUrl])
+  }, [waUrl, hideWhenVisibleIds])
 
   if (!waUrl) return null
 

@@ -25,7 +25,8 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group"
-import { EyeOffIcon, EyeIcon } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/reui/alert"
+import { EyeOffIcon, EyeIcon, CircleAlertIcon } from "lucide-react"
 
 const initialState: LoginState = { error: null }
 
@@ -98,7 +99,10 @@ export function LoginForm({
             </Field>
           </FieldGroup>
           {oauthNotice ? (
-            <p className="text-muted-foreground text-sm">{oauthNotice}</p>
+            <Alert variant="info">
+              <CircleAlertIcon aria-hidden="true" />
+              <AlertDescription>{oauthNotice}</AlertDescription>
+            </Alert>
           ) : null}
           {oauthError ? (
             <p className="text-destructive text-sm" role="alert">

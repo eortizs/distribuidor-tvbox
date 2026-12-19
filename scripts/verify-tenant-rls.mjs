@@ -75,6 +75,7 @@ const TABLES = [
   "reloj_puntos_acceso",
   "reloj_registros",
   "reloj_cadena",
+  "reloj_pro_devices",
   "video_agent_conversations",
   "video_agent_turns",
   "video_agent_artifacts",

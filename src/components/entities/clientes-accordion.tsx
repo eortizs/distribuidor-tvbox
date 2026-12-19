@@ -413,6 +413,7 @@ import {
 } from "@/hooks/use-coupon-renewal-poll"
 import { TransferenciasReview } from "./transferencias-review"
 import { RefundsReview } from "./refunds-review"
+import { StuckRenewalsReview } from "./stuck-renewals-review"
 import {
   applyFilterQuery,
   matchesFilterRule,
@@ -2923,13 +2924,14 @@ export function ClientesAccordion({
       ) : null}
 
       {/*
-       * Revisión de transferencias y reembolsos (solo admin): las secciones
-       * se montan solas cuando hay órdenes que revisar y desaparecen al
-       * vaciarse.
+       * Revisión de transferencias, renovaciones atascadas y reembolsos (solo
+       * admin): las secciones se montan solas cuando hay órdenes que revisar
+       * y desaparecen al vaciarse.
        */}
       {canReviewTransfers ? (
         <TransferenciasReview onApproved={refreshRow} />
       ) : null}
+      {canReviewTransfers ? <StuckRenewalsReview /> : null}
       {canReviewTransfers ? <RefundsReview /> : null}
 
       {fetchState === "success" && clients.length > 0 ? (

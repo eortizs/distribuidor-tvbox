@@ -19,6 +19,7 @@ import {
   TEXTO_UBICACION_ERROR_REGISTRO,
   TEXTO_UBICACION_ILEGIBLE,
   UBICACIONES_MAX_POR_TENANT,
+  UBICACION_CIERRE_VENTANA_MS,
   UBICACION_COMENTARIO_MAX,
   UBICACION_DIRECCION_MAX,
   UBICACION_NOMBRE_MAX,
@@ -249,10 +250,27 @@ check("textoConfirmacionUbicacion: fija y en vivo (primera vez vs actualización
   })
   assert.ok(primera.includes("en tiempo real"))
   assert.ok(primera.includes("no te avisaré"))
+  // Aviso de privacidad: sin el reloj, genérico (sin mencionar ENTRADA/SALIDA).
+  assert.ok(primera.includes("ningún otro monitoreo"))
+  assert.ok(primera.includes("puedes detener el uso compartido cuando quieras"))
+  assert.ok(!primera.includes("ENTRADA o SALIDA"))
   const actualizacion = textoConfirmacionUbicacion(viva, fecha, {
     primeraVezEnVivo: false,
   })
   assert.ok(actualizacion.includes("Actualicé tu ubicación"))
+  // Actualización y estática: cortas, sin el aviso de privacidad.
+  assert.ok(!actualizacion.includes("monitoreo"))
+  assert.ok(!confirmacionFija.includes("monitoreo"))
+
+  const primeraReloj = textoConfirmacionUbicacion(viva, fecha, {
+    primeraVezEnVivo: true,
+    usaReloj: true,
+  })
+  assert.ok(primeraReloj.includes("ENTRADA o SALIDA"))
+  assert.ok(primeraReloj.includes("no hacemos ningún otro monitoreo"))
+  assert.ok(
+    primeraReloj.includes("puedes detener el uso compartido cuando termines")
+  )
 })
 
 check("textos de error: claros, distintos y no vacíos", () => {
@@ -273,6 +291,7 @@ check("formatearFechaCdmx: determinista en America/Mexico_City", () => {
 check("constantes de dominio con topes y retención esperados", () => {
   assert.equal(UBICACION_RETENCION_DIAS, 90)
   assert.equal(UBICACIONES_MAX_POR_TENANT, 5_000)
+  assert.equal(UBICACION_CIERRE_VENTANA_MS, 120_000)
   assert.equal(UBICACION_NOMBRE_MAX, 120)
   assert.equal(UBICACION_DIRECCION_MAX, 240)
   assert.equal(UBICACION_COMENTARIO_MAX, 240)

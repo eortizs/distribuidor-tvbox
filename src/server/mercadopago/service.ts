@@ -14,6 +14,7 @@ import { readFlujoLicenseExpiration, renewFlujoLicense } from "@/server/flujotv/
 import { FlujoApiError } from "@/server/flujotv/errors"
 import { consumeTransferConceptByOrder } from "@/server/transferencias/concepto"
 import { isRenewalMonths, type RenewalMonths, formatFlujoDate } from "@/lib/flujotv"
+import { SONDEO_ATASCO_SEGUNDOS, RENEWAL_RETRY_DELAYS_MS } from "@/lib/renewal-stuck"
 import { PAQUETE_COUPON_CODE } from "@/lib/paquetes"
 import { mpTotalMxn } from "@/lib/mp-pricing"
 import { applySaldoCredit } from "@/server/saldo/service"
@@ -134,7 +135,13 @@ export interface MpOrderRow {
     renewal_retry_count: number
     /** Cuándo toca el próximo reintento automático (NULL = sin pendiente). */
     renewal_next_retry_at: string | null
-   error: string | null
+    /**
+     * Último aviso de RENOVACIÓN ATASCADA enviado al admin (NULL = sin
+     * aviso). Con la orden todavía `paid` pone el sondeo «en curso» en ritmo
+     * lento; ver src/lib/renewal-stuck.ts.
+     */
+    renewal_stuck_alerted_at: string | null
+    error: string | null
    renewed_at: string | null
    refunded_at: string | null
    /** ID del pago de MP que confirmó el depósito (reserva exclusiva). */
@@ -247,8 +254,9 @@ const RENEWAL_KEY_MAX_ATTEMPTS = 4
  * este presupuesto (o ante un fallo permanente) cae a `renewal_failed` con
  * su notificación. Ventana total ~14 min, dentro de la paciencia del
  * sondeo del overlay (que no expira) y del aviso de demora (90 s).
+ * La lista de delays (`RENEWAL_RETRY_DELAYS_MS`) vive en
+ * `src/lib/renewal-stuck.ts` (fuente única compartida con `clasificarAtasco`).
  */
-const RENEWAL_RETRY_DELAYS_MS = [60_000, 180_000, 600_000]
 /** Techo del delay agendado (respeta el Retry-After del panel sin esperar horas). */
 const RENEWAL_RETRY_MAX_DELAY_MS = 15 * 60_000
 
@@ -466,9 +474,10 @@ function notifyOrderChange(
  * resultado de su renovación sale por la cola `wa_outbox` con el teléfono
  * guardado en `client_metadata` y el comprador de la orden como dueño de la
  * fila (el dispatcher no le añade link al panel a este kind). Best-effort:
- * nunca lanza ni bloquea la renovación que lo origina.
+ * nunca lanza ni bloquea la renovación que lo origina. Exportada para que la
+ * confirmación manual del admin (renewal-stuck.ts) avise igual que un éxito.
  */
-function notifyClientRenewalDetached(
+export function notifyClientRenewalDetached(
   order: Pick<MpOrderRow, "origin" | "buyer_user_id" | "user_name">,
   body: string
 ): void {
@@ -569,6 +578,7 @@ function parseRow(row: Record<string, unknown>): MpOrderRow {
       row.renewal_next_retry_at === undefined
         ? null
         : new Date(row.renewal_next_retry_at as string).toISOString(),
+    renewal_stuck_alerted_at: isoOrNull(row.renewal_stuck_alerted_at),
     error: row.error === null ? null : String(row.error),
     renewed_at:
       row.renewed_at === null ? null : new Date(row.renewed_at as string).toISOString(),
@@ -925,7 +935,7 @@ async function verifyRenewalApplied(
  * la renovación deja la orden en `renewal_failed` en lugar de un falso
  * «renovación exitosa».
  */
-async function attemptOrderRenewal(
+export async function attemptOrderRenewal(
   order: MpOrderRow,
   paymentId: string | null,
   renewalTimeoutMs?: number,
@@ -1253,6 +1263,30 @@ async function runOrderRenewal(
         outcome: "in_progress",
         reason: message.slice(0, 300),
       })
+      // Renovación ATASCADA ya avisada al admin (detector de
+      // src/server/mercadopago/renewal-stuck.ts): el sondeo al panel pasa de
+      // cada 30 s a SONDEO_ATASCO_SEGUNDOS. Sigue siendo la MISMA clave —el
+      // panel no ejecuta una segunda compra—, así el ciclo se cura solo si el
+      // panel libera el candado, sin martillar su API (caso real c4ef2ec1: 48
+      // intentos en 24 min) ni llenar la bitácora. `updated_at` se toca a
+      // propósito: una orden `paid` sin actualizar durante 10 min vuelve a
+      // ser elegible por la cláusula de «varada» de listRenewalDueOrders y el
+      // ritmo volvería a ser de 30 s. Solo en `paid` (el limbo silencioso);
+      // best-effort: si el UPDATE falla, el sondeo sigue a su ritmo de siempre.
+      if (order.status === "paid" && order.renewal_stuck_alerted_at !== null) {
+        void pool
+          .query(
+            `UPDATE mp_orders
+                SET renewal_next_retry_at =
+                      now() + ($2::double precision * interval '1 second'),
+                    updated_at = now()
+              WHERE id = $1 AND status = 'paid'`,
+            [order.id, SONDEO_ATASCO_SEGUNDOS]
+          )
+          .catch((slowError: unknown) =>
+            logError("slow_poll_stuck_renewal", slowError)
+          )
+      }
       return "in_process"
     }
 
