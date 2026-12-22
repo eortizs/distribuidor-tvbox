@@ -20,6 +20,10 @@ import {
 import type { PaqueteMonths } from "@/lib/paquetes"
 import { POSTIT_DESTINATARIOS_MAX, validarPostItDatos } from "@/lib/postit"
 import {
+  elegirCuentaDeNegocio,
+  type CuentaDelNegocio,
+} from "@/lib/asistente-saldos"
+import {
   esUuidPromocion,
   estadoPromocion,
   validarComboInput,
@@ -27,7 +31,10 @@ import {
   type Combo,
   type PromocionArticulo,
 } from "@/lib/promociones"
-import { getAccountDistribuidorName } from "@/server/auth/accounts"
+import {
+  ACCOUNT_ENTITY_NAME,
+  getAccountDistribuidorName,
+} from "@/server/auth/accounts"
 import type { AuthUser, UserRole } from "@/server/auth/types"
 import {
   actualizarArticulo,
@@ -239,10 +246,17 @@ export const ASSISTANT_TOOLS = [
     function: {
       name: "consultar_saldos",
       description:
-        "Consulta el saldo vigente de la cuenta: pesos en cupones (billetera para renovaciones de licencias FlujoTV) y en tokens (herramientas con APIs de pago).",
+        "Consulta el saldo vigente (pesos en cupones, billetera para renovaciones de licencias FlujoTV, y en tokens, herramientas con APIs de pago). Sin argumentos devuelve el saldo de la propia cuenta. El PROPIETARIO del negocio puede consultar el saldo de OTRA cuenta enviando su nombre, usuario o correo en «usuario» (ej. usuario: \"Ruben Segura\"); sucursal solo puede consultar el saldo de su propia cuenta.",
       parameters: {
         type: "object",
-        properties: {},
+        properties: {
+          usuario: {
+            type: "string",
+            maxLength: 80,
+            description:
+              "Opcional: cuenta del negocio cuyo saldo se consulta (nombre, usuario o correo). Solo para propietarios; omitir para consultar el saldo propio.",
+          },
+        },
         additionalProperties: false,
       },
     },
@@ -1178,10 +1192,103 @@ function clienteResumen(
   }
 }
 
-async function consultarSaldos(userId: string) {
-  const saldos = await getSaldosActual(userId)
+function resumenCuenta(c: CuentaDelNegocio) {
+  return { usuario: c.usuario, nombre: c.nombre, rol: c.rol }
+}
+
+/**
+ * Cuentas del tenant del llamador (RLS acota por tenant): el nombre sale
+ * del `dynamicProperties.fullName` de la entidad Cuenta, el MISMO join que
+ * usa el listado de usuarios.
+ */
+async function listarCuentasDelNegocio(): Promise<CuentaDelNegocio[]> {
+  const result = await pool.query<{
+    id: string
+    username: string
+    role: string
+    nombre: string | null
+  }>(
+    `SELECT u.id, u.username, u.role,
+            max(acc.doc->'dynamicProperties'->>'fullName') AS nombre
+       FROM users u
+       LEFT JOIN entities acc
+         ON acc.deleted_at IS NULL
+        AND acc.entity_name = $1
+        AND acc.doc->'dynamicProperties'->>'userId' = u.id::text
+        AND acc.doc->'dynamicProperties'->>'distribuidorId' = u.id::text
+      GROUP BY u.id, u.username, u.role
+      ORDER BY u.username`,
+    [ACCOUNT_ENTITY_NAME]
+  )
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    usuario: String(row.username),
+    nombre:
+      typeof row.nombre === "string" && row.nombre.length > 0 ? row.nombre : null,
+    rol: String(row.role),
+  }))
+}
+
+async function consultarSaldos(args: ToolCallArgs, userId: string) {
+  const texto =
+    typeof pickArg(args, "usuario", "cuenta", "nombre", "user") === "string"
+      ? String(pickArg(args, "usuario", "cuenta", "nombre", "user")).trim()
+      : ""
+
+  if (texto.length === 0) {
+    const saldos = await getSaldosActual(userId)
+    return {
+      ok: true,
+      saldo_cupones: round2(saldos.cupones),
+      nota_cupones:
+        "Billetera exclusiva para renovaciones de licencias FlujoTV pagadas con cupón.",
+      saldo_tokens: round2(saldos.tokens),
+    }
+  }
+
+  const llamador = await loadAuthUser(userId)
+  if (!llamador) {
+    throw new AppError(401, "unauthorized", "La cuenta ya no está disponible.")
+  }
+  if (!isOwnerRole(llamador.role) || !llamador.tenantId) {
+    const propias = await getSaldosActual(userId)
+    return {
+      ok: false,
+      error: "fuera_de_alcance",
+      mensaje:
+        "Solo el propietario del negocio puede consultar el saldo de otras cuentas. Estos son los saldos de tu propia cuenta.",
+      saldo_cupones: round2(propias.cupones),
+      saldo_tokens: round2(propias.tokens),
+    }
+  }
+
+  const cuentas = await listarCuentasDelNegocio()
+  const eleccion = elegirCuentaDeNegocio(cuentas, texto)
+  if (eleccion.tipo === "sin_coincidencia") {
+    return {
+      ok: false,
+      error: "usuario_no_encontrado",
+      mensaje:
+        "No hay ninguna cuenta del negocio que coincida con ese nombre, usuario o correo. Estas son las cuentas disponibles.",
+      cuentas: cuentas.slice(0, 30).map(resumenCuenta),
+    }
+  }
+  if (eleccion.tipo === "ambigua") {
+    return {
+      ok: false,
+      error: "varias_coincidencias",
+      mensaje:
+        "Varias cuentas coinciden con ese texto. Pregunta al usuario cuál de estas es.",
+      coincidencias: eleccion.coincidencias.slice(0, 30).map(resumenCuenta),
+    }
+  }
+
+  const destino = eleccion.cuenta
+  const saldos = await getSaldosActual(destino.id)
   return {
     ok: true,
+    es_propia: destino.id === userId,
+    cuenta: resumenCuenta(destino),
     saldo_cupones: round2(saldos.cupones),
     nota_cupones:
       "Billetera exclusiva para renovaciones de licencias FlujoTV pagadas con cupón.",
@@ -2425,7 +2532,7 @@ export async function executeAssistantTool(
       case "resumen_gastos":
         return JSON.stringify(await withTimeout(resumenGastos(args, userId)))
       case "consultar_saldos":
-        return JSON.stringify(await withTimeout(consultarSaldos(userId)))
+        return JSON.stringify(await withTimeout(consultarSaldos(args, userId)))
       case "buscar_clientes":
         return JSON.stringify(await withTimeout(buscarClientes(args, userId)))
       case "proximos_vencimientos":

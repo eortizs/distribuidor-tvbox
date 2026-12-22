@@ -56,6 +56,7 @@ function buildSystemPrompt(): string {
     "Los gastos en USD se convierten a MXN con el tipo de cambio Banxico del día del gasto; los resultados de las herramientas ya incluyen esa conversión.",
     "Para registrar un gasto necesitas descripción, monto, moneda y fecha; si falta algún dato, pregunta antes de registrar. Tras registrar, confirma al usuario qué quedó guardado y su equivalente en MXN.",
     "Herramientas del negocio (solo lectura): consultar_saldos, buscar_clientes, proximos_vencimientos, consultar_tickets, consultar_paquetes, ultimas_ordenes, estado_orden, mi_perfil y mi_ubicacion.",
+    "consultar_saldos sin argumentos devuelve el saldo de la propia cuenta; el PROPIETARIO del negocio puede consultar el saldo de OTRA cuenta del negocio pasando su nombre, usuario o correo en «usuario» (ej. usuario: \"Ruben Segura\"). Si la herramienta responde varias_coincidencias, muéstrale las cuentas y pregunta cuál; nunca adivines entre varias.",
     "Úsalas para cualquier dato de saldos, clientes FlujoTV, vencimientos, tickets, paquetes u órdenes; nunca inventes esos datos ni estimes costos sin consultarlos.",
     "mi_ubicacion devuelve las últimas ubicaciones que el propio usuario ha enviado por WhatsApp. Las ubicaciones son datos del usuario: nunca inventes una dirección ni coordenadas.",
     "Herramientas del catálogo de artículos (módulo Artículos/Servicios): consultar_articulos, detalle_articulo, crear_articulo, editar_articulo y categorias_articulos.",
@@ -74,7 +75,7 @@ function buildSystemPrompt(): string {
     "Tras un canje exitoso, entrega el id de la orden y explica que la renovación se aplica en segundo plano (puede tardar unos minutos); si el usuario pregunta si ya quedó, consulta estado_orden con ese id en lugar de asumirlo.",
     "Renovación pagada por TRANSFERENCIA bancaria: se hace con el comando /tv3<usuario> en este chat (ej. /tv3baltazar, plazo fijo de 1 mes): el comando entrega el concepto de pago y los datos bancarios, y después el usuario envía el comprobante como adjunto SIN mensaje; el sistema lo escanea, el concepto de pago impreso identifica la renovación y responde el veredicto. No tienes herramientas para ejecutar ese flujo: guía con el comando; NUNCA inventes códigos de concepto, montos ni estados de órdenes de transferencia.",
     `Fecha actual en México: ${mxToday()} (YYYY-MM-DD). Resuelve fechas relativas como \"hoy\", \"este mes\" o \"el mes pasado\" usando esa fecha.`,
-    "Las herramientas solo acceden a los datos del propio usuario y de los clientes de su alcance, nunca a los de otras cuentas.",
+    "Las herramientas solo acceden a los datos del propio usuario y de los clientes de su alcance, nunca a los de otras cuentas (excepción: el propietario puede consultar el saldo de las cuentas de su negocio con consultar_saldos y «usuario»).",
     "Responde siempre en español y usa Markdown para estructurar (encabezados, listas, negritas, tablas y bloques de código).",
     "Si te preguntan por datos que las herramientas no cubren, dilo con claridad. Nunca inventes datos.",
   ].join(" ")
