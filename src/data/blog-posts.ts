@@ -226,15 +226,31 @@ export interface BlogPostResumen {
   fechaIso: string
 }
 
-export function obtenerResumenesBlog(): BlogPostResumen[] {
-  return BLOG_POSTS.map((post) => ({
+function resumenDe(post: BlogPost): BlogPostResumen {
+  return {
     slug: post.slug,
     titulo: post.titulo,
     subtitulo: post.subtitulo,
     categoria: post.categoria,
     tiempoLectura: post.tiempoLectura,
     fechaIso: post.fechaIso,
-  }))
+  }
+}
+
+export function obtenerResumenesBlog(): BlogPostResumen[] {
+  return BLOG_POSTS.map(resumenDe)
+}
+
+/**
+ * Últimos `cantidad` posts por fecha de publicación (ISO desc), para la vista
+ * previa del blog en la portada. Con menos posts disponibles devuelve los que
+ * haya (nunca rellena).
+ */
+export function ultimosResumenesBlog(cantidad: number): BlogPostResumen[] {
+  return [...BLOG_POSTS]
+    .sort((a, b) => (a.fechaIso < b.fechaIso ? 1 : a.fechaIso > b.fechaIso ? -1 : 0))
+    .slice(0, Math.max(0, cantidad))
+    .map(resumenDe)
 }
 
 /** Fecha larga determinista (mediodía UTC ⇒ mismo HTML en build y servidor). */

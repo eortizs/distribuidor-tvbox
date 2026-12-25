@@ -12,7 +12,7 @@ export function CtaLite() {
         registra su entrada y salida con ubicación en tiempo real desde WhatsApp.
       </p>
       <Link
-        href="/"
+        href="/lite"
         className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-[#4DB8E6] px-5 text-sm font-bold text-[#13222C] transition-colors hover:bg-[#4DB8E6]/90 sm:w-auto"
       >
         Activa tu reloj checador por $249/mes →

@@ -33,7 +33,7 @@ export function BannerFinal({ waUrl }: { waUrl: string | null }) {
           </a>
         ) : (
           <Link
-            href="/"
+            href="/lite"
             className="inline-flex min-h-[44px] w-full max-w-sm items-center justify-center rounded-full bg-[#25D366] px-6 text-base font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90"
           >
             Activa tu reloj checador

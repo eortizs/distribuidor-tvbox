@@ -47,7 +47,7 @@ export function ProEscena6Cierre({ waUrl }: { waUrl: string | null }) {
           </a>
         ) : null}
         <Link
-          href="/"
+          href="/lite"
           className="text-sm font-semibold text-white/80 underline underline-offset-4 transition-colors hover:text-white"
         >
           ¿Equipo de hasta 10? Conoce PeopleCheck Lite →

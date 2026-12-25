@@ -9,7 +9,7 @@ import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
  */
 const PRODUCTO = [
   {
-    href: "/",
+    href: "/lite",
     titulo: "PeopleCheck Lite",
     detalle: "Hasta 10 empleados · $249/mes",
   },

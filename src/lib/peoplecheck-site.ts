@@ -46,6 +46,20 @@ export const SALES_WA_TEXT = {
 } as const
 
 /**
+ * A partir de este número de empleados el Teltonika EYE Beacon va incluido sin
+ * costo en Pro (también lo incluye un plan anual en equipos menores). FUENTE
+ * ÚNICA del umbral: la prosa de `hardware` y la nota de /pricing la interpolan,
+ * así que retunarla no deja textos congelados que la contradigan.
+ */
+export const BEACON_INCLUIDO_DESDE = 20
+
+/**
+ * Tope del slider de la calculadora de la portada. La Tabla Oficial no fija un
+ * máximo: 100 equipos ya cubre cualquier PyME y el precio escala lineal.
+ */
+export const CALCULADORA_EMPLEADOS_MAX = 100
+
+/**
  * Tabla oficial de precios PeopleCheck (fuente única de la página /pricing,
  * del footer y de las pruebas). Los valores son la Tabla Oficial de Precios.
  */
@@ -58,6 +72,10 @@ export const PLANES_PEOPLECHECK = [
     empleadosIncluidos: "Hasta 10 empleados",
     empleadoAdicional: "+$25 MXN/mes c/u",
     hardware: "No requiere hardware",
+    /** Empleados que cubre el precio base; los adicionales empiezan en 11. */
+    empleadosMaxBase: 10,
+    /** Costo mensual de cada empleado adicional (MXN). */
+    precioEmpleadoAdicionalMxn: 25,
   },
   {
     id: "pro",
@@ -66,16 +84,69 @@ export const PLANES_PEOPLECHECK = [
     precioMensualMxn: 349,
     empleadosIncluidos: "Hasta 10 empleados",
     empleadoAdicional: "+$35 MXN/mes c/u",
-    hardware:
-      "Incluido sin costo en planes anuales o equipos de 20+ empleados (pago único en planes menores)",
+    hardware: `Incluido sin costo en planes anuales o equipos de ${BEACON_INCLUIDO_DESDE}+ empleados (pago único en planes menores)`,
+    empleadosMaxBase: 10,
+    precioEmpleadoAdicionalMxn: 35,
   },
 ] as const
 
 export type PlanPeopleCheck = (typeof PLANES_PEOPLECHECK)[number]
 
+/**
+ * Costo mensual total (MXN) de un plan para un equipo de `empleados` personas,
+ * según la Tabla Oficial: precio base + excedente sobre el máximo de la base.
+ * Fuera de rango o no finito se acota al dominio de la calculadora [1, 100].
+ */
+export function calcularMensualidadMxn(
+  planId: PlanPeopleCheck["id"],
+  empleados: number
+): number {
+  const plan =
+    PLANES_PEOPLECHECK.find((p) => p.id === planId) ?? PLANES_PEOPLECHECK[0]
+  const n = Number.isFinite(empleados)
+    ? Math.min(CALCULADORA_EMPLEADOS_MAX, Math.max(1, Math.floor(empleados)))
+    : plan.empleadosMaxBase
+  const extra = Math.max(0, n - plan.empleadosMaxBase)
+  return plan.precioMensualMxn + extra * plan.precioEmpleadoAdicionalMxn
+}
+
+/** ¿Va el Teltonika EYE Beacon incluido sin costo para un equipo de este tamaño? */
+export function beaconIncluido(empleados: number): boolean {
+  return Number.isFinite(empleados) && empleados >= BEACON_INCLUIDO_DESDE
+}
+
 /** Enlace `wa.me`; null = sin número configurado (el CTA no se monta). */
+export function salesWaUrlConNumero(numero: string, texto: string): string | null {
+  const digitos = numero.replace(/\D/g, "")
+  if (!digitos) return null
+  return `https://wa.me/${digitos}?text=${encodeURIComponent(texto)}`
+}
+
+/** Enlace `wa.me` del CTA fijo (lite/pro); null = sin número configurado. */
 export function salesWaUrl(variante: "lite" | "pro"): string | null {
-  const numero = salesWhatsappNumber()
-  if (!numero) return null
-  return `https://wa.me/${numero}?text=${encodeURIComponent(SALES_WA_TEXT[variante])}`
+  return salesWaUrlConNumero(salesWhatsappNumber(), SALES_WA_TEXT[variante])
+}
+
+/**
+ * Texto prellenado del CTA de WhatsApp de la CALCULADORA: incluye el tamaño
+ * de equipo y el total mensual calculados para que el mensaje no contradiga
+ * el precio que la tarjeta muestra al mover el slider (el texto fijo de
+ * `SALES_WA_TEXT.lite` siempre dice «$249/mes», que solo es cierto hasta 10
+ * empleados). Puro: el cliente lo compone con el número de ventas que llega
+ * horneado desde la RSC (la env no existe en el bundle cliente).
+ */
+export function salesWaTextEquipo(
+  planId: PlanPeopleCheck["id"],
+  empleados: number
+): string {
+  const plan =
+    PLANES_PEOPLECHECK.find((p) => p.id === planId) ?? PLANES_PEOPLECHECK[0]
+  const n = Number.isFinite(empleados)
+    ? Math.min(CALCULADORA_EMPLEADOS_MAX, Math.max(1, Math.floor(empleados)))
+    : plan.empleadosMaxBase
+  const total = calcularMensualidadMxn(plan.id, n)
+  const accion = plan.id === "pro" ? "quiero información de" : "quiero activar"
+  return `Hola, vi peoplecheck.app y ${accion} ${plan.nombre} para ${n} ${
+    n === 1 ? "empleado" : "empleados"
+  } ($${total} MXN/mes).`
 }

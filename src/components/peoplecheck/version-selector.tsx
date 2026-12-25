@@ -8,7 +8,8 @@ const PILL = (activo: boolean) =>
 /**
  * Píldora Lite | Pro, fija en la parte superior derecha del header en todas
  * las vistas: el usuario puede cambiar de versión en cualquier momento.
- * Altura 44 px en ambos pills (zona táctil mínima).
+ * Altura 44 px en ambos pills (zona táctil mínima). La experiencia Lite vive
+ * en /lite (la portada / es el bifurcador entre rutas).
  */
 export function VersionSelector({ variante }: { variante: "lite" | "pro" }) {
   return (
@@ -17,7 +18,7 @@ export function VersionSelector({ variante }: { variante: "lite" | "pro" }) {
       className="inline-flex shrink-0 items-center rounded-full bg-slate-100 p-0.5"
     >
       <Link
-        href="/"
+        href="/lite"
         aria-current={variante === "lite" ? "page" : undefined}
         className={PILL(variante === "lite")}
       >

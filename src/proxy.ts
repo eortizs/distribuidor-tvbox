@@ -212,9 +212,15 @@ export async function proxy(request: NextRequest) {
   }
 
   // Sitio de PeopleCheck (peoplecheck.app): reescritura interna a /peoplecheck ANTES
-  // del gate de sesión. SOLO `/`, `/pro`, `/pricing` (tabla oficial de precios),
+
+  // del gate de sesión. SOLO `/` (portada bifurcador), `/lite` (experiencia
+
+  // Lite), `/pro`, `/pricing` (tabla oficial de precios),
+
   // `/blog` (índice), `/blog/<slug>` (artículo, forma ya validada por
-  // isPeoplecheckPublicPath) y `/lite` → 307 a `/`: cualquier otra ruta devuelve
+
+  // isPeoplecheckPublicPath): cualquier otra ruta devuelve
+
   // 404 neutro; el panel nunca se sirve en este dominio.
   if (resolvedHost.kind === "peoplecheck") {
     const { pathname } = request.nextUrl
@@ -231,8 +237,8 @@ export async function proxy(request: NextRequest) {
       return NextResponse.rewrite(url)
     }
     if (trimmed === "/lite") {
-      url.pathname = "/" // `/lite`
-      return NextResponse.redirect(url, { status: 307 })
+      url.pathname = "/peoplecheck/lite"
+      return NextResponse.rewrite(url)
     }
     if (trimmed === "/pricing") {
       url.pathname = "/peoplecheck/pricing"

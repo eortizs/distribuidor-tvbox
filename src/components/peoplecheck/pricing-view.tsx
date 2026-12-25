@@ -4,8 +4,10 @@ import { CheckIcon, RadioIcon, UserPlusIcon, UsersIcon } from "lucide-react"
 import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
 import { SiteFooter } from "@/components/peoplecheck/site-footer"
 import { SiteHeader } from "@/components/peoplecheck/site-header"
+import { TablaPlanes } from "@/components/peoplecheck/tabla-planes"
 import { CONTENEDOR } from "@/components/peoplecheck/theme"
 import {
+  BEACON_INCLUIDO_DESDE,
   PLANES_PEOPLECHECK,
   type PlanPeopleCheck,
 } from "@/lib/peoplecheck-site"
@@ -17,19 +19,11 @@ import {
  * sin número de ventas el botón lleva a la landing del plan).
  */
 
-const COLUMNAS_TABLA = [
-  "Plan",
-  "Precio Base Mensual",
-  "Empleados Incluidos",
-  "Empleado Adicional",
-  "Hardware (Teltonika EYE Beacon)",
-] as const
-
 const NOTAS = [
   "Precios en pesos mexicanos (MXN), facturados por mes.",
   "Ambos planes incluyen hasta 10 empleados; el empleado adicional se suma al precio base del plan.",
   "Lite no requiere hardware: tu equipo registra entrada y salida desde WhatsApp.",
-  "El Teltonika EYE Beacon va incluido sin costo en planes anuales o equipos de 20+ empleados; en planes menores se adquiere con pago único.",
+  `El Teltonika EYE Beacon va incluido sin costo en planes anuales o equipos de ${BEACON_INCLUIDO_DESDE}+ empleados; en planes menores se adquiere con pago único.`,
 ] as const
 
 function ChipModalidad({ plan }: { plan: PlanPeopleCheck }) {
@@ -85,7 +79,7 @@ function TarjetaPlan({
 }) {
   const esPro = plan.id === "pro"
   const etiquetaCta = esPro ? "Quiero información de Pro" : "Activar PeopleCheck Lite"
-  const destinoCta = waUrl ?? (esPro ? "/pro" : "/")
+  const destinoCta = waUrl ?? (esPro ? "/pro" : "/lite")
   return (
     <article
       className={`flex flex-col rounded-3xl border bg-white p-6 shadow-sm sm:p-8 ${
@@ -207,51 +201,8 @@ export function PricingView({
             >
               Tabla oficial de precios
             </h2>
-            <div className="mt-6 overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <table className="w-full min-w-[860px] border-collapse text-left text-sm">
-                <thead>
-                  <tr className="bg-[#13222C] text-white">
-                    {COLUMNAS_TABLA.map((columna) => (
-                      <th
-                        key={columna}
-                        scope="col"
-                        className="px-4 py-3 text-xs font-bold uppercase tracking-wide"
-                      >
-                        {columna}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {PLANES_PEOPLECHECK.map((plan, i) => (
-                    <tr
-                      key={plan.id}
-                      className={i % 2 === 1 ? "bg-[#F8FAFC]" : undefined}
-                    >
-                      <th scope="row" className="px-4 py-4 align-top">
-                        <span className="block font-bold text-[#13222C]">
-                          {plan.nombre}
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          {plan.modalidad}
-                        </span>
-                      </th>
-                      <td className="px-4 py-4 align-top font-semibold text-[#13222C]">
-                        ${plan.precioMensualMxn} MXN/mes
-                      </td>
-                      <td className="px-4 py-4 align-top text-slate-600">
-                        {plan.empleadosIncluidos}
-                      </td>
-                      <td className="px-4 py-4 align-top text-slate-600">
-                        {plan.empleadoAdicional}
-                      </td>
-                      <td className="px-4 py-4 align-top text-slate-600">
-                        {plan.hardware}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="mt-6">
+              <TablaPlanes />
             </div>
           </div>
         </section>
@@ -282,7 +233,7 @@ export function PricingView({
                 </a>
               ) : (
                 <Link
-                  href="/"
+                  href="/lite"
                   className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#25D366] px-6 text-sm font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90"
                 >
                   Activar PeopleCheck Lite
