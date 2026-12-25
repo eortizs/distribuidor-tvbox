@@ -108,6 +108,15 @@ withEnv({ NODE_ENV: "production", TENANT_HOST_ROUTING: undefined, HOST_SLUG_PREF
     assert.deepEqual(resolveTenantHost("demo.people-express.com"), { kind: "unknown" })
   })
 
+  check("el sitio de PeopleCheck resuelve `peoplecheck` (apex y www)", () => {
+    assert.deepEqual(resolveTenantHost("peoplecheck.app"), { kind: "peoplecheck" })
+    assert.deepEqual(resolveTenantHost("www.peoplecheck.app"), { kind: "peoplecheck" })
+    assert.deepEqual(resolveTenantHost("peoplecheck.app:443"), { kind: "peoplecheck" })
+    // Un subdominio NO existe (solo apex y www): fail-closed.
+    assert.deepEqual(resolveTenantHost("pro.peoplecheck.app"), { kind: "unknown" })
+    assert.deepEqual(resolveTenantHost("a.b.peoplecheck.app"), { kind: "unknown" })
+  })
+
   check("el apex del QR de afiliación resuelve `rewards` (apex y www)", () => {
     assert.deepEqual(resolveTenantHost("recompensas.club"), { kind: "rewards" })
     assert.deepEqual(resolveTenantHost("www.recompensas.club"), { kind: "rewards" })
@@ -153,6 +162,10 @@ withEnv({ NODE_ENV: "production", TENANT_HOST_ROUTING: undefined, HOST_SLUG_PREF
     assert.deepEqual(resolveTenantHost("distribuidor-tvbox.people-ia.com"), { kind: "legacy" })
     assert.deepEqual(resolveTenantHost("donpolo.spei.link"), { kind: "tenant", slug: "donpolo" })
     assert.deepEqual(resolveTenantHost("www.spei.link"), { kind: "unknown" })
+    assert.deepEqual(resolveTenantHost("people-rewards.com"), { kind: "marketing" })
+    assert.deepEqual(resolveTenantHost("people-express.com"), { kind: "express" })
+    assert.deepEqual(resolveTenantHost("peoplecheck.app"), { kind: "peoplecheck" })
+    assert.deepEqual(resolveTenantHost("recompensas.club"), { kind: "rewards" })
   })
 
   check("slugs válidos según la regla del catálogo", () => {
@@ -223,13 +236,23 @@ withEnv({ TENANT_HOST_ROUTING: "off" }, () => {
     assert.deepEqual(resolveTenantHost("spei.link"), { kind: "legacy" })
   })
 
-  check("con routing apagado, marketing, express y QR siguen resolviéndose (no son tenancy)", () => {
+  check("con routing apagado, marketing, express, peoplecheck y QR siguen resolviéndose (no son tenancy)", () => {
     assert.deepEqual(resolveTenantHost("people-rewards.com"), { kind: "marketing" })
     assert.deepEqual(resolveTenantHost("people-express.com"), { kind: "express" })
+    assert.deepEqual(resolveTenantHost("peoplecheck.app"), { kind: "peoplecheck" })
     assert.deepEqual(resolveTenantHost("tvbox.recompensas.club"), {
       kind: "rewards-tenant",
       slug: "tvbox",
     })
+  })
+})
+
+// --- Host por variable de entorno -------------------------------------------
+withEnv({ NODE_ENV: "production", PEOPLECHECK_BASE_URL: "https://otro.example" }, () => {
+  check("PEOPLECHECK_BASE_URL personalizado deja de resolver peoplecheck.app", () => {
+    assert.deepEqual(resolveTenantHost("peoplecheck.app"), { kind: "unknown" })
+    assert.deepEqual(resolveTenantHost("otro.example"), { kind: "peoplecheck" })
+    assert.deepEqual(resolveTenantHost("www.otro.example"), { kind: "peoplecheck" })
   })
 })
 

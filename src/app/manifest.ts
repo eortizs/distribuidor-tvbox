@@ -70,6 +70,18 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
       icons: EXPRESS_ICONS,
     }
   }
+  if (host.kind === "peoplecheck") {
+    return {
+      name: "PeopleCheck",
+      short_name: "PeopleCheck",
+      description: "Sistema de asistencia por WhatsApp",
+      start_url: "/",
+      display: "browser",
+      background_color: "#ffffff",
+      theme_color: "#13222C",
+      icons: [{ src: "/peoplecheck-icon.svg", sizes: "any", type: "image/svg+xml" }],
+    }
+  }
   if (host.kind === "platform") {
     return {
       name: "SPEILink",

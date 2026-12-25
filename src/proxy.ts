@@ -12,6 +12,8 @@ import {
 } from "@/lib/links-pago"
 import { handleAffiliateShortRequest } from "@/server/afiliados/proxy"
 import { PAIRING_LINK_PATH_PREFIX, parsePairingLinkPath } from "@/lib/whatsapp-pairing-link"
+import { isPeoplecheckPublicPath } from "@/lib/peoplecheck-site"
+import { BLOG_POSTS } from "@/data/blog-posts"
 import {
   modulesForKind,
   routeModuleForPath,
@@ -207,6 +209,48 @@ export async function proxy(request: NextRequest) {
       return NextResponse.rewrite(url)
     }
     return neutral404()
+  }
+
+  // Sitio de PeopleCheck (peoplecheck.app): reescritura interna a /peoplecheck ANTES
+  // del gate de sesión. SOLO `/`, `/pro`, `/pricing` (tabla oficial de precios),
+  // `/blog` (índice), `/blog/<slug>` (artículo, forma ya validada por
+  // isPeoplecheckPublicPath) y `/lite` → 307 a `/`: cualquier otra ruta devuelve
+  // 404 neutro; el panel nunca se sirve en este dominio.
+  if (resolvedHost.kind === "peoplecheck") {
+    const { pathname } = request.nextUrl
+    if (!isPeoplecheckPublicPath(pathname)) return neutral404()
+    const url = request.nextUrl.clone()
+    const trimmed =
+      pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname
+    if (trimmed === "/") {
+      url.pathname = "/peoplecheck"
+      return NextResponse.rewrite(url)
+    }
+    if (trimmed === "/pro") {
+      url.pathname = "/peoplecheck/pro"
+      return NextResponse.rewrite(url)
+    }
+    if (trimmed === "/lite") {
+      url.pathname = "/" // `/lite`
+      return NextResponse.redirect(url, { status: 307 })
+    }
+    if (trimmed === "/pricing") {
+      url.pathname = "/peoplecheck/pricing"
+      return NextResponse.rewrite(url)
+    }
+    // `/blog` (índice) y `/blog/<slug>` (artículo): el slug es kebab-case ASCII
+    // (validado arriba) y, además, DEBE existir en BLOG_POSTS — un slug
+    // desconocido recibe 404 neutro REAL aquí (con cacheComponents el
+    // notFound() de la página sería un 404 suave con estado 200). El 404 no
+    // consume BD y no revela si el problema es la forma o la existencia.
+    if (trimmed === "/blog") {
+      url.pathname = "/peoplecheck/blog"
+      return NextResponse.rewrite(url)
+    }
+    const slugBlog = trimmed.slice("/blog/".length)
+    if (!BLOG_POSTS.some((post) => post.slug === slugBlog)) return neutral404()
+    url.pathname = `/peoplecheck${trimmed}`
+    return NextResponse.rewrite(url)
   }
 
   // QR de afiliación (recompensas.club): el apex sirve la página mínima
