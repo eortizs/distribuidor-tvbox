@@ -33,6 +33,9 @@ const { calcularMensualidadMxn, PLANES_PEOPLECHECK } = await import(
   "../src/lib/peoplecheck-site.ts"
 )
 const { BLOG_POSTS } = await import("../src/data/blog-posts.ts")
+const { instruccionesCeleste, TEXTO_RESPALDO_VOZ } = await import(
+  "../services/peoplecheck-voz/lib.mjs"
+)
 
 let passed = 0
 function check(name, run) {
@@ -252,14 +255,48 @@ check("construirPromptVoz incluye contexto, pregunta, historial, fecha y correcc
     correccion: "no menciones URLs",
   })
   assert.match(prompt.sistema, /Eres Celeste, asistente automática/)
+  assert.match(prompt.sistema, /Hablas a nombre de PeopleCheck/)
+  assert.match(prompt.sistema, /NUNCA la presentes como algo externo/)
+  assert.match(prompt.sistema, /consultora experta, simpática y empática/)
+  assert.match(prompt.sistema, /autoridad moral/)
+  assert.ok(prompt.sistema.includes("dolores reales de los dueños de negocio"))
+  assert.ok(prompt.sistema.includes("No eres abogada ni autoridad legal"))
   assert.match(prompt.sistema, /máximo 60 palabras/)
   assert.match(prompt.sistema, /No incluyas URLs/)
+  assert.ok(prompt.sistema.includes("NUNCA añadas avisos legales ni disclaimers"))
+  assert.ok(!prompt.sistema.includes("aclara que es información general"))
+  assert.ok(!prompt.sistema.includes("no aparece publicada en el sitio"))
   assert.ok(prompt.sistema.includes("CONTEXTO DE PRUEBA"))
   assert.ok(prompt.sistema.includes("no menciones URLs"))
   assert.ok(prompt.sistema.includes("26 de diciembre de 2026"))
   assert.match(prompt.usuario, /Usuario: Hola/)
   assert.match(prompt.usuario, /Celeste: Hola, soy Celeste/)
   assert.match(prompt.usuario, /¿Cuánto cuesta\?/)
+})
+
+check("instruccionesCeleste habla a nombre del servicio y prohíbe el disclaimer", () => {
+  const conContexto = instruccionesCeleste({
+    contexto: "CONTEXTO DE PRUEBA",
+    fechaVerificacion: "26 de diciembre de 2026, 00:00",
+  })
+  assert.match(conContexto, /Hablas a nombre de PeopleCheck/)
+  assert.match(conContexto, /NUNCA la presentes como algo externo/)
+  assert.match(conContexto, /consultora experta, simpática y empática/)
+  assert.match(conContexto, /autoridad moral/)
+  assert.ok(conContexto.includes("No eres abogada ni autoridad legal"))
+  assert.ok(conContexto.includes("NUNCA añadas avisos legales ni disclaimers"))
+  assert.ok(!conContexto.includes("aclara que es información general"))
+  assert.ok(!conContexto.includes("no aparece publicada en el sitio"))
+  assert.ok(conContexto.includes("CONTEXTO DE PRUEBA"))
+
+  const sinContexto = instruccionesCeleste()
+  assert.match(sinContexto, /Hablas a nombre de PeopleCheck/)
+  assert.match(sinContexto, /consultora experta, simpática y empática/)
+  assert.ok(sinContexto.includes("Nunca añadas avisos legales ni disclaimers"))
+  assert.ok(!sinContexto.includes("publicada en el sitio"))
+
+  assert.ok(!TEXTO_RESPALDO_VOZ.includes("en el sitio"))
+  assert.match(TEXTO_RESPALDO_VOZ, /nuestra página de precios/)
 })
 
 check("validarRespuestaVoz acepta respuestas vigentes y rechaza promo, importes, URL y Markdown", () => {
