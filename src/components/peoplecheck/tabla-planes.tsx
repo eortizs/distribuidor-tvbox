@@ -1,4 +1,4 @@
-import { PLANES_PEOPLECHECK } from "@/lib/peoplecheck-site"
+import { PLANES_PEOPLECHECK, PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
 
 /** Columnas de la Tabla Oficial de Precios. */
 const COLUMNAS_TABLA = [
@@ -39,7 +39,16 @@ export function TablaPlanes() {
                 <span className="text-xs text-slate-500">{plan.modalidad}</span>
               </th>
               <td className="px-4 py-4 align-top font-semibold text-[#13222C]">
-                ${plan.precioMensualMxn} MXN/mes
+                {plan.id === "lite" && PROMO_ENERO_2027.activa ? (
+                  <>
+                    <span className="block">$0 MXN el primer mes</span>
+                    <span className="mt-1 block text-xs font-medium text-[#0C77AC]">
+                      {PROMO_ENERO_2027.precioLite.luego}
+                    </span>
+                  </>
+                ) : (
+                  <>${plan.precioMensualMxn} MXN/mes</>
+                )}
               </td>
               <td className="px-4 py-4 align-top text-slate-600">
                 {plan.empleadosIncluidos}

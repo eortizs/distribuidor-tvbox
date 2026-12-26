@@ -8,6 +8,7 @@ import { HomeHeader } from "@/components/peoplecheck/home-header"
 import { SiteFooter } from "@/components/peoplecheck/site-footer"
 import { crearMotionMovilHome } from "@/components/peoplecheck/home/movil-motion"
 import { HomeEscena1Problema } from "@/components/peoplecheck/home/escena-1-problema"
+import { PromoEneroHome } from "@/components/peoplecheck/home/promo-enero-home"
 import { HomeEscena2Solucion } from "@/components/peoplecheck/home/escena-2-solucion"
 import { HomeEscena3ComoFunciona } from "@/components/peoplecheck/home/escena-3-como-funciona"
 import { HomeEscena4Rutas } from "@/components/peoplecheck/home/escena-4-rutas"
@@ -17,6 +18,7 @@ import { HomeEscena7Precios } from "@/components/peoplecheck/home/escena-7-preci
 import { HomeEscena8Blog } from "@/components/peoplecheck/home/escena-8-blog"
 import { HomeEscena9Cierre } from "@/components/peoplecheck/home/escena-9-cierre"
 import type { BlogPostResumen } from "@/data/blog-posts"
+import { CHROME_TOP } from "@/components/peoplecheck/theme"
 
 /**
  * Portada scrollytelling de peoplecheck.app: 9 escenas que cuentan la historia
@@ -415,11 +417,12 @@ export function HomeLanding({
       <div
         data-progreso
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-14 z-50 h-0.5 origin-left scale-x-0 bg-[#4DB8E6] sm:top-16 md:hidden motion-reduce:hidden"
+        className={`pointer-events-none fixed inset-x-0 z-50 h-0.5 origin-left scale-x-0 bg-[#4DB8E6] md:hidden motion-reduce:hidden ${CHROME_TOP}`}
       />
-      <HomeHeader />
+      <HomeHeader waPromo={waLite} />
       <main>
         <HomeEscena1Problema />
+        <PromoEneroHome waUrl={waLite} />
         <HomeEscena2Solucion />
         <HomeEscena3ComoFunciona />
         <HomeEscena4Rutas />

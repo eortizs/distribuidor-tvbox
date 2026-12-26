@@ -32,6 +32,8 @@ export const metadata: Metadata = {
 }
 
 export default function PeopleCheckProPage() {
-  // El href se hornea en el prerender (la env no existe en el bundle cliente).
-  return <ProLanding waUrl={salesWaUrl("pro")} />
+  // Los href se hornean en el prerender (la env no existe en el bundle cliente).
+  return (
+    <ProLanding waUrl={salesWaUrl("pro")} waPromo={salesWaUrl("lite")} />
+  )
 }

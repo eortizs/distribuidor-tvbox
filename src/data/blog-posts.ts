@@ -30,6 +30,10 @@ export interface BlogPost {
   autor: string
   autorRol: string
   autorBio: string
+  /** Meta título SEO (≤60 chars) para el `<title>`/SERP; vacío ⇒ `titulo`. */
+  seoTitulo?: string
+  /** Meta descripción SEO (145–155 chars) para el `<meta description>`; vacío ⇒ `subtitulo`. */
+  seoDescripcion?: string
   cuerpo: BlogBloque[]
 }
 
@@ -40,6 +44,9 @@ export const BLOG_POSTS: BlogPost[] = [
       "¿Tu libreta de asistencia te protege ante una demanda laboral o inspección de la STPS?",
     subtitulo:
       "La perspectiva legal sobre el control de horarios en México, la carga de la prueba del patrón y cómo blindar tu negocio con registros digitales auditables.",
+    seoTitulo: "Libreta de asistencia y demanda laboral: ¿te protege?",
+    seoDescripcion:
+      "Descubre por qué la libreta de asistencia no te protege ante una demanda laboral o inspección de la STPS y cómo blindarte con registros digitales.",
     categoria: "Legal y LFT",
     tiempoLectura: "4 min",
     fechaIso: "2026-12-25",
@@ -111,6 +118,9 @@ export const BLOG_POSTS: BlogPost[] = [
       "¿Las microempresas están exentas del control de asistencia en 2027? La trampa legal de la nueva jornada de 46 horas",
     subtitulo:
       "Las reglas de la STPS publicadas en diciembre de 2026 exceptúan a negocios de 1 a 10 empleados de la multa por no tener sistema electrónico, pero NO los salvan de perder una demanda por horas extra.",
+    seoTitulo: "¿Microempresas exentas del control de asistencia en 2027?",
+    seoDescripcion:
+      "La STPS exime a las microempresas de multas en 2027, pero no de perder una demanda por horas extra bajo la jornada de 46 horas. Descubre cómo blindarte.",
     categoria: "Legal y LFT",
     tiempoLectura: "4 min",
     fechaIso: "2026-12-25",
@@ -203,6 +213,327 @@ export const BLOG_POSTS: BlogPost[] = [
         tipo: "parrafo",
         texto:
           "La excepción de la STPS evita que te multen por no tener un sistema, pero no te protege si un excolaborador demanda el pago de horas extra acumuladas bajo la nueva jornada de 46 horas. Hoy, blindar tu negocio con registros electrónicos auditables cuesta una fracción mínima frente al costo de un solo litigio laboral.",
+      },
+    ],
+  },
+  {
+    slug: "reporte-asistencia-prenomina-contador-pymes",
+    titulo:
+      "Deja de enviarle fotos de la libreta a tu contador: así se arma una pre-nómina limpia",
+    subtitulo:
+      "Las fotos de WhatsApp y los mensajes sueltos convierten el cierre de quincena en horas de captura para tu contador y en errores silenciosos que tú pagas. Así le entregas un reporte listo en un clic.",
+    seoTitulo: "Cómo armar una pre-nómina limpia sin libreta de asistencia",
+    seoDescripcion:
+      "Evita errores en el cierre de quincena y pagos de más. Descubre cómo entregarle a tu contador un reporte de asistencia y pre-nómina limpio en un clic.",
+    categoria: "Contabilidad y Nómina",
+    tiempoLectura: "4 min",
+    fechaIso: "2026-12-25",
+    autor: "Especialista en Contabilidad y Nómina",
+    autorRol: "Contador Público Aliado · Nómina y Cumplimiento Fiscal México",
+    autorBio:
+      "Contador público especialista en nómina y cumplimiento fiscal para PyMEs en México: cálculo de percepciones y deducciones, timbrado de CFDI de nómina y cuotas obrero-patronales del IMSS (SUA).",
+    cuerpo: [
+      {
+        tipo: "parrafo",
+        texto:
+          "Si tienes un negocio pequeño o mediano en México, seguramente conoces este ritual de cada día 14 y 29 del mes: tomarle foto a una libreta rayada, reenviar mensajes sueltos de WhatsApp donde alguien avisó que llegaba tarde y mandárselo todo a tu contador con un «ahí te encargo la nómina».",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Para ti es un pendiente tachado de la lista. Para tu contador, es el inicio de un rompecabezas que le cuesta horas de trabajo manual y a ti te cuesta dinero en errores silenciosos.",
+      },
+      {
+        tipo: "h2",
+        texto: "El problema invisible del cierre de quincena",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Un despacho contable o contador externo suele llevar la operación de decenas de negocios al mismo tiempo. Cuando llega el momento de calcular percepciones y deducciones, el control de asistencia en papel o en hojas de cálculo manuales provoca tres cuellos de botella inmediatos:",
+      },
+      {
+        tipo: "lista",
+        ordenada: true,
+        items: [
+          "**Datos incompletos o ilegibles:** Nombres abreviados, tachones, horas de entrada sin hora de salida o días en blanco donde no queda claro si el trabajador descansó, faltó con permiso o faltó sin justificación.",
+          "**Cálculo manual de incidencias:** Traducir minutos de retardo, faltas injustificadas o tiempo extra a pesos y centavos requiere sumar registro por registro. Si la información viene en fotos de WhatsApp, el contador debe transcribirla primero.",
+          "**Retrasos en el timbrado:** Cuando las cifras no cuadran, el contador tiene que llamarte para confirmar qué pasó hace diez días. Eso retrasa la dispersión de pagos y el timbrado de los recibos (CFDI de nómina).",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "¿Cuánto te cuestan estos errores como dueño de negocio?",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "El desgaste no es solo administrativo; pega directamente en tu flujo de efectivo:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Pagos de más sin darte cuenta:** Ante la duda o las prisas por cerrar la quincena, lo más común es pagar turnos completos aunque haya habido retardos acumulados o salidas anticipadas.",
+          "**Recálculos y cancelaciones de CFDI:** Corregir un recibo de nómina ya timbrado implica cancelar, volver a emitir y ajustar declaraciones. Muchos despachos cobran honorarios extra por reprocesos constantes.",
+          "**Fricción con tu equipo:** Pagar de menos por un error de dedo en una libreta genera desconfianza inmediata en tus empleados y te obliga a hacer ajustes en la siguiente quincena.",
+          "**Descuadres en cuotas del IMSS:** Las faltas injustificadas y las incapacidades impactan directamente en el cálculo de las cuotas obrero-patronales (SUA). Si no se reportan con exactitud, terminas pagando cuotas de más o acumulando diferencias.",
+        ],
+      },
+      { tipo: "cta" },
+      {
+        tipo: "h2",
+        texto: "Lo que tu contador realmente necesita recibir",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Para que tu contador trabaje rápido, sin margen de error y te ayude a proteger fiscalmente tu negocio, no necesita más fotos de libretas. Necesita un reporte consolidado de pre-nómina con tres datos claros por trabajador:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Días efectivamente laborados** con marca de tiempo verificable.",
+          "**Faltas y retardos** calculados automáticamente contra el horario asignado.",
+          "**Horas extra reales** respaldadas con registro de entrada y salida.",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "Cómo pasar del caos a un cierre de 5 minutos",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "No necesitas comprar relojes checadores costosos ni obligar a tu equipo a instalar aplicaciones complicadas para darle orden a tu contabilidad.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Con PeopleCheck, tus empleados registran su entrada y salida directamente desde WhatsApp compartiendo su ubicación en tiempo real (versión **Lite**, ideal para equipos de hasta 10 personas por $249 MXN/mes) o mediante verificación por proximidad en sucursal (versión **Pro** para equipos más grandes o varias sucursales).",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Al llegar la quincena, en lugar de revisar hojas sueltas, descargas un reporte limpio con todas las asistencias, retardos e incidencias listas para enviárselas a tu contador en un clic. Él ahorra horas de captura, tú evitas pagos indebidos y tu nómina queda respaldada desde el primer día.",
+      },
+    ],
+  },
+  {
+    slug: "respaldo-asistencia-nomina-sat-imss-mexico",
+    titulo:
+      "Asistencia y nómina: el documento fuente que te protege ante el SAT y el IMSS",
+    subtitulo:
+      "Las incidencias en libretas u hojas de Excel dejan tu nómina sin soporte documental. Así blindas la deducibilidad de tu gasto ante el SAT y el cálculo exacto de tus cuotas ante el IMSS.",
+    seoTitulo: "Asistencia y nómina: respaldo documental ante SAT e IMSS",
+    seoDescripcion:
+      "Protege la deducibilidad de tu nómina ante el SAT y ajusta tus cuotas del IMSS por faltas reales con registros de asistencia digitales e inalterables.",
+    categoria: "Contabilidad y Nómina",
+    tiempoLectura: "4 min",
+    fechaIso: "2026-12-25",
+    autor: "Especialista en Contabilidad y Nómina",
+    autorRol: "Contador Público Aliado · Nómina y Cumplimiento Fiscal México",
+    autorBio:
+      "Contador público especialista en nómina y cumplimiento fiscal para PyMEs en México: cálculo de percepciones y deducciones, timbrado de CFDI de nómina y cuotas obrero-patronales del IMSS (SUA).",
+    cuerpo: [
+      {
+        tipo: "parrafo",
+        texto:
+          "Muchos dueños de negocio creen que el registro de asistencia es solo un tema interno para saber quién llegó tarde. Sin embargo, para tu contador, el control de entradas y salidas es el documento fuente que sostiene dos obligaciones críticas en México: la deducibilidad de tu nómina ante el SAT y el cálculo exacto de tus cuotas ante el IMSS.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Cuando las incidencias se llevan en libretas, hojas de Excel editables o mensajes sueltos, cada cierre de mes deja cabos sueltos que pueden salir caros en una revisión.",
+      },
+      {
+        tipo: "h2",
+        texto: "El vínculo directo entre asistencia, SAT e IMSS",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Cada vez que tu contador timbra un recibo de nómina (CFDI) o presenta movimientos en el sistema del IMSS (SUA / IDSE), está declarando ante la autoridad qué días trabajó cada empleado y cuánto se le pagó por ello. Para que esa información sea sólida, el soporte operativo debe coincidir con lo timbrado:",
+      },
+      {
+        tipo: "lista",
+        ordenada: true,
+        items: [
+          "**Deducibilidad del gasto de nómina (SAT):** Para que los sueldos y salarios sean deducibles de ISR, deben corresponder a servicios efectivamente prestados y estar respaldados por CFDI emitidos correctamente. Si pagas horas extra o bonos de puntualidad sin un control claro que los justifique, el gasto pierde soporte documental.",
+          "**Ajuste de cuotas obrero-patronales (IMSS):** Conforme a la Ley del Seguro Social, las faltas injustificadas de los trabajadores permiten descontar esos días en el cálculo de ciertas ramas del aseguramiento (hasta por siete días al mes), reduciendo el pago de cuotas patronales. Sin un registro confiable, la mayoría de las PyMEs paga el mes completo de todos sus empleados aunque hayan faltado.",
+          "**Consistencia en incapacidades y ausentismos:** Cruzar los certificados de incapacidad del IMSS contra los días realmente trabajados evita pagar salarios dobles o reportar fechas equivocadas en el SUA.",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "El riesgo de los registros «editables»",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Un error frecuente es pensar que pasar la libreta a una hoja de Excel al final de la quincena resuelve el problema. Desde el punto de vista contable y de auditoría, una tabla escrita a mano tiene dos debilidades:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Falta de trazabilidad:** Un archivo de Excel puede modificarse en cualquier momento sin dejar rastro de quién registró la entrada ni a qué hora real ocurrió.",
+          "**Discrepancias entre lo operado y lo timbrado:** Si el encargado de tienda anota una falta pero olvida avisar al despacho contable, el CFDI sale timbrado por 15 días completos. Corregir ese error después implica cancelar recibos, reemitir y explicar diferencias en las retenciones de ISR.",
+        ],
+      },
+      { tipo: "cta" },
+      {
+        tipo: "h2",
+        texto: "Qué necesita tu contabilidad para estar blindada",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Para que tu nómina sea 100% defendible tanto ante una revisión del SAT o del IMSS como ante una inspección laboral, el flujo entre tu operación y tu contador debe cumplir tres reglas:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Registro en tiempo real:** La marca de entrada y salida debe generarse en el momento exacto en que inicia y termina la jornada, no llenarse de memoria el viernes por la tarde.",
+          "**Evidencia verificable de ubicación:** Saber que el trabajador estuvo físicamente en el centro de trabajo (o en la ruta asignada) respalda la veracidad de la jornada.",
+          "**Historial inalterable y exportable:** Que el contador reciba un resumen estructurado con fechas, horas exactas e incidencias listas para aplicar en el sistema de nómina sin recapturar datos.",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "Digitaliza el soporte de tu nómina sin complicar tu operación",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Tener este nivel de orden fiscal y contable ya no requiere sistemas empresariales costosos ni relojes checadores de pared que fallan con la luz o el internet.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Con PeopleCheck, cada colaborador registra su asistencia desde WhatsApp enviando su ubicación en tiempo real (plan **Lite** para equipos de hasta 10 personas desde $249 MXN/mes) o mediante verificación automática por proximidad en tu local u oficina (plan **Pro** desde $349 MXN/mes para más de 10 empleados o múltiples sucursales).",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Así, cada quincena tu contador recibe un reporte exacto, auditable y listo para timbrar: pagas exactamente los días laborados, aprovechas los ajustes legales de cuotas ante el IMSS y mantienes tu nómina respaldada ante cualquier revisión.",
+      },
+    ],
+  },
+  {
+    slug: "guia-contadores-estandarizar-prenomina-clientes-pymes",
+    titulo:
+      "Guía para contadores de PyMEs: cómo estandarizar el cierre de pre-nómina de tus clientes sin perseguir reportes",
+    subtitulo:
+      "El tiempo de tu equipo se va en perseguir fotos, audios y libretas cada quincena. Así conviertes el control de asistencia de tus clientes PyME en reportes uniformes, auditables y listos para timbrar.",
+    seoTitulo: "Guía para contadores: estandariza la pre-nómina de PyMEs",
+    seoDescripcion:
+      "Deja de perseguir fotos y chats cada quincena. Estandariza el control de asistencia de tus clientes PyME en México con reportes listos para timbrar.",
+    categoria: "Contabilidad y Nómina",
+    tiempoLectura: "4 min",
+    fechaIso: "2026-12-25",
+    autor: "Especialista en Contabilidad y Nómina",
+    autorRol: "Contador Público Aliado · Nómina y Cumplimiento Fiscal México",
+    autorBio:
+      "Contador público especialista en nómina y cumplimiento fiscal para PyMEs en México: cálculo de percepciones y deducciones, timbrado de CFDI de nómina y cuotas obrero-patronales del IMSS (SUA).",
+    cuerpo: [
+      {
+        tipo: "parrafo",
+        texto:
+          "Si llevas la contabilidad y nómina de varias micro y pequeñas empresas en México, conoces perfectamente el cuello de botella de cada cierre de quincena: el trabajo no se atora en el cálculo fiscal ni en el timbrado, sino en perseguir al cliente para que te mande las incidencias de asistencia.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Cada negocio tiene su propio método improvisado. Uno te manda fotos borrosas de una libreta, otro te reenvía audios de WhatsApp explicando quién faltó, y otro te pide que «le pongas los 15 días completos» porque no llevó control, generando errores que después terminan en cancelaciones de CFDI o diferencias en el SUA.",
+      },
+      {
+        tipo: "h2",
+        texto: "El costo oculto de la pre-nómina desordenada en tu despacho",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Para un despacho contable, el tiempo de los auxiliares y contadores es el recurso más valioso. Cuando un cliente entrega sus registros de asistencia sin estructura, tu equipo absorbe tres costos operativos que nadie te paga extra:",
+      },
+      {
+        tipo: "lista",
+        ordenada: true,
+        items: [
+          "**Horas de captura manual:** Transcribir horarios de imágenes o chats a una hoja de trabajo consume tiempo productivo que podrías dedicar a asesoría fiscal o a atender más clientes.",
+          "**Reprocesos por información tardía:** Cuando el cliente recuerda dos días después del timbrado que un empleado tuvo una falta injustificada o una incapacidad, hay que cancelar recibos de nómina, reemitir y ajustar movimientos ante el IMSS.",
+          "**Riesgo de cumplimiento para tu cliente:** Sin marcas de tiempo ni evidencia verificable de las jornadas trabajadas, tu cliente queda expuesto tanto a ajustes en cuotas obrero-patronales como a contingencias laborales si enfrenta una inspección o demanda.",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "Por qué fracasan las soluciones tradicionales en las PyMEs",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Muchos contadores intentan pedirle a sus clientes que llenen una plantilla de Excel cada quincena, pero la mayoría la abandona al segundo mes. Por otro lado, recomendar relojes checadores biométricos tradicionales o software empresarial complejo suele chocar con la realidad de una microempresa:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Costo elevado:** para negocios de 3 a 15 empleados.",
+          "**Curva de aprendizaje alta:** para dueños de negocio que operan en mostrador, cocina, taller o ruta.",
+          "**Fallas técnicas o resistencias del personal** a descargar aplicaciones pesadas en sus teléfonos.",
+        ],
+      },
+      { tipo: "cta" },
+      {
+        tipo: "h2",
+        texto: "Cómo estandarizar a tus clientes con fricción cero",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "La forma más efectiva de que tus clientes te entreguen una pre-nómina limpia es darles una herramienta que use algo que su equipo ya abre decenas de veces al día: WhatsApp.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Con PeopleCheck, puedes estandarizar el control de asistencia de toda tu cartera de PyMEs en cuestión de minutos:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Para microempresas (1 a 10 empleados) — PeopleCheck Lite ($249 MXN/mes):** Los trabajadores registran su entrada y salida enviando su ubicación en tiempo real directamente por WhatsApp. Sin instalar apps ni comprar hardware.",
+          "**Para negocios en crecimiento o varias sucursales (+10 empleados) — PeopleCheck Pro (desde $349 MXN/mes):** Verificación automática por proximidad mediante baliza Bluetooth (Beacon) en el centro de trabajo, con registro válido incluso sin conexión a internet.",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "Qué gana tu despacho al recomendar PeopleCheck",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Al implementar un estándar único de asistencia en tus clientes, transformas el cierre de quincena:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Reportes uniformes listos para importar:** Recibes un concentrado digital claro con días laborados, retardos, faltas y tiempo extra ya calculados, sin importar si el cliente tiene una cafetería, una clínica o un taller.",
+          "**Cero interpretación de papeles sueltos:** Cada registro cuenta con fecha, hora exacta y validación de ubicación inalterable.",
+          "**Mayor valor agregado como asesor:** Ayudas a tus clientes a blindarse ante las reglas de control de jornada de la STPS y a optimizar sus cuotas del IMSS por ausentismos reales, fortaleciendo su confianza en tu despacho.",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "Estándariza tu cartera de clientes hoy",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Si quieres eliminar el caos de cada quincena en tu despacho y ofrecerle a tus clientes una solución accesible, legalmente sólida y fácil de usar desde el primer día, conoce cómo funciona PeopleCheck y úsalo como el estándar de pre-nómina para todas las PyMEs que asesores.",
       },
     ],
   },

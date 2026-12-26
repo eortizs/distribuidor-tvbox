@@ -1,15 +1,24 @@
 import Link from "next/link"
 
 import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
-import { CONTENEDOR, H2, LEAD } from "@/components/peoplecheck/theme"
+import {
+  CIERRE_PT,
+  CONTENEDOR,
+  H2,
+  LEAD,
+  SCROLL_MT_CHROME,
+} from "@/components/peoplecheck/theme"
 import { RUTAS_HOME } from "@/lib/peoplecheck-home"
+import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
 
 export function HomeEscena9Cierre({ waLite }: { waLite: string | null }) {
   const [lite, pro] = RUTAS_HOME
+  const promo = PROMO_ENERO_2027
+  const promoActiva = promo.activa
   return (
     <section
       data-escena-9
-      className="relative flex min-h-[100svh] w-full scroll-mt-14 items-center bg-[#13222C] pb-[max(4rem,env(safe-area-inset-bottom))] pt-16 sm:scroll-mt-16"
+      className={`relative flex min-h-[100svh] w-full items-center bg-[#13222C] pb-[max(4rem,env(safe-area-inset-bottom))] ${SCROLL_MT_CHROME} ${CIERRE_PT}`}
     >
       <div
         data-copy
@@ -17,6 +26,11 @@ export function HomeEscena9Cierre({ waLite }: { waLite: string | null }) {
       >
         <PeopleCheckLogo variante="lite" tono="claro" tamano="grande" pill={false} />
         <h2 className={`${H2} text-white`}>Elige tu ruta y empieza hoy.</h2>
+        {promoActiva ? (
+          <p className="inline-flex items-center rounded-full border border-[#4DB8E6]/40 bg-[#4DB8E6]/10 px-3.5 py-1.5 text-xs font-bold uppercase tracking-widest text-[#4DB8E6] sm:text-sm">
+            Promo enero 2027 · 30 días gratis en Lite
+          </p>
+        ) : null}
         <div
           data-precio-wrap
           className="relative isolate flex flex-wrap items-center justify-center gap-3"
@@ -34,9 +48,18 @@ export function HomeEscena9Cierre({ waLite }: { waLite: string | null }) {
             <span className="text-xs font-bold uppercase tracking-wide sm:text-sm">
               Lite
             </span>
-            <span className="text-2xl font-black sm:text-4xl">
-              ${lite.precioDesdeMxn}/mes
-            </span>
+            {promoActiva ? (
+              <>
+                <span className="text-2xl font-black sm:text-4xl">$0</span>
+                <span className="text-xs font-bold sm:text-sm">
+                  el primer mes
+                </span>
+              </>
+            ) : (
+              <span className="text-2xl font-black sm:text-4xl">
+                ${lite.precioDesdeMxn}/mes
+              </span>
+            )}
           </p>
           <p
             data-precio
@@ -51,9 +74,19 @@ export function HomeEscena9Cierre({ waLite }: { waLite: string | null }) {
           </p>
         </div>
         <p className={`max-w-xl ${LEAD} text-white/85`}>
-          Lite por ${lite.precioDesdeMxn} MXN/mes · Pro por $
-          {pro.precioDesdeMxn} MXN/mes. Hasta {lite.cupoBase} empleados
-          incluidos en ambos planes y sin plazos forzosos.
+          {promoActiva ? (
+            <>
+              Lite: {promo.precioLite.ahora} ({promo.precioLite.luego}) · Pro
+              por ${pro.precioDesdeMxn} MXN/mes. Hasta {lite.cupoBase} empleados
+              incluidos en ambos planes y sin plazos forzosos.
+            </>
+          ) : (
+            <>
+              Lite por ${lite.precioDesdeMxn} MXN/mes · Pro por $
+              {pro.precioDesdeMxn} MXN/mes. Hasta {lite.cupoBase} empleados
+              incluidos en ambos planes y sin plazos forzosos.
+            </>
+          )}
         </p>
         <div className="flex w-full max-w-sm flex-col gap-3">
           {waLite ? (
@@ -67,7 +100,7 @@ export function HomeEscena9Cierre({ waLite }: { waLite: string | null }) {
             </a>
           ) : (
             <Link
-              href="/lite"
+              href={`/lite${promoActiva ? `#${promo.ancla}` : ""}`}
               className="inline-flex h-14 w-full items-center justify-center rounded-full bg-[#25D366] px-6 text-base font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90 md:h-12"
             >
               Empezar con PeopleCheck Lite

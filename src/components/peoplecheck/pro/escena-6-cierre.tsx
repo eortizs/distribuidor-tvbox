@@ -1,13 +1,19 @@
 import Link from "next/link"
 
 import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
-import { CONTENEDOR, H2, LEAD } from "@/components/peoplecheck/theme"
+import {
+  CIERRE_PT,
+  CONTENEDOR,
+  H2,
+  LEAD,
+  SCROLL_MT_CHROME,
+} from "@/components/peoplecheck/theme"
 
 export function ProEscena6Cierre({ waUrl }: { waUrl: string | null }) {
   return (
     <section
       data-escena-6
-      className="relative flex min-h-[100svh] w-full scroll-mt-14 items-center bg-[#13222C] pb-[max(4rem,env(safe-area-inset-bottom))] pt-16"
+      className={`relative flex min-h-[100svh] w-full items-center bg-[#13222C] pb-[max(4rem,env(safe-area-inset-bottom))] ${SCROLL_MT_CHROME} ${CIERRE_PT}`}
     >
       <div
         data-copy

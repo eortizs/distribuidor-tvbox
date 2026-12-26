@@ -6,8 +6,14 @@ import {
   MessageCircleIcon,
 } from "lucide-react"
 
-import { CONTENEDOR, H2, LEAD } from "@/components/peoplecheck/theme"
+import {
+  CONTENEDOR,
+  H2,
+  LEAD,
+  SCROLL_MT_CHROME,
+} from "@/components/peoplecheck/theme"
 import { RUTAS_HOME } from "@/lib/peoplecheck-home"
+import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
 
 const ESTILO_RUTA = {
   lite: {
@@ -33,7 +39,7 @@ export function HomeEscena4Rutas() {
       id="rutas"
       data-escena-4
       aria-labelledby="titulo-rutas"
-      className="relative flex w-full scroll-mt-14 flex-col justify-center overflow-hidden bg-[#13222C] py-16 sm:scroll-mt-16 md:min-h-[100svh] md:py-24"
+      className={`relative flex w-full flex-col justify-center overflow-hidden bg-[#13222C] py-16 md:min-h-[100svh] md:py-24 ${SCROLL_MT_CHROME}`}
     >
       <div className={`${CONTENEDOR} flex flex-col gap-10 md:gap-12`}>
         <div data-copy className="flex flex-col items-center gap-4 text-center">
@@ -52,6 +58,8 @@ export function HomeEscena4Rutas() {
           {RUTAS_HOME.map((ruta) => {
             const estilo = ESTILO_RUTA[ruta.id]
             const Icono = ICONO_RUTA[ruta.id]
+            const esPromoLite =
+              ruta.id === "lite" && PROMO_ENERO_2027.activa
             return (
               <Link
                 key={ruta.id}
@@ -78,15 +86,33 @@ export function HomeEscena4Rutas() {
                     </h3>
                   </div>
                 </div>
-                <p className="flex flex-wrap items-baseline gap-x-2">
-                  <span className="text-sm font-semibold text-slate-500">Desde</span>
-                  <span data-ruta-precio className="inline-flex items-baseline gap-1">
-                    <span className="text-4xl font-black tracking-tight sm:text-5xl">
-                      ${ruta.precioDesdeMxn}
+                {esPromoLite ? (
+                  <>
+                    <p className="flex flex-wrap items-baseline gap-x-2">
+                      <span data-ruta-precio className="inline-flex items-baseline gap-1">
+                        <span className="text-4xl font-black tracking-tight sm:text-5xl">
+                          $0
+                        </span>
+                        <span className="text-sm font-semibold text-slate-500">
+                          MXN el primer mes
+                        </span>
+                      </span>
+                    </p>
+                    <p className="-mt-2 text-xs font-bold text-[#0C77AC] sm:text-sm">
+                      {PROMO_ENERO_2027.precioLite.luego}
+                    </p>
+                  </>
+                ) : (
+                  <p className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-sm font-semibold text-slate-500">Desde</span>
+                    <span data-ruta-precio className="inline-flex items-baseline gap-1">
+                      <span className="text-4xl font-black tracking-tight sm:text-5xl">
+                        ${ruta.precioDesdeMxn}
+                      </span>
+                      <span className="text-sm font-semibold text-slate-500">MXN/mes</span>
                     </span>
-                    <span className="text-sm font-semibold text-slate-500">MXN/mes</span>
-                  </span>
-                </p>
+                  </p>
+                )}
                 <p className="text-sm font-semibold text-[#13222C]">{ruta.encabezado}</p>
                 <p className="text-sm leading-relaxed text-slate-600">{ruta.ideal}</p>
                 <ul className="flex flex-col gap-2">

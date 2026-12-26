@@ -11,7 +11,9 @@ import { Escena3ComoFunciona } from "@/components/peoplecheck/lite/escena-3-como
 import { EscenaVideo } from "@/components/peoplecheck/lite/escena-video"
 import { Escena4Cumplimiento } from "@/components/peoplecheck/lite/escena-4-cumplimiento"
 import { Escena5SinComplicaciones } from "@/components/peoplecheck/lite/escena-5-sin-complicaciones"
+import { EscenaPromoEnero } from "@/components/peoplecheck/lite/escena-promo-enero"
 import { Escena6Cierre } from "@/components/peoplecheck/lite/escena-6-cierre"
+import { CHROME_TOP } from "@/components/peoplecheck/theme"
 
 export function LiteLanding({ waUrl }: { waUrl: string | null }) {
   const root = useRef<HTMLDivElement>(null)
@@ -245,9 +247,9 @@ export function LiteLanding({ waUrl }: { waUrl: string | null }) {
       <div
         data-progreso
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-14 z-50 h-0.5 origin-left scale-x-0 bg-[#4DB8E6] sm:top-16 md:hidden motion-reduce:hidden"
+        className={`pointer-events-none fixed inset-x-0 z-50 h-0.5 origin-left scale-x-0 bg-[#4DB8E6] md:hidden motion-reduce:hidden ${CHROME_TOP}`}
       />
-      <SiteHeader variante="lite" waUrl={waUrl} />
+      <SiteHeader variante="lite" waUrl={waUrl} waPromo={waUrl} />
       <main>
         <Escena1Problema />
         <Escena2Solucion />
@@ -255,6 +257,7 @@ export function LiteLanding({ waUrl }: { waUrl: string | null }) {
         <EscenaVideo />
         <Escena4Cumplimiento />
         <Escena5SinComplicaciones />
+        <EscenaPromoEnero waUrl={waUrl} />
         <Escena6Cierre waUrl={waUrl} />
       </main>
       <SiteFooter />

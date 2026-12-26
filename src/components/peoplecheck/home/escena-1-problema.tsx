@@ -1,13 +1,19 @@
 import { ArrowDownIcon, ChevronDown } from "lucide-react"
 
 import { MockupEscena1 } from "@/components/peoplecheck/mockups"
-import { CONTENEDOR, H1_HERO, LEAD, SECCION } from "@/components/peoplecheck/theme"
+import {
+  CONTENEDOR,
+  H1_HERO,
+  HERO_INNER_MIN_H,
+  LEAD,
+  SECCION_HERO,
+} from "@/components/peoplecheck/theme"
 
 export function HomeEscena1Problema() {
   return (
-    <section data-escena-1 className={`${SECCION} scroll-mt-14 bg-white sm:scroll-mt-16`}>
+    <section data-escena-1 className={`${SECCION_HERO} scroll-mt-14 bg-white sm:scroll-mt-16`}>
       <div
-        className={`${CONTENEDOR} flex min-h-[calc(100svh-8rem)] flex-col justify-between gap-6 md:grid md:min-h-0 md:grid-cols-2 md:items-center md:gap-12`}
+        className={`${CONTENEDOR} flex ${HERO_INNER_MIN_H} flex-col justify-between gap-6 md:grid md:min-h-0 md:grid-cols-2 md:items-center md:gap-12`}
       >
         <div data-hero-copy>
           <span className="inline-flex items-center gap-2 rounded-full border border-[#FCA5A5] bg-[#FEE2E2] px-3 py-1 text-sm font-bold text-[#991B1B]">
@@ -25,7 +31,7 @@ export function HomeEscena1Problema() {
                 className="absolute inset-x-0 -bottom-1 h-1 origin-left bg-[#4DB8E6]"
               />
             </span>
-            , del tamaño de tu equipo.
+            .
           </h1>
           <p className={`mt-5 ${LEAD} text-slate-600`}>
             WhatsApp puro o app con beacon: elige la ruta que cabe en tu

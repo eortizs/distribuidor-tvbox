@@ -13,8 +13,15 @@ import { ProEscenaVideo } from "@/components/peoplecheck/pro/escena-video"
 import { ProEscena4Cumplimiento } from "@/components/peoplecheck/pro/escena-4-cumplimiento"
 import { ProEscena5SinComplicaciones } from "@/components/peoplecheck/pro/escena-5-sin-complicaciones"
 import { ProEscena6Cierre } from "@/components/peoplecheck/pro/escena-6-cierre"
+import { CHROME_TOP } from "@/components/peoplecheck/theme"
 
-export function ProLanding({ waUrl }: { waUrl: string | null }) {
+export function ProLanding({
+  waUrl,
+  waPromo,
+}: {
+  waUrl: string | null
+  waPromo: string | null
+}) {
   const root = useRef<HTMLDivElement>(null)
 
   useIsomorphicLayoutEffect(() => {
@@ -300,9 +307,9 @@ export function ProLanding({ waUrl }: { waUrl: string | null }) {
       <div
         data-progreso
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-14 z-50 h-0.5 origin-left scale-x-0 bg-[#4DB8E6] sm:top-16 md:hidden motion-reduce:hidden"
+        className={`pointer-events-none fixed inset-x-0 z-50 h-0.5 origin-left scale-x-0 bg-[#4DB8E6] md:hidden motion-reduce:hidden ${CHROME_TOP}`}
       />
-      <SiteHeader variante="pro" waUrl={waUrl} />
+      <SiteHeader variante="pro" waUrl={waUrl} waPromo={waPromo} />
       <main>
         <ProEscena1Problema />
         <ProEscena2Solucion />

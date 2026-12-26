@@ -1,11 +1,16 @@
 import type { Metadata } from "next"
 
 import { PricingView } from "@/components/peoplecheck/pricing-view"
-import { peoplecheckBaseUrl, salesWaUrl } from "@/lib/peoplecheck-site"
+import {
+  peoplecheckBaseUrl,
+  PROMO_ENERO_2027,
+  salesWaUrl,
+} from "@/lib/peoplecheck-site"
 
 const TITLE = "Precios — PeopleCheck: planes Lite y Pro"
-const DESCRIPTION =
-  "Tabla oficial de precios de PeopleCheck: Lite por $249 MXN/mes (100 % WhatsApp) y Pro por $349 MXN/mes (app Android + proximidad BLE). Hasta 10 empleados incluidos; empleado adicional desde +$25 MXN/mes."
+const DESCRIPTION = PROMO_ENERO_2027.activa
+  ? "Tabla oficial de precios de PeopleCheck: Lite con 30 días gratis en enero 2027 (luego $249 MXN/mes, 100 % WhatsApp) y Pro por $349 MXN/mes (app Android + proximidad BLE). Hasta 10 empleados incluidos; empleado adicional desde +$25 MXN/mes."
+  : "Tabla oficial de precios de PeopleCheck: Lite por $249 MXN/mes (100 % WhatsApp) y Pro por $349 MXN/mes (app Android + proximidad BLE). Hasta 10 empleados incluidos; empleado adicional desde +$25 MXN/mes."
 
 export const metadata: Metadata = {
   title: TITLE,

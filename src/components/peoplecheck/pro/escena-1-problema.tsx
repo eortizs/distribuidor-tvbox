@@ -1,13 +1,19 @@
 import { ChevronDown } from "lucide-react"
 
 import { MockupProEscena1 } from "@/components/peoplecheck/pro/mockups"
-import { CONTENEDOR, H1_HERO, LEAD, SECCION } from "@/components/peoplecheck/theme"
+import {
+  CONTENEDOR,
+  H1_HERO,
+  HERO_INNER_MIN_H,
+  LEAD,
+  SECCION_HERO,
+} from "@/components/peoplecheck/theme"
 
 export function ProEscena1Problema() {
   return (
-    <section data-escena-1 className={`${SECCION} scroll-mt-14 bg-white`}>
+    <section data-escena-1 className={`${SECCION_HERO} scroll-mt-14 bg-white`}>
       <div
-        className={`${CONTENEDOR} flex min-h-[calc(100svh-8rem)] flex-col justify-between gap-6 md:min-h-0 md:grid md:grid-cols-2 md:items-center md:gap-12`}
+        className={`${CONTENEDOR} flex ${HERO_INNER_MIN_H} flex-col justify-between gap-6 md:min-h-0 md:grid md:grid-cols-2 md:items-center md:gap-12`}
       >
         <div data-hero-copy>
           <span className="inline-flex items-center gap-2 rounded-full border border-[#FCA5A5] bg-[#FEE2E2] px-3 py-1 text-sm font-bold text-[#991B1B]">

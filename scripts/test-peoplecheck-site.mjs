@@ -16,13 +16,17 @@ import {
   PEOPLECHECK_PUBLIC_PATHS,
   PLANES_PEOPLECHECK,
   PRECIO_MXN,
+  PROMO_ENERO_2027,
+  promoAplicaLite,
+  promoHref,
   SALES_WA_TEXT,
+  salesWaText,
   salesWaTextEquipo,
   salesWaUrl,
   salesWaUrlConNumero,
   salesWhatsappNumber,
 } from "../src/lib/peoplecheck-site.ts"
-import { ultimosResumenesBlog } from "../src/data/blog-posts.ts"
+import { BLOG_POSTS, ultimosResumenesBlog } from "../src/data/blog-posts.ts"
 
 let passed = 0
 function check(name, run) {
@@ -163,6 +167,74 @@ check("ultimosResumenesBlog entrega los últimos posts sin serializar el cuerpo"
   }
 })
 
+check("todos los posts traen slug y metadatos SEO válidos", () => {
+  const slugs = new Set()
+  const titulos = new Set()
+  for (const post of BLOG_POSTS) {
+    assert.match(post.slug, /^[a-z0-9]+(?:-[a-z0-9]+)*$/, post.slug)
+    assert.ok(post.slug.length <= 60, `slug largo: ${post.slug}`)
+    assert.ok(!slugs.has(post.slug), `slug repetido: ${post.slug}`)
+    slugs.add(post.slug)
+    assert.ok(post.seoTitulo && post.seoTitulo.length <= 60, `seoTitulo: ${post.slug}`)
+    assert.ok(!titulos.has(post.seoTitulo), `seoTitulo repetido: ${post.seoTitulo}`)
+    titulos.add(post.seoTitulo)
+    assert.ok(
+      post.seoDescripcion && post.seoDescripcion.length >= 145 && post.seoDescripcion.length <= 155,
+      `seoDescripcion (${post.seoDescripcion?.length}): ${post.slug}`
+    )
+  }
+})
+
+check("PROMO_ENERO_2027 tiene la oferta y el copy de la campaña", () => {
+  const promo = PROMO_ENERO_2027
+  assert.equal(promo.activa, true)
+  assert.equal(promo.ancla, "promo-enero")
+  assert.equal(promo.dias, 30)
+  assert.equal(promo.quincenas, 2)
+  assert.equal(promo.empleadosMax, 10)
+  assert.equal(
+    promo.barra.completa.acento + promo.barra.completa.resto,
+    "Enero 2027 · Oferta de arranque: Tus primeras 2 quincenas (30 días) de PeopleCheck Lite van por nuestra cuenta (hasta 10 empleados)."
+  )
+  assert.equal(promo.barra.cta, "Activar mis 30 días gratis")
+  assert.equal(
+    promo.home.titulo,
+    "Empieza el año blindado: 30 días gratis en PeopleCheck Lite"
+  )
+  assert.deepEqual([...promo.home.bullets], [
+    "Hoy pagas: $0 MXN (30 días de prueba completa)",
+    "Después: $249 MXN/mes · Cancela en un clic antes del día 31 si no te convence",
+  ])
+  assert.equal(
+    promo.lite.titulo,
+    "Prueba PeopleCheck Lite gratis durante 2 quincenas (30 días)"
+  )
+  assert.equal(promo.lite.pasos.length, 3)
+  assert.match(promo.lite.condiciones, /Incluye hasta 10 empleados en una sucursal/)
+  assert.match(promo.lite.condiciones, /a partir del día 31 se aplica la tarifa normal de \$249 MXN\/mes/)
+  assert.equal(
+    promo.precioLite.completa,
+    "$0 MXN el primer mes (luego $249 MXN/mes · promo enero 2027)"
+  )
+  assert.match(promo.notaPricing, /Promo Arranque 2027/)
+})
+
+check("promoAplicaLite cubre solo equipos de 1 a 10 empleados", () => {
+  assert.equal(promoAplicaLite(1), true)
+  assert.equal(promoAplicaLite(10), true)
+  assert.equal(promoAplicaLite(11), false)
+  assert.equal(promoAplicaLite(20), false)
+  assert.equal(promoAplicaLite(0), false)
+  assert.equal(promoAplicaLite(-3), false)
+  assert.equal(promoAplicaLite(Number.NaN), false)
+  assert.equal(promoAplicaLite(Infinity), false)
+})
+
+check("promoHref usa el wa.me si existe y si no el bloque de /lite", () => {
+  assert.equal(promoHref(null), "/lite#promo-enero")
+  assert.equal(promoHref("https://wa.me/525512345678"), "https://wa.me/525512345678")
+})
+
 check("isPeoplecheckPublicPath rechaza slugs de blog malformados", () => {
   for (const ruta of [
     "/blog/Xyz",
@@ -196,12 +268,15 @@ withEnv({ PEOPLECHECK_SALES_WHATSAPP: "+52 (55) 1234-5678" }, () => {
     assert.equal(salesWhatsappNumber(), "525512345678")
   })
 
-  check("salesWaUrl lite arma el wa.me con el texto exacto", () => {
+  check("salesWaUrl lite arma el wa.me con el texto de la promo enero 2027", () => {
+    assert.equal(salesWaText("lite"), SALES_WA_TEXT.promoLite)
     assert.equal(
       salesWaUrl("lite"),
-      `https://wa.me/525512345678?text=${encodeURIComponent(SALES_WA_TEXT.lite)}`
+      `https://wa.me/525512345678?text=${encodeURIComponent(SALES_WA_TEXT.promoLite)}`
     )
     assert.match(salesWaUrl("lite"), /text=Hola%2C%20vi%20peoplecheck\.app/)
+    assert.match(SALES_WA_TEXT.promoLite, /30 días gratis/)
+    assert.match(SALES_WA_TEXT.promoLite, /enero 2027/)
   })
 
   check("salesWaUrl pro arma el wa.me con el texto exacto", () => {
@@ -221,14 +296,23 @@ withEnv({ PEOPLECHECK_SALES_WHATSAPP: "+52 (55) 1234-5678" }, () => {
     assert.equal(salesWaUrlConNumero("---", "Hola"), null)
   })
 
-  check("salesWaTextEquipo de la calculadora refleja el total mostrado (no $249 fijo)", () => {
+  check("salesWaTextEquipo de la calculadora refleja la promo y el total mostrado", () => {
     assert.equal(
       salesWaTextEquipo("lite", 10),
-      "Hola, vi peoplecheck.app y quiero activar PeopleCheck Lite para 10 empleados ($249 MXN/mes)."
+      "Hola, vi peoplecheck.app y quiero activar mis 30 días gratis de PeopleCheck Lite para 10 empleados (promo enero 2027)."
     )
+    assert.equal(
+      salesWaTextEquipo("lite", 1),
+      "Hola, vi peoplecheck.app y quiero activar mis 30 días gratis de PeopleCheck Lite para 1 empleado (promo enero 2027)."
+    )
+    // Más de 10 empleados: la promo no aplica y vuelve el mensaje con el total real.
     assert.equal(
       salesWaTextEquipo("lite", 20),
       "Hola, vi peoplecheck.app y quiero activar PeopleCheck Lite para 20 empleados ($499 MXN/mes)."
+    )
+    assert.equal(
+      salesWaTextEquipo("lite", 11),
+      "Hola, vi peoplecheck.app y quiero activar PeopleCheck Lite para 11 empleados ($274 MXN/mes)."
     )
     assert.equal(
       salesWaTextEquipo("pro", 20),
@@ -241,7 +325,10 @@ withEnv({ PEOPLECHECK_SALES_WHATSAPP: "+52 (55) 1234-5678" }, () => {
   })
 
   check("salesWaTextEquipo acota el equipo al dominio de la calculadora (1–100)", () => {
-    assert.match(salesWaTextEquipo("lite", 0), /para 1 empleado \(\$249 MXN\/mes\)\.$/)
+    assert.match(
+      salesWaTextEquipo("lite", 0),
+      /para 1 empleado \(promo enero 2027\)\.$/
+    )
     assert.match(salesWaTextEquipo("lite", 150), /para 100 empleados \(\$2499 MXN\/mes\)\.$/)
     assert.match(salesWaTextEquipo("pro", Number.NaN), /para 10 empleados \(\$349 MXN\/mes\)\.$/)
   })

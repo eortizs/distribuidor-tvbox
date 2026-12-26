@@ -2,6 +2,8 @@
 
 import { useEffect, useRef } from "react"
 
+import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+
 /**
  * Barra de progreso de lectura (fija arriba, sobre el header): escala el fill
  * según el avance del artículo `[data-articulo]` dentro del viewport. Escribe
@@ -42,7 +44,9 @@ export function ReadingProgress() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-1"
+      className={`pointer-events-none fixed inset-x-0 z-[60] h-1 ${
+        PROMO_ENERO_2027.activa ? "top-12" : "top-0"
+      }`}
     >
       <div
         ref={bar}

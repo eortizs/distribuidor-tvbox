@@ -1,6 +1,7 @@
 import Link from "next/link"
 
 import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
+import { PRECIO_MXN, PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
 
 /**
  * Pie de página del sitio PeopleCheck (Lite, Pro, pricing y blog): enlaces al
@@ -68,6 +69,16 @@ function GrupoEnlaces({
 const ANIO_COPYRIGHT = 2026
 
 export function SiteFooter() {
+  const producto = PROMO_ENERO_2027.activa
+    ? PRODUCTO.map((enlace) =>
+        enlace.href === "/lite"
+          ? {
+              ...enlace,
+              detalle: `Enero 2027: $0 el 1er mes · luego $${PRECIO_MXN}/mes`,
+            }
+          : enlace
+      )
+    : PRODUCTO
   return (
     <footer className="bg-[#0B141A]" aria-label="Pie de página">
       <div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6 sm:py-12 lg:px-10">
@@ -89,7 +100,7 @@ export function SiteFooter() {
             aria-label="Enlaces del sitio"
             className="grid grid-cols-1 gap-8 min-[400px]:grid-cols-2 md:gap-16"
           >
-            <GrupoEnlaces etiqueta="Producto" enlaces={PRODUCTO} />
+            <GrupoEnlaces etiqueta="Producto" enlaces={producto} />
             <GrupoEnlaces etiqueta="Recursos" enlaces={RECURSOS} />
           </nav>
         </div>

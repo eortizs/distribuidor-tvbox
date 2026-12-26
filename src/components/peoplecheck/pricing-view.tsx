@@ -5,10 +5,11 @@ import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
 import { SiteFooter } from "@/components/peoplecheck/site-footer"
 import { SiteHeader } from "@/components/peoplecheck/site-header"
 import { TablaPlanes } from "@/components/peoplecheck/tabla-planes"
-import { CONTENEDOR } from "@/components/peoplecheck/theme"
+import { CHROME_PT, CONTENEDOR } from "@/components/peoplecheck/theme"
 import {
   BEACON_INCLUIDO_DESDE,
   PLANES_PEOPLECHECK,
+  PROMO_ENERO_2027,
   type PlanPeopleCheck,
 } from "@/lib/peoplecheck-site"
 
@@ -20,6 +21,7 @@ import {
  */
 
 const NOTAS = [
+  ...(PROMO_ENERO_2027.activa ? [PROMO_ENERO_2027.notaPricing] : []),
   "Precios en pesos mexicanos (MXN), facturados por mes.",
   "Ambos planes incluyen hasta 10 empleados; el empleado adicional se suma al precio base del plan.",
   "Lite no requiere hardware: tu equipo registra entrada y salida desde WhatsApp.",
@@ -78,8 +80,14 @@ function TarjetaPlan({
   waUrl: string | null
 }) {
   const esPro = plan.id === "pro"
-  const etiquetaCta = esPro ? "Quiero información de Pro" : "Activar PeopleCheck Lite"
-  const destinoCta = waUrl ?? (esPro ? "/pro" : "/lite")
+  const promoLite = !esPro && PROMO_ENERO_2027.activa
+  const etiquetaCta = esPro
+    ? "Quiero información de Pro"
+    : promoLite
+      ? "Activar mis 30 días gratis"
+      : "Activar PeopleCheck Lite"
+  const destinoCta =
+    waUrl ?? (esPro ? "/pro" : promoLite ? `/lite#${PROMO_ENERO_2027.ancla}` : "/lite")
   return (
     <article
       className={`flex flex-col rounded-3xl border bg-white p-6 shadow-sm sm:p-8 ${
@@ -92,12 +100,28 @@ function TarjetaPlan({
         </h2>
         <ChipModalidad plan={plan} />
       </div>
-      <p className="mt-4">
-        <span className="text-4xl font-black tracking-tight text-[#13222C] sm:text-5xl">
-          ${plan.precioMensualMxn}
-        </span>
-        <span className="ml-1.5 text-sm font-semibold text-slate-500">MXN/mes</span>
-      </p>
+      {promoLite ? (
+        <>
+          <p className="mt-4">
+            <span className="text-4xl font-black tracking-tight text-[#13222C] sm:text-5xl">
+              $0
+            </span>
+            <span className="ml-1.5 text-sm font-semibold text-slate-500">
+              MXN el primer mes
+            </span>
+          </p>
+          <p className="mt-1 text-xs font-semibold text-[#0C77AC] sm:text-sm">
+            {PROMO_ENERO_2027.precioLite.luego}
+          </p>
+        </>
+      ) : (
+        <p className="mt-4">
+          <span className="text-4xl font-black tracking-tight text-[#13222C] sm:text-5xl">
+            ${plan.precioMensualMxn}
+          </span>
+          <span className="ml-1.5 text-sm font-semibold text-slate-500">MXN/mes</span>
+        </p>
+      )}
       <ul className="mt-5 flex flex-col divide-y divide-slate-100 border-t border-slate-100">
         <Dato
           icono={<UsersIcon className="size-4 text-[#0C77AC]" />}
@@ -130,7 +154,11 @@ function TarjetaPlan({
             href={destinoCta}
             className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-[#25D366] px-6 text-sm font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90"
           >
-            {esPro ? "Conocer PeopleCheck Pro" : "Ver PeopleCheck Lite"}
+            {esPro
+              ? "Conocer PeopleCheck Pro"
+              : promoLite
+                ? etiquetaCta
+                : "Ver PeopleCheck Lite"}
           </Link>
         )}
       </div>
@@ -146,10 +174,11 @@ export function PricingView({
   waPro: string | null
 }) {
   const [lite, pro] = PLANES_PEOPLECHECK
+  const promo = PROMO_ENERO_2027
   return (
     <>
-      <SiteHeader variante="lite" waUrl={waLite} />
-      <main className="flex-1 pt-14 sm:pt-16">
+      <SiteHeader variante="lite" waUrl={waLite} waPromo={waLite} />
+      <main className={`flex-1 ${CHROME_PT}`}>
         {/* Hero */}
         <section className={`${CONTENEDOR} pb-12 pt-10 sm:pb-16 sm:pt-14`}>
           <p className="text-sm font-bold uppercase tracking-wide text-[#0C77AC]">
@@ -217,9 +246,19 @@ export function PricingView({
               ¿Listo para activar tu reloj checador?
             </h2>
             <p className="max-w-md text-base leading-relaxed text-white/85">
-              Lite por ${lite.precioMensualMxn} MXN/mes · Pro por $
-              {pro.precioMensualMxn} MXN/mes. Hasta 10 empleados incluidos en
-              ambos planes.
+              {promo.activa ? (
+                <>
+                  Lite: {promo.precioLite.ahora} ({promo.precioLite.luego}) ·
+                  Pro por ${pro.precioMensualMxn} MXN/mes. Hasta{" "}
+                  {lite.empleadosMaxBase} empleados incluidos en ambos planes.
+                </>
+              ) : (
+                <>
+                  Lite por ${lite.precioMensualMxn} MXN/mes · Pro por $
+                  {pro.precioMensualMxn} MXN/mes. Hasta 10 empleados incluidos en
+                  ambos planes.
+                </>
+              )}
             </p>
             <div className="flex w-full max-w-md flex-col gap-3 sm:flex-row sm:justify-center">
               {waLite ? (
@@ -229,14 +268,18 @@ export function PricingView({
                   rel="noopener noreferrer"
                   className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#25D366] px-6 text-sm font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90"
                 >
-                  Activar PeopleCheck Lite
+                  {promo.activa
+                    ? "Activar mis 30 días gratis"
+                    : "Activar PeopleCheck Lite"}
                 </a>
               ) : (
                 <Link
-                  href="/lite"
+                  href={`/lite${promo.activa ? `#${promo.ancla}` : ""}`}
                   className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#25D366] px-6 text-sm font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90"
                 >
-                  Activar PeopleCheck Lite
+                  {promo.activa
+                    ? "Activar mis 30 días gratis"
+                    : "Activar PeopleCheck Lite"}
                 </Link>
               )}
               <Link

@@ -1,5 +1,10 @@
 import { BurbujaUbicacion } from "@/components/peoplecheck/mockups"
-import { CONTENEDOR, H2_COMPACTO } from "@/components/peoplecheck/theme"
+import {
+  CONTENEDOR,
+  H2_COMPACTO,
+  PINNED_PT,
+  PINNED_STEP_TEXTS,
+} from "@/components/peoplecheck/theme"
 
 const LI =
   "flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 text-sm font-semibold text-[#13222C] md:min-h-0 md:flex-col md:items-start md:gap-1 md:rounded-2xl md:p-4 md:text-base"
@@ -14,7 +19,7 @@ export function Escena3ComoFunciona() {
   return (
     <section
       data-escena-3
-      className="relative flex min-h-[100svh] w-full flex-col overflow-hidden bg-white pt-14 md:pt-16"
+      className={`relative flex min-h-[100svh] w-full flex-col overflow-hidden bg-white ${PINNED_PT}`}
     >
       <div
         className={`${CONTENEDOR} flex min-h-0 flex-1 flex-col items-center gap-3 pb-4 md:flex-row md:items-center md:gap-10`}
@@ -68,7 +73,10 @@ export function Escena3ComoFunciona() {
             />
           </div>
           {/* Solo móvil: el texto del paso activo (GSAP lo oculta/muestra; sin JS se ven apilados). */}
-          <div data-step-texts className="relative mt-2 min-h-[5.5rem] w-full md:hidden">
+          <div
+            data-step-texts
+            className={`relative mt-2 min-h-[5.5rem] w-full md:hidden ${PINNED_STEP_TEXTS}`}
+          >
             <p data-step-text-1 className={PASO}>
               El empleado envía la burbuja de mensaje «Entrada».
             </p>

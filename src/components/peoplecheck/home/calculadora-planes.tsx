@@ -8,8 +8,10 @@ import {
   BEACON_INCLUIDO_DESDE,
   CALCULADORA_EMPLEADOS_MAX,
   PLANES_PEOPLECHECK,
+  PROMO_ENERO_2027,
   beaconIncluido,
   calcularMensualidadMxn,
+  promoAplicaLite,
   salesWaTextEquipo,
   salesWaUrlConNumero,
   type PlanPeopleCheck,
@@ -69,11 +71,18 @@ function TarjetaResultado({
   const esPro = plan.id === "pro"
   const total = calcularMensualidadMxn(plan.id, empleados)
   const extra = Math.max(0, empleados - plan.empleadosMaxBase)
+  const promo = PROMO_ENERO_2027
+  const promoAplica = !esPro && promoAplicaLite(empleados)
+  const promoEnLite = promo.activa && !esPro
   const waUrl = salesWaUrlConNumero(
     waNumber,
     salesWaTextEquipo(plan.id, empleados)
   )
-  const etiquetaCta = esPro ? "Quiero información de Pro" : "Empezar con Lite"
+  const etiquetaCta = esPro
+    ? "Quiero información de Pro"
+    : promoAplica
+      ? "Activar mis 30 días gratis"
+      : "Empezar con Lite"
   const claseCta = esPro
     ? "border border-[#4DB8E6] bg-white text-[#0C77AC] hover:bg-[#4DB8E6]/10"
     : "bg-[#25D366] text-[#13222C] hover:bg-[#25D366]/90"
@@ -95,17 +104,46 @@ function TarjetaResultado({
           {plan.modalidad}
         </span>
       </div>
-      <p>
-        <span className="text-3xl font-black tracking-tight text-[#13222C]">
-          ${total}
-        </span>
-        <span className="ml-1.5 text-sm font-semibold text-slate-500">MXN/mes</span>
-      </p>
-      <p className="text-sm text-slate-600">
-        {extra === 0
-          ? `Hasta ${plan.empleadosMaxBase} empleados incluidos en la base`
-          : `Base $${plan.precioMensualMxn} + ${extra} extra × $${plan.precioEmpleadoAdicionalMxn}/mes`}
-      </p>
+      {promoAplica ? (
+        <>
+          <p>
+            <span className="text-3xl font-black tracking-tight text-[#13222C]">
+              $0
+            </span>
+            <span className="ml-1.5 text-sm font-semibold text-slate-500">
+              MXN el primer mes
+            </span>
+          </p>
+          <p className="text-sm text-slate-600">
+            Hasta {plan.empleadosMaxBase} empleados incluidos en la base
+          </p>
+          <p className="text-xs font-bold text-[#0C77AC] first-letter:uppercase">
+            {promo.precioLite.luego}
+          </p>
+        </>
+      ) : (
+        <>
+          <p>
+            <span className="text-3xl font-black tracking-tight text-[#13222C]">
+              ${total}
+            </span>
+            <span className="ml-1.5 text-sm font-semibold text-slate-500">
+              MXN/mes
+            </span>
+          </p>
+          <p className="text-sm text-slate-600">
+            {extra === 0
+              ? `Hasta ${plan.empleadosMaxBase} empleados incluidos en la base`
+              : `Base $${plan.precioMensualMxn} + ${extra} extra × $${plan.precioEmpleadoAdicionalMxn}/mes`}
+          </p>
+          {promoEnLite ? (
+            <p className="text-xs font-semibold text-[#0C77AC]">
+              Promo enero 2027: $0 el primer mes hasta {plan.empleadosMaxBase}{" "}
+              empleados
+            </p>
+          ) : null}
+        </>
+      )}
       <LineaHardware plan={plan} empleados={empleados} />
       <div className="mt-auto pt-2">
         {waUrl ? (
@@ -119,7 +157,13 @@ function TarjetaResultado({
           </a>
         ) : (
           <Link
-            href={esPro ? "/pro" : "/lite"}
+            href={
+              esPro
+                ? "/pro"
+                : promoAplica
+                  ? `/lite#${promo.ancla}`
+                  : "/lite"
+            }
             className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1 rounded-full px-5 text-sm font-bold transition-colors ${claseCta}`}
           >
             {etiquetaCta}

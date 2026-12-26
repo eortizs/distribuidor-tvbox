@@ -3,7 +3,12 @@ import { ArrowRightIcon } from "lucide-react"
 
 import { CalculadoraPlanes } from "@/components/peoplecheck/home/calculadora-planes"
 import { TablaPlanes } from "@/components/peoplecheck/tabla-planes"
-import { CONTENEDOR, H2, LEAD } from "@/components/peoplecheck/theme"
+import {
+  CONTENEDOR,
+  H2,
+  LEAD,
+  SCROLL_MT_CHROME,
+} from "@/components/peoplecheck/theme"
 
 export function HomeEscena7Precios({ waNumber }: { waNumber: string }) {
   return (
@@ -11,7 +16,7 @@ export function HomeEscena7Precios({ waNumber }: { waNumber: string }) {
       id="calculadora"
       data-escena-7
       aria-labelledby="titulo-calculadora"
-      className="relative w-full scroll-mt-14 bg-[#F8FAFC] py-16 sm:scroll-mt-16 md:py-24"
+      className={`relative w-full bg-[#F8FAFC] py-16 md:py-24 ${SCROLL_MT_CHROME}`}
     >
       <div className={`${CONTENEDOR} flex flex-col gap-10`}>
         <div data-copy className="flex flex-col gap-3">

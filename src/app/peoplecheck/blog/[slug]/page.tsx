@@ -25,9 +25,13 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const post = obtenerBlogPost(slug)
   if (!post) return {}
   const url = `/blog/${post.slug}`
+  // El título/description de SERP usan los campos SEO (≤60 / 145–155 chars);
+  // el OG comparte el título publicado (lo que se ve al compartir en redes).
+  const tituloSeo = post.seoTitulo ?? post.titulo
+  const descripcionSeo = post.seoDescripcion ?? post.subtitulo
   return {
-    title: post.titulo,
-    description: post.subtitulo,
+    title: tituloSeo,
+    description: descripcionSeo,
     metadataBase: new URL(peoplecheckBaseUrl()),
     alternates: { canonical: url },
     icons: { icon: "/peoplecheck-icon.svg" },
