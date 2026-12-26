@@ -1,0 +1,843 @@
+"use client"
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react"
+
+export type EstadoVoz =
+  | "inactivo"
+  | "conectando"
+  | "escuchando"
+  | "hablando"
+  | "detenido"
+  | "error"
+
+export interface TurnoVoz {
+  id: string
+  pregunta: string
+  texto: string
+}
+
+interface ConfigVoz {
+  enabled: boolean
+  requiereToken: boolean
+}
+
+interface SesionVozLocal {
+  ws: WebSocket
+  stream: MediaStream
+  audioCtx: AudioContext
+  sourceNode?: MediaStreamAudioSourceNode
+  workletNode?: AudioWorkletNode
+  scriptNode?: ScriptProcessorNode
+  gainNode?: GainNode
+  workletUrl?: string
+  fuentes: Set<AudioBufferSourceNode>
+  nextPlayTime: number
+  started: boolean
+  detenida: boolean
+  timerHabla: number | null
+  timerTurno: number | null
+}
+
+const CLAVE_TOKEN = "peoplecheck:voz-token"
+const TOKEN_VIGENCIA_MS = 7 * 24 * 60 * 60 * 1000
+const TOKEN_RE = /^[A-Za-z0-9._~-]{6,200}$/
+const CHUNK_MUESTRAS = 2400
+
+const WORKLET_CODE = `
+class PeopleCheckPcmCapture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / 24000;
+    this.hasPrev = false;
+    this.prev = 0;
+    this.phase = 0;
+    this.out = new Int16Array(${CHUNK_MUESTRAS});
+    this.outLen = 0;
+  }
+  emit(v) {
+    const c = Math.max(-1, Math.min(1, v));
+    this.out[this.outLen++] = c < 0 ? Math.round(c * 32768) : Math.round(c * 32767);
+    if (this.outLen >= this.out.length) {
+      const copy = this.out;
+      this.out = new Int16Array(${CHUNK_MUESTRAS});
+      this.outLen = 0;
+      this.port.postMessage(copy.buffer, [copy.buffer]);
+    }
+  }
+  process(inputs) {
+    const input = inputs[0] && inputs[0][0];
+    if (input && input.length) {
+      for (let i = 0; i < input.length; i++) {
+        const s = input[i];
+        if (!this.hasPrev) {
+          this.prev = s;
+          this.hasPrev = true;
+          continue;
+        }
+        while (this.phase < 1) {
+          this.emit(this.prev + (s - this.prev) * this.phase);
+          this.phase += this.ratio;
+        }
+        this.phase -= 1;
+        this.prev = s;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('peoplecheck-pcm16', PeopleCheckPcmCapture);
+`
+
+function crearResamplerPcm16(onChunk: (buffer: ArrayBuffer) => void) {
+  let ratio = 1
+  let hasPrev = false
+  let prev = 0
+  let phase = 0
+  let out = new Int16Array(CHUNK_MUESTRAS)
+  let outLen = 0
+  const emit = (v: number) => {
+    const clamped = Math.max(-1, Math.min(1, v))
+    out[outLen++] =
+      clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767)
+    if (outLen >= out.length) {
+      const copia = out
+      out = new Int16Array(CHUNK_MUESTRAS)
+      outLen = 0
+      onChunk(copia.buffer)
+    }
+  }
+  return {
+    configurar(sampleRate: number) {
+      ratio = sampleRate / 24000
+    },
+    empujar(input: Float32Array) {
+      for (let i = 0; i < input.length; i++) {
+        const s = input[i]
+        if (!hasPrev) {
+          prev = s
+          hasPrev = true
+          continue
+        }
+        while (phase < 1) {
+          emit(prev + (s - prev) * phase)
+          phase += ratio
+        }
+        phase -= 1
+        prev = s
+      }
+    },
+  }
+}
+
+function bufferInt16ABase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  const partes: string[] = []
+  const paso = 8192
+  for (let i = 0; i < bytes.length; i += paso) {
+    const trozo = bytes.subarray(i, Math.min(i + paso, bytes.length))
+    let binario = ""
+    for (let j = 0; j < trozo.length; j++) {
+      binario += String.fromCharCode(trozo[j])
+    }
+    partes.push(binario)
+  }
+  return btoa(partes.join(""))
+}
+
+function crearAudioContext(): AudioContext {
+  const Win = window as unknown as {
+    AudioContext?: typeof AudioContext
+    webkitAudioContext?: typeof AudioContext
+  }
+  const Ctor = Win.AudioContext ?? Win.webkitAudioContext
+  if (!Ctor) throw new Error("sin_audio_context")
+  try {
+    return new Ctor({ sampleRate: 24000, latencyHint: "interactive" })
+  } catch {
+    return new Ctor()
+  }
+}
+
+function limpiarAudioSesion(sesion: SesionVozLocal) {
+  if (sesion.detenida) return
+  sesion.detenida = true
+  if (sesion.timerHabla !== null) {
+    window.clearTimeout(sesion.timerHabla)
+    sesion.timerHabla = null
+  }
+  if (sesion.timerTurno !== null) {
+    window.clearTimeout(sesion.timerTurno)
+    sesion.timerTurno = null
+  }
+  try {
+    sesion.sourceNode?.disconnect()
+  } catch {
+    // nada
+  }
+  try {
+    sesion.workletNode?.disconnect()
+    sesion.workletNode?.port.close()
+  } catch {
+    // nada
+  }
+  try {
+    sesion.scriptNode?.disconnect()
+  } catch {
+    // nada
+  }
+  try {
+    sesion.gainNode?.disconnect()
+  } catch {
+    // nada
+  }
+  if (sesion.workletUrl) {
+    try {
+      URL.revokeObjectURL(sesion.workletUrl)
+    } catch {
+      // nada
+    }
+  }
+  for (const fuente of sesion.fuentes) {
+    try {
+      fuente.stop()
+    } catch {
+      // nada
+    }
+  }
+  sesion.fuentes.clear()
+  try {
+    sesion.stream.getTracks().forEach((track) => track.stop())
+  } catch {
+    // nada
+  }
+  try {
+    void sesion.audioCtx.close()
+  } catch {
+    // nada
+  }
+}
+
+export interface UseVozCelesteOptions {
+  onTurno: (turno: TurnoVoz) => void
+}
+
+export interface UseVozCeleste {
+  disponible: boolean
+  activa: boolean
+  estado: EstadoVoz
+  transcripcion: string
+  respuestaVoz: string
+  errorVoz: string | null
+  avisoVoz: string | null
+  iniciar: () => Promise<void>
+  detener: () => void
+  limpiarAvisos: () => void
+}
+
+export function useVozCeleste({
+  onTurno,
+}: UseVozCelesteOptions): UseVozCeleste {
+  const [config, setConfig] = useState<ConfigVoz | null>(null)
+  const [token, setToken] = useState<string | null>(null)
+  const [activa, setActiva] = useState(false)
+  const [estado, setEstado] = useState<EstadoVoz>("inactivo")
+  const [transcripcion, setTranscripcion] = useState("")
+  const [respuestaVoz, setRespuestaVoz] = useState("")
+  const [errorVoz, setErrorVoz] = useState<string | null>(null)
+  const [avisoVoz, setAvisoVoz] = useState<string | null>(null)
+
+  const sesionRef = useRef<SesionVozLocal | null>(null)
+  const intentoRef = useRef(0)
+  const onTurnoRef = useRef(onTurno)
+  const transcripcionRef = useRef("")
+  const respuestaRef = useRef("")
+
+  useEffect(() => {
+    onTurnoRef.current = onTurno
+  }, [onTurno])
+
+  useEffect(() => {
+    let cancelado = false
+    fetch("/api/peoplecheck/voz/config", { cache: "no-store" })
+      .then((respuesta) => (respuesta.ok ? respuesta.json() : null))
+      .then((data: unknown) => {
+        if (cancelado) return
+        if (!data || typeof data !== "object") return
+        const valores = data as { enabled?: unknown; requiereToken?: unknown }
+        if (typeof valores.enabled !== "boolean") return
+        setConfig({
+          enabled: valores.enabled,
+          requiereToken: Boolean(valores.requiereToken),
+        })
+      })
+      .catch(() => {
+        // Sin config la voz simplemente no se ofrece; el texto sigue igual.
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelado = false
+    let guardado: string | null = null
+    try {
+      const crudo = window.localStorage.getItem(CLAVE_TOKEN)
+      if (crudo) {
+        const parsado = JSON.parse(crudo) as unknown
+        if (
+          parsado &&
+          typeof parsado === "object" &&
+          typeof (parsado as { token?: unknown }).token === "string" &&
+          typeof (parsado as { exp?: unknown }).exp === "number" &&
+          (parsado as { exp: number }).exp > Date.now() &&
+          TOKEN_RE.test((parsado as { token: string }).token)
+        ) {
+          guardado = (parsado as { token: string }).token
+        }
+      }
+    } catch {
+      guardado = null
+    }
+    try {
+      const params = new URLSearchParams(window.location.search)
+      const desdeUrl = params.get("voz")
+      if (desdeUrl && TOKEN_RE.test(desdeUrl)) {
+        guardado = desdeUrl
+        try {
+          window.localStorage.setItem(
+            CLAVE_TOKEN,
+            JSON.stringify({ token: desdeUrl, exp: Date.now() + TOKEN_VIGENCIA_MS })
+          )
+        } catch {
+          // Sin storage el token solo vive en memoria.
+        }
+        try {
+          params.delete("voz")
+          const query = params.toString()
+          window.history.replaceState(
+            null,
+            "",
+            `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`
+          )
+        } catch {
+          // nada
+        }
+      }
+    } catch {
+      // nada
+    }
+    if (guardado) {
+      queueMicrotask(() => {
+        if (!cancelado) setToken(guardado)
+      })
+    }
+    return () => {
+      cancelado = true
+    }
+  }, [])
+
+  const reproducirAudio = useCallback((sesion: SesionVozLocal, base64: string): boolean => {
+    try {
+      const binario = atob(base64)
+      if (!binario.length) return false
+      const bytes = new Uint8Array(binario.length)
+      for (let i = 0; i < binario.length; i++) {
+        bytes[i] = binario.charCodeAt(i)
+      }
+      const muestras = Math.floor(bytes.length / 2)
+      if (muestras < 1) return false
+      const pcm = new Int16Array(bytes.buffer, 0, muestras)
+      const floats = new Float32Array(muestras)
+      let pico = 0
+      for (let i = 0; i < muestras; i++) {
+        const v = pcm[i]
+        const abs = v < 0 ? -v : v
+        if (abs > pico) pico = abs
+        floats[i] = v / 32768
+      }
+      const buffer = sesion.audioCtx.createBuffer(1, muestras, 24000)
+      buffer.copyToChannel(floats, 0)
+      const fuente = sesion.audioCtx.createBufferSource()
+      fuente.buffer = buffer
+      fuente.connect(sesion.audioCtx.destination)
+      const inicio = Math.max(sesion.audioCtx.currentTime, sesion.nextPlayTime)
+      fuente.start(inicio)
+      sesion.nextPlayTime = inicio + buffer.duration
+      sesion.fuentes.add(fuente)
+      fuente.onended = () => {
+        sesion.fuentes.delete(fuente)
+      }
+      // GPT-Live emite audio continuo (incluido silencio): solo marcamos
+      // «hablando» cuando el chunk tiene señal audible.
+      return pico > 30
+    } catch {
+      // Un chunk inválido no corta la conversación.
+      return false
+    }
+  }, [])
+
+  const finalizarTurnoVoz = useCallback((sesion: SesionVozLocal | null) => {
+    if (sesion && sesion.timerTurno !== null) {
+      window.clearTimeout(sesion.timerTurno)
+      sesion.timerTurno = null
+    }
+    const texto = respuestaRef.current.trim()
+    if (!texto) return
+    const pregunta = transcripcionRef.current.trim()
+    respuestaRef.current = ""
+    transcripcionRef.current = ""
+    setRespuestaVoz("")
+    setTranscripcion("")
+    onTurnoRef.current({
+      id: `turno-${Date.now()}`,
+      pregunta,
+      texto,
+    })
+  }, [])
+
+  const programarFinHabla = useCallback(
+    (sesion: SesionVozLocal) => {
+      if (sesion.timerHabla !== null) {
+        window.clearTimeout(sesion.timerHabla)
+      }
+      const msCola = Math.max(
+        0,
+        (sesion.nextPlayTime - sesion.audioCtx.currentTime) * 1000
+      )
+      const espera = Math.min(7000, Math.max(2600, msCola + 900))
+      sesion.timerHabla = window.setTimeout(() => {
+        sesion.timerHabla = null
+        if (sesionRef.current !== sesion || sesion.detenida) return
+        setEstado((previo) => (previo === "hablando" ? "escuchando" : previo))
+        if (!respuestaRef.current.trim()) return
+        // El audio de voz terminó (silencio sostenido): cerramos el turno y
+        // publicamos la burbuja con el texto que Celeste acaba de decir.
+        if (sesion.timerTurno !== null) {
+          window.clearTimeout(sesion.timerTurno)
+        }
+        sesion.timerTurno = window.setTimeout(() => {
+          sesion.timerTurno = null
+          if (sesionRef.current !== sesion || sesion.detenida) return
+          finalizarTurnoVoz(sesion)
+        }, 400)
+      }, espera)
+    },
+    [finalizarTurnoVoz]
+  )
+
+  const programarFinTurno = useCallback(
+    (sesion: SesionVozLocal) => {
+      if (sesion.timerTurno !== null) {
+        window.clearTimeout(sesion.timerTurno)
+      }
+      // Respaldo si no llegara audio con señal: cierra tras 6 s sin texto.
+      sesion.timerTurno = window.setTimeout(() => {
+        sesion.timerTurno = null
+        if (sesionRef.current !== sesion || sesion.detenida) return
+        finalizarTurnoVoz(sesion)
+      }, 6000)
+    },
+    [finalizarTurnoVoz]
+  )
+
+  const configurarCaptura = useCallback(
+    async (
+      sesion: SesionVozLocal,
+      enviarAudio: (base64: string) => void
+    ) => {
+      const ctx = sesion.audioCtx
+      const source = ctx.createMediaStreamSource(sesion.stream)
+      sesion.sourceNode = source
+      let usandoWorklet = false
+      if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+        try {
+          const blob = new Blob([WORKLET_CODE], {
+            type: "application/javascript",
+          })
+          const url = URL.createObjectURL(blob)
+          sesion.workletUrl = url
+          await ctx.audioWorklet.addModule(url)
+          const nodo = new AudioWorkletNode(ctx, "peoplecheck-pcm16", {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            channelCount: 1,
+          })
+          const gain = ctx.createGain()
+          gain.gain.value = 0
+          nodo.port.onmessage = (evento: MessageEvent) => {
+            if (sesion.detenida) return
+            const datos = evento.data
+            if (datos instanceof ArrayBuffer) {
+              enviarAudio(bufferInt16ABase64(datos))
+            }
+          }
+          source.connect(nodo)
+          nodo.connect(gain)
+          gain.connect(ctx.destination)
+          sesion.workletNode = nodo
+          sesion.gainNode = gain
+          usandoWorklet = true
+        } catch {
+          if (sesion.workletUrl) {
+            try {
+              URL.revokeObjectURL(sesion.workletUrl)
+            } catch {
+              // nada
+            }
+            sesion.workletUrl = undefined
+          }
+        }
+      }
+      if (!usandoWorklet) {
+        const nodo = ctx.createScriptProcessor(4096, 1, 1)
+        const resampler = crearResamplerPcm16((buffer) => {
+          if (!sesion.detenida) enviarAudio(bufferInt16ABase64(buffer))
+        })
+        resampler.configurar(ctx.sampleRate)
+        nodo.onaudioprocess = (evento) => {
+          if (sesion.detenida) return
+          resampler.empujar(evento.inputBuffer.getChannelData(0))
+        }
+        const gain = ctx.createGain()
+        gain.gain.value = 0
+        source.connect(nodo)
+        nodo.connect(gain)
+        gain.connect(ctx.destination)
+        sesion.scriptNode = nodo
+        sesion.gainNode = gain
+      }
+    },
+    []
+  )
+
+  const manejarMensaje = useCallback(
+    (sesion: SesionVozLocal, texto: string) => {
+      let evento: Record<string, unknown>
+      try {
+        const parsado = JSON.parse(texto) as unknown
+        if (!parsado || typeof parsado !== "object") return
+        evento = parsado as Record<string, unknown>
+      } catch {
+        return
+      }
+      const tipo = typeof evento.type === "string" ? evento.type : ""
+      if (tipo === "session.started") {
+        sesion.started = true
+        setEstado("escuchando")
+        return
+      }
+      if (tipo === "session.input_transcript.delta") {
+        const delta = typeof evento.delta === "string" ? evento.delta : ""
+        if (delta) {
+          if (respuestaRef.current.trim()) finalizarTurnoVoz(sesion)
+          transcripcionRef.current = (
+            transcripcionRef.current + delta
+          ).slice(-2000)
+          setTranscripcion(transcripcionRef.current)
+        }
+        return
+      }
+      if (tipo === "session.output_transcript.delta") {
+        const delta = typeof evento.delta === "string" ? evento.delta : ""
+        if (delta) {
+          respuestaRef.current = (respuestaRef.current + delta).slice(-4000)
+          setRespuestaVoz(respuestaRef.current)
+          programarFinTurno(sesion)
+        }
+        return
+      }
+      if (tipo === "session.output_audio.delta") {
+        const delta = typeof evento.delta === "string" ? evento.delta : ""
+        if (delta) {
+          const conSenal = reproducirAudio(sesion, delta)
+          if (conSenal) {
+            setEstado("hablando")
+            programarFinHabla(sesion)
+          }
+        }
+        return
+      }
+      if (tipo === "voz.delegacion") {
+        const textoDelegado =
+          typeof evento.texto === "string" ? evento.texto.trim() : ""
+        const pregunta =
+          typeof evento.pregunta === "string" ? evento.pregunta.trim() : ""
+        const id = typeof evento.id === "string" ? evento.id : ""
+        if (sesion.timerTurno !== null) {
+          window.clearTimeout(sesion.timerTurno)
+          sesion.timerTurno = null
+        }
+        respuestaRef.current = ""
+        transcripcionRef.current = ""
+        setRespuestaVoz("")
+        setTranscripcion("")
+        if (textoDelegado) {
+          onTurnoRef.current({
+            id: id || `turno-${Date.now()}`,
+            pregunta,
+            texto: textoDelegado,
+          })
+        }
+        return
+      }
+      if (tipo === "voz.aviso") {
+        if (evento.code === "inactividad") {
+          setAvisoVoz("La sesión de voz se cerró por inactividad.")
+        } else if (evento.code === "duracion_maxima") {
+          setAvisoVoz("La sesión de voz alcanzó su duración máxima.")
+        }
+        return
+      }
+      if (tipo === "voz.error") {
+        setErrorVoz("La voz tuvo un problema. Puedes seguir escribiendo.")
+        return
+      }
+      if (tipo === "voz.fin") {
+        finalizarTurnoVoz(sesion)
+        return
+      }
+      // voz.costo: no necesita UI.
+    },
+    [
+      finalizarTurnoVoz,
+      programarFinHabla,
+      programarFinTurno,
+      reproducirAudio,
+    ]
+  )
+
+  const finalizarPorFallo = useCallback(
+    (sesion: SesionVozLocal, mensaje: string) => {
+      if (sesionRef.current !== sesion) return
+      sesionRef.current = null
+      limpiarAudioSesion(sesion)
+      try {
+        sesion.ws.close()
+      } catch {
+        // nada
+      }
+      setActiva(false)
+      setEstado("error")
+      setErrorVoz(mensaje)
+      transcripcionRef.current = ""
+      respuestaRef.current = ""
+      setTranscripcion("")
+      setRespuestaVoz("")
+    },
+    []
+  )
+
+  const iniciar = useCallback(async () => {
+    if (sesionRef.current) return
+    const cfg = config
+    if (!cfg?.enabled) {
+      setErrorVoz("La voz no está disponible en este momento. Puedes seguir escribiendo.")
+      return
+    }
+    if (cfg.requiereToken && !token) {
+      setErrorVoz("La voz requiere un enlace de piloto. Puedes seguir escribiendo.")
+      return
+    }
+    const intento = ++intentoRef.current
+    setActiva(true)
+    setEstado("conectando")
+    setErrorVoz(null)
+    setAvisoVoz(null)
+    setTranscripcion("")
+    setRespuestaVoz("")
+    transcripcionRef.current = ""
+    respuestaRef.current = ""
+
+    let stream: MediaStream | null = null
+    let audioCtx: AudioContext | null = null
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("sin_media")
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      })
+      if (intentoRef.current !== intento) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      audioCtx = crearAudioContext()
+      await audioCtx.resume().catch(() => undefined)
+
+      const url = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/voz${
+        token ? `?token=${encodeURIComponent(token)}` : ""
+      }`
+      const ws = new WebSocket(url)
+      const sesion: SesionVozLocal = {
+        ws,
+        stream,
+        audioCtx,
+        fuentes: new Set(),
+        nextPlayTime: 0,
+        started: false,
+        detenida: false,
+        timerHabla: null,
+        timerTurno: null,
+      }
+      sesionRef.current = sesion
+      ws.onmessage = (evento: MessageEvent) => {
+        if (sesionRef.current !== sesion || sesion.detenida) return
+        if (typeof evento.data !== "string") return
+        manejarMensaje(sesion, evento.data)
+      }
+      ws.onerror = () => {
+        if (sesionRef.current !== sesion) return
+        finalizarPorFallo(
+          sesion,
+          "No pude conectar la voz. Revisa tu conexión o sigue escribiendo."
+        )
+      }
+      ws.onclose = () => {
+        if (sesionRef.current !== sesion) return
+        finalizarTurnoVoz(sesion)
+        sesionRef.current = null
+        limpiarAudioSesion(sesion)
+        setActiva(false)
+        setEstado("detenido")
+        setTranscripcion("")
+        setRespuestaVoz("")
+        transcripcionRef.current = ""
+        respuestaRef.current = ""
+      }
+
+      await configurarCaptura(sesion, (base64) => {
+        if (sesionRef.current !== sesion) return
+        if (!sesion.started || sesion.detenida) return
+        if (sesion.ws.readyState !== WebSocket.OPEN) return
+        try {
+          sesion.ws.send(
+            JSON.stringify({ type: "session.input_audio.append", audio: base64 })
+          )
+        } catch {
+          // un fallo de envío no rompe la sesión; el onerror/onclose cierran
+        }
+      })
+    } catch (error) {
+      if (intentoRef.current !== intento) {
+        stream?.getTracks().forEach((track) => track.stop())
+        if (audioCtx) void audioCtx.close().catch(() => undefined)
+        return
+      }
+      const sesion = sesionRef.current
+      if (sesion) {
+        sesionRef.current = null
+        limpiarAudioSesion(sesion)
+        try {
+          sesion.ws.close()
+        } catch {
+          // nada
+        }
+      } else {
+        stream?.getTracks().forEach((track) => track.stop())
+        if (audioCtx) void audioCtx.close().catch(() => undefined)
+      }
+      const permisoDenegado =
+        error instanceof Error && error.name === "NotAllowedError"
+      setActiva(false)
+      setEstado("error")
+      setErrorVoz(
+        permisoDenegado
+          ? "No tengo permiso para usar tu micrófono. Puedes seguir escribiendo."
+          : "No pude iniciar la voz. Puedes seguir escribiendo."
+      )
+      setTranscripcion("")
+      setRespuestaVoz("")
+      transcripcionRef.current = ""
+      respuestaRef.current = ""
+    }
+  }, [config, token, configurarCaptura, finalizarPorFallo, finalizarTurnoVoz, manejarMensaje])
+
+  const detener = useCallback(() => {
+    intentoRef.current += 1
+    const sesion = sesionRef.current
+    if (!sesion) {
+      setActiva(false)
+      setEstado("inactivo")
+      setTranscripcion("")
+      setRespuestaVoz("")
+      return
+    }
+    sesionRef.current = null
+    finalizarTurnoVoz(sesion)
+    try {
+      if (sesion.ws.readyState === WebSocket.OPEN) {
+        sesion.ws.send(JSON.stringify({ type: "session.close" }))
+      }
+    } catch {
+      // nada
+    }
+    limpiarAudioSesion(sesion)
+    setActiva(false)
+    setEstado("detenido")
+    setTranscripcion("")
+    setRespuestaVoz("")
+    transcripcionRef.current = ""
+    respuestaRef.current = ""
+    window.setTimeout(() => {
+      try {
+        sesion.ws.close(1000, "stop")
+      } catch {
+        // nada
+      }
+    }, 180)
+  }, [finalizarTurnoVoz])
+
+  useEffect(() => {
+    return () => {
+      intentoRef.current += 1
+      const sesion = sesionRef.current
+      sesionRef.current = null
+      if (!sesion) return
+      try {
+        if (sesion.ws.readyState === WebSocket.OPEN) {
+          sesion.ws.send(JSON.stringify({ type: "session.close" }))
+        }
+      } catch {
+        // nada
+      }
+      limpiarAudioSesion(sesion)
+      try {
+        sesion.ws.close(1000, "unmount")
+      } catch {
+        // nada
+      }
+    }
+  }, [])
+
+  const limpiarAvisos = useCallback(() => {
+    setErrorVoz(null)
+    setAvisoVoz(null)
+  }, [])
+
+  const disponible =
+    Boolean(config?.enabled) && (!config?.requiereToken || Boolean(token))
+
+    return {
+    disponible,
+    activa,
+    estado,
+    transcripcion,
+    respuestaVoz,
+    errorVoz,
+    avisoVoz,
+    iniciar,
+    detener,
+    limpiarAvisos,
+  }
+}

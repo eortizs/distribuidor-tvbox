@@ -1,0 +1,342 @@
+/**
+ * Pruebas puras del modo voz de Celeste (src/lib/peoplecheck-voz.ts):
+ * contexto compacto y reactivo, selección de guía, cotización determinista
+ * contra la fórmula oficial, validador de respuesta hablada, prompt, respaldo
+ * y armado de la pregunta desde el buffer de transcripciones.
+ *
+ * Corre con Node directo:
+ *
+ *   node scripts/test-peoplecheck-voz.mjs
+ */
+import assert from "node:assert/strict"
+
+const { register } = await import("node:module")
+register("./lib/ts-resolver.mjs", new URL(".", import.meta.url).href)
+
+const {
+  VOZ_MAX_CONTEXTO_CHARS,
+  VOZ_MAX_PALABRAS,
+  armarPregunta,
+  construirContextoVoz,
+  construirPromptVoz,
+  detectarCotizacion,
+  elegirGuia,
+  fraseCotizacion,
+  textoCorreccionVoz,
+  textoRespaldoVoz,
+  validarRespuestaVoz,
+} = await import("../src/lib/peoplecheck-voz.ts")
+const { construirEstadoVigencia, datosConocimientoActuales } = await import(
+  "../src/lib/peoplecheck-chat.ts"
+)
+const { calcularMensualidadMxn, PLANES_PEOPLECHECK } = await import(
+  "../src/lib/peoplecheck-site.ts"
+)
+const { BLOG_POSTS } = await import("../src/data/blog-posts.ts")
+
+let passed = 0
+function check(name, run) {
+  run()
+  passed += 1
+}
+
+function clonarDatos() {
+  return structuredClone(datosConocimientoActuales())
+}
+
+/* -------------------------------------------------------------------------- */
+/* Contexto compacto                                                          */
+/* -------------------------------------------------------------------------- */
+
+check("contexto compacto incluye planes, fórmula, promo, rutas e índice de guías", () => {
+  const datos = datosConocimientoActuales()
+  const contexto = construirContextoVoz(datos)
+  assert.ok(contexto.texto.length > 500)
+  assert.ok(contexto.texto.length <= VOZ_MAX_CONTEXTO_CHARS)
+  assert.match(contexto.texto, /Celeste, asistente automática de PeopleCheck/)
+  for (const plan of PLANES_PEOPLECHECK) {
+    assert.ok(contexto.texto.includes(plan.nombre), plan.nombre)
+    assert.ok(contexto.texto.includes(`$${plan.precioMensualMxn} MXN/mes`))
+  }
+  assert.ok(contexto.texto.includes("Fórmula"))
+  assert.ok(contexto.texto.includes("PROMOCIÓN"))
+  assert.ok(contexto.texto.includes("30 días gratis en PeopleCheck Lite"))
+  assert.ok(contexto.texto.includes("RUTAS LITE Y PRO"))
+  for (const post of BLOG_POSTS) {
+    assert.ok(contexto.texto.includes(post.slug), post.slug)
+  }
+  assert.match(contexto.huella, /^[a-f0-9]{64}$/)
+  assert.equal(contexto.recortado, false)
+})
+
+check("sin guía elegida no se incluye el cuerpo completo de ninguna guía", () => {
+  const datos = datosConocimientoActuales()
+  const contexto = construirContextoVoz(datos)
+  assert.equal(contexto.guiaSlug, null)
+  assert.ok(!contexto.texto.includes("## GUÍA SELECCIONADA"))
+  assert.ok(!contexto.texto.includes("Artículo 784 de la Ley Federal"))
+})
+
+check("con guía elegida incluye su cuerpo y respeta el tope de 6,000", () => {
+  const datos = datosConocimientoActuales()
+  const post = BLOG_POSTS[0]
+  const contexto = construirContextoVoz(datos, { guiaSlug: post.slug })
+  assert.equal(contexto.guiaSlug, post.slug)
+  assert.ok(contexto.texto.includes("## GUÍA SELECCIONADA"))
+  assert.ok(contexto.texto.includes("Artículo 784"))
+  assert.ok(contexto.texto.length <= VOZ_MAX_CONTEXTO_CHARS)
+})
+
+check("contexto reacciona a cambios de precio, promo y guías y cambia la huella", () => {
+  const original = construirContextoVoz(datosConocimientoActuales())
+  const datos = clonarDatos()
+  datos.planes[0].precioMensualMxn = 999
+  const cambiado = construirContextoVoz(datos)
+  assert.notEqual(cambiado.huella, original.huella)
+  assert.ok(cambiado.texto.includes("$999 MXN/mes"))
+  assert.ok(cambiado.texto.includes("Precio base: $999 MXN/mes"))
+  assert.ok(!cambiado.texto.includes("Precio base: $249 MXN/mes"))
+
+  const sinPromo = clonarDatos()
+  sinPromo.promo.activa = false
+  const apagado = construirContextoVoz(sinPromo)
+  assert.notEqual(apagado.huella, original.huella)
+  assert.ok(apagado.texto.includes("NO hay ninguna promoción"))
+  assert.ok(!apagado.texto.includes("30 días gratis en PeopleCheck Lite"))
+})
+
+check("recorte en vivo y guía gigante respetan el tope sin romper lo esencial", () => {
+  const datos = clonarDatos()
+  datos.posts[0].cuerpo = [
+    { tipo: "parrafo", texto: "palabra ".repeat(5000) },
+  ]
+  const contexto = construirContextoVoz(datos, {
+    guiaSlug: datos.posts[0].slug,
+    textoEnVivo: `${"contenido en vivo ".repeat(1000)}`,
+  })
+  assert.ok(contexto.texto.length <= VOZ_MAX_CONTEXTO_CHARS)
+  assert.ok(contexto.texto.includes("## RECORTE EN VIVO"))
+  assert.ok(contexto.texto.includes("## GUÍA SELECCIONADA"))
+  assert.ok(contexto.recortado)
+  assert.match(contexto.huella, /^[a-f0-9]{64}$/)
+})
+
+/* -------------------------------------------------------------------------- */
+/* Selección de guía                                                          */
+/* -------------------------------------------------------------------------- */
+
+check("elegirGuia encuentra la guía por título sin acentos ni mayúsculas", () => {
+  const pregunta =
+    "¿LA LIBRETA DE ASISTENCIA ME PROTEGE ANTE UNA DEMANDA LABORAL?"
+  assert.equal(
+    elegirGuia(pregunta, BLOG_POSTS)?.slug,
+    "libreta-asistencia-demanda-laboral-stps"
+  )
+})
+
+check("elegirGuia distingue microempresas 2027 y SAT/IMSS", () => {
+  assert.equal(
+    elegirGuia(
+      "¿Las microempresas están exentas del control de asistencia en 2027?",
+      BLOG_POSTS
+    )?.slug,
+    "microempresas-exentas-control-asistencia-2027"
+  )
+  assert.equal(
+    elegirGuia(
+      "¿Cómo relaciona el SAT y el IMSS la asistencia con la nómina?",
+      BLOG_POSTS
+    )?.slug,
+    "respaldo-asistencia-nomina-sat-imss-mexico"
+  )
+  assert.equal(
+    elegirGuia(
+      "¿Cómo estandarizo la pre-nómina de los clientes de mi despacho contable?",
+      BLOG_POSTS
+    )?.slug,
+    "guia-contadores-estandarizar-prenomina-clientes-pymes"
+  )
+})
+
+check("elegirGuia devuelve null cuando no hay coincidencia suficiente", () => {
+  assert.equal(elegirGuia("¿Cuánto cuesta para 15 empleados?", BLOG_POSTS), null)
+  assert.equal(elegirGuia("¿Qué es PeopleCheck y cómo funciona?", BLOG_POSTS), null)
+  assert.equal(elegirGuia("Hola, buenos días", BLOG_POSTS), null)
+  assert.equal(elegirGuia("", BLOG_POSTS), null)
+})
+
+/* -------------------------------------------------------------------------- */
+/* Cotización determinista                                                    */
+/* -------------------------------------------------------------------------- */
+
+check("detectarCotizacion extrae plan y empleados", () => {
+  assert.deepEqual(
+    detectarCotizacion("¿Cuánto cuesta PeopleCheck Lite para 15 empleados?"),
+    { planId: "lite", empleados: 15 }
+  )
+  assert.deepEqual(
+    detectarCotizacion("¿Cuánto sale Pro para un equipo de 20 personas?"),
+    { planId: "pro", empleados: 20 }
+  )
+  assert.deepEqual(detectarCotizacion("¿Cuál es el precio de Lite?"), {
+    planId: "lite",
+    empleados: null,
+  })
+  assert.deepEqual(detectarCotizacion("¿Cuánto cuesta para 8 empleados?"), {
+    planId: null,
+    empleados: 8,
+  })
+  assert.deepEqual(
+    detectarCotizacion("¿Cuánto cuesta PeopleCheck Lite para quince empleados?"),
+    { planId: "lite", empleados: 15 }
+  )
+  assert.deepEqual(
+    detectarCotizacion("¿Cuánto sale Pro para treinta y cinco personas?"),
+    { planId: "pro", empleados: 35 }
+  )
+  assert.deepEqual(
+    detectarCotizacion("¿Cuánto cuesta Lite para un equipo de 20?"),
+    { planId: "lite", empleados: 20 }
+  )
+  assert.deepEqual(
+    detectarCotizacion("¿Cuánto cuesta para veinticinco empleados?"),
+    { planId: null, empleados: 25 }
+  )
+  assert.equal(detectarCotizacion("¿Cómo registra mi equipo la entrada?"), null)
+  assert.equal(detectarCotizacion("Hola, ¿qué tal?"), null)
+})
+
+check("fraseCotizacion usa la misma fórmula que la calculadora oficial", () => {
+  const datos = datosConocimientoActuales()
+  const lite15 = fraseCotizacion(datos, "lite", 15)
+  assert.ok(
+    lite15.includes(`$${calcularMensualidadMxn("lite", 15)} MXN`),
+    lite15
+  )
+  assert.ok(lite15.includes("$374 MXN"), lite15)
+  const pro20 = fraseCotizacion(datos, "pro", 20)
+  assert.ok(
+    pro20.includes(`$${calcularMensualidadMxn("pro", 20)} MXN`),
+    pro20
+  )
+  const ambos = fraseCotizacion(datos, null, 15)
+  assert.ok(ambos.includes("$374 MXN"), ambos)
+  assert.ok(ambos.includes("$524 MXN"), ambos)
+  const base = fraseCotizacion(datos, "lite", null)
+  assert.ok(base.includes("$249 MXN"), base)
+  // Con promo activa, Lite hasta 10 empleados menciona $0 el primer mes.
+  const conPromo = fraseCotizacion(datos, "lite", 8)
+  assert.ok(conPromo.includes("$0 MXN"), conPromo)
+  assert.ok(conPromo.split(/\s+/).length <= VOZ_MAX_PALABRAS)
+  // Las frases deterministas pasan el validador de voz.
+  const estado = construirEstadoVigencia(datos)
+  assert.equal(validarRespuestaVoz(lite15, estado).ok, true)
+  assert.equal(validarRespuestaVoz(pro20, estado).ok, true)
+  assert.equal(validarRespuestaVoz(ambos, estado).ok, true)
+  assert.equal(validarRespuestaVoz(conPromo, estado).ok, true)
+})
+
+/* -------------------------------------------------------------------------- */
+/* Prompt y validación de voz                                                 */
+/* -------------------------------------------------------------------------- */
+
+check("construirPromptVoz incluye contexto, pregunta, historial, fecha y corrección", () => {
+  const prompt = construirPromptVoz({
+    contexto: "CONTEXTO DE PRUEBA",
+    pregunta: "¿Cuánto cuesta?",
+    historial: [
+      { role: "user", content: "Hola" },
+      { role: "assistant", content: "Hola, soy Celeste." },
+    ],
+    fechaCdmx: "26 de diciembre de 2026, 00:00",
+    correccion: "no menciones URLs",
+  })
+  assert.match(prompt.sistema, /Eres Celeste, asistente automática/)
+  assert.match(prompt.sistema, /máximo 60 palabras/)
+  assert.match(prompt.sistema, /No incluyas URLs/)
+  assert.ok(prompt.sistema.includes("CONTEXTO DE PRUEBA"))
+  assert.ok(prompt.sistema.includes("no menciones URLs"))
+  assert.ok(prompt.sistema.includes("26 de diciembre de 2026"))
+  assert.match(prompt.usuario, /Usuario: Hola/)
+  assert.match(prompt.usuario, /Celeste: Hola, soy Celeste/)
+  assert.match(prompt.usuario, /¿Cuánto cuesta\?/)
+})
+
+check("validarRespuestaVoz acepta respuestas vigentes y rechaza promo, importes, URL y Markdown", () => {
+  const datos = datosConocimientoActuales()
+  const estado = construirEstadoVigencia(datos)
+  assert.equal(
+    validarRespuestaVoz(
+      "PeopleCheck Lite cuesta $374 MXN al mes para 15 empleados.",
+      estado
+    ).ok,
+    true
+  )
+  assert.equal(
+    validarRespuestaVoz("PeopleCheck Lite cuesta $199 MXN al mes.", estado).ok,
+    false
+  )
+  const sinPromoEstado = construirEstadoVigencia({
+    ...clonarDatos(),
+    promo: { ...datos.promo, activa: false },
+  })
+  assert.equal(
+    validarRespuestaVoz("Tienes 30 días gratis en Lite.", sinPromoEstado).ok,
+    false
+  )
+  assert.equal(
+    validarRespuestaVoz("Revisa https://peoplecheck.app/pricing", estado).ok,
+    false
+  )
+  assert.equal(
+    validarRespuestaVoz("Revisa peoplecheck.app en tu navegador", estado).ok,
+    false
+  )
+  assert.equal(
+    validarRespuestaVoz("**PeopleCheck Lite** cuesta $249 MXN.", estado).ok,
+    false
+  )
+})
+
+check("validarRespuestaVoz avisa cuando excede 60 palabras sin invalidar", () => {
+  const estado = construirEstadoVigencia(datosConocimientoActuales())
+  const largo = Array.from({ length: 70 }, () => "palabra").join(" ")
+  const resultado = validarRespuestaVoz(largo, estado)
+  assert.equal(resultado.ok, true)
+  assert.equal(resultado.palabras, 70)
+  assert.ok(resultado.avisos.some((aviso) => aviso.includes("60 palabras")))
+})
+
+check("textoRespaldoVoz no tiene importes, URLs, Markdown ni excede 60 palabras", () => {
+  const texto = textoRespaldoVoz()
+  assert.ok(texto.length > 20)
+  assert.ok(!/[$€£0-9]/.test(texto), texto)
+  assert.ok(!/https?:\/\/|www\.|\.app\b/i.test(texto), texto)
+  assert.ok(!/\*\*|__|`|^#/m.test(texto), texto)
+  assert.ok(texto.split(/\s+/).length <= VOZ_MAX_PALABRAS)
+  const estado = construirEstadoVigencia(datosConocimientoActuales())
+  assert.equal(validarRespuestaVoz(texto, estado).ok, true)
+})
+
+check("textoCorreccionVoz enumera los motivos", () => {
+  assert.match(
+    textoCorreccionVoz(["incluye una URL o dominio", "promo no vigente"]),
+    /incluye una URL o dominio; promo no vigente/
+  )
+})
+
+/* -------------------------------------------------------------------------- */
+/* Pregunta desde transcripciones                                             */
+/* -------------------------------------------------------------------------- */
+
+check("armarPregunta limpia, une fragmentos y acota la longitud", () => {
+  assert.equal(
+    armarPregunta(["  Hola  ", "", "  ¿Cuánto cuesta para 15 empleados?  "]),
+    "Hola ¿Cuánto cuesta para 15 empleados?"
+  )
+  assert.equal(armarPregunta([]), "")
+  assert.equal(armarPregunta([null, undefined, "   "]), "")
+  assert.equal(armarPregunta(["a".repeat(3000)]).length, 2000)
+})
+
+console.log(`\n${passed} pruebas del modo voz PeopleCheck pasaron.`)

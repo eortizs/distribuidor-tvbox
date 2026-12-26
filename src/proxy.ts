@@ -121,6 +121,17 @@ function pageAllowedForHost(
 export async function proxy(request: NextRequest) {
   const host = requestHost(request)
 
+  // El WebSocket de voz de PeopleCheck (/voz) solo existe en peoplecheck.app,
+  // donde Caddy lo rutea directo al relay (puerto 3012). En cualquier otro
+  // host del panel (legado, plataforma o negocio) es 404 neutro y nunca cae
+  // al gate de sesión (nada de 307 a /login).
+  if (
+    request.nextUrl.pathname === "/voz" ||
+    request.nextUrl.pathname.startsWith("/voz/")
+  ) {
+    return neutral404()
+  }
+
   // Dominio corto de links de pago (spei.link): reescritura interna al
   // handler /short ANTES del gate de sesión — el pagador externo no tiene
   // cuenta y jamás debe ver /login. La forma del código se valida AQUÍ con

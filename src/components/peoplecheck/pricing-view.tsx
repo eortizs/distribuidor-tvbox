@@ -7,7 +7,7 @@ import { SiteHeader } from "@/components/peoplecheck/site-header"
 import { TablaPlanes } from "@/components/peoplecheck/tabla-planes"
 import { CHROME_PT, CONTENEDOR } from "@/components/peoplecheck/theme"
 import {
-  BEACON_INCLUIDO_DESDE,
+  NOTAS_PRECIOS_PEOPLECHECK,
   PLANES_PEOPLECHECK,
   PROMO_ENERO_2027,
   type PlanPeopleCheck,
@@ -20,13 +20,7 @@ import {
  * sin número de ventas el botón lleva a la landing del plan).
  */
 
-const NOTAS = [
-  ...(PROMO_ENERO_2027.activa ? [PROMO_ENERO_2027.notaPricing] : []),
-  "Precios en pesos mexicanos (MXN), facturados por mes.",
-  "Ambos planes incluyen hasta 10 empleados; el empleado adicional se suma al precio base del plan.",
-  "Lite no requiere hardware: tu equipo registra entrada y salida desde WhatsApp.",
-  `El Teltonika EYE Beacon va incluido sin costo en planes anuales o equipos de ${BEACON_INCLUIDO_DESDE}+ empleados; en planes menores se adquiere con pago único.`,
-] as const
+const NOTAS = NOTAS_PRECIOS_PEOPLECHECK
 
 function ChipModalidad({ plan }: { plan: PlanPeopleCheck }) {
   const esPro = plan.id === "pro"

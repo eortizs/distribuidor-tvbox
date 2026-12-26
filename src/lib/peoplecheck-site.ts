@@ -163,6 +163,19 @@ export const PROMO_ENERO_2027 = {
   notaPricing: `Promo Arranque 2027 (solo enero): PeopleCheck Lite sin costo los primeros 30 días (hasta ${planLitePromo.empleadosMaxBase} empleados en una sucursal) registrando método de pago; a partir del día 31 se aplica la tarifa normal de $${planLitePromo.precioMensualMxn} MXN/mes. Sin plazos forzosos: cancelas cuando quieras.`,
 } as const
 
+/**
+ * Notas oficiales de /pricing (bajo las tarjetas de plan). FUENTE ÚNICA
+ * compartida por la página de precios y el asistente de PeopleCheck: si cambia
+ * un precio, la promo o el umbral del beacon, ambos textos se mueven juntos.
+ */
+export const NOTAS_PRECIOS_PEOPLECHECK = [
+  ...(PROMO_ENERO_2027.activa ? [PROMO_ENERO_2027.notaPricing] : []),
+  "Precios en pesos mexicanos (MXN), facturados por mes.",
+  "Ambos planes incluyen hasta 10 empleados; el empleado adicional se suma al precio base del plan.",
+  "Lite no requiere hardware: tu equipo registra entrada y salida desde WhatsApp.",
+  `El Teltonika EYE Beacon va incluido sin costo en planes anuales o equipos de ${BEACON_INCLUIDO_DESDE}+ empleados; en planes menores se adquiere con pago único.`,
+] as const
+
 /** ¿La promo enero 2027 aplica a un equipo de Lite de este tamaño? */
 export function promoAplicaLite(empleados: number): boolean {
   return (
