@@ -5,11 +5,12 @@ import { blogPostATexto, totalMensualMxn, validarRespuestaVigente, type DatosCon
 
 /*
  * Dominio PURO del modo voz de Celeste (PeopleCheck). La voz conversa en full
- * duplex con el modelo (gpt-live) pero el texto que se dice lo redacta y
- * valida el servidor: este módulo arma el contexto compacto (máximo 6,000
- * caracteres), elige la guía del blog que corresponde a la pregunta, resuelve
- * las cotizaciones de forma determinista y valida la respuesta hablada contra
- * los mismos datos vigentes del sitio que usa el asistente de texto.
+ * duplex con el modelo (elevenlabs/realtime-v1-max vía OpenRouter Realtime)
+ * pero el texto que se dice lo redacta y valida el servidor: este módulo arma
+ * el contexto compacto (máximo 6,000 caracteres), elige la guía del blog que
+ * corresponde a la pregunta, resuelve las cotizaciones de forma determinista
+ * y valida la respuesta hablada contra los mismos datos vigentes del sitio
+ * que usa el asistente de texto.
  *
  * Sin importaciones de Next ni de BD: lo comparten el servicio del panel, los
  * endpoints internos y las pruebas de Node directo.

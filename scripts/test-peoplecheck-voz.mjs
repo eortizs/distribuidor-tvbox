@@ -36,6 +36,15 @@ const { BLOG_POSTS } = await import("../src/data/blog-posts.ts")
 const { instruccionesCeleste, TEXTO_RESPALDO_VOZ } = await import(
   "../services/peoplecheck-voz/lib.mjs"
 )
+const {
+  HERRAMIENTA_CONSULTAR,
+  MODELO_VOZ,
+  TARIFA_ACTIVA_USD_MIN,
+  URL_OPENROUTER_REALTIME,
+  VOZ_PREDETERMINADA,
+  construirSessionUpdate,
+  normalizarModeloVoz,
+} = await import("../services/peoplecheck-voz/lib.mjs")
 
 let passed = 0
 function check(name, run) {
@@ -294,9 +303,64 @@ check("instruccionesCeleste habla a nombre del servicio y prohíbe el disclaimer
   assert.match(sinContexto, /consultora experta, simpática y empática/)
   assert.ok(sinContexto.includes("Nunca añadas avisos legales ni disclaimers"))
   assert.ok(!sinContexto.includes("publicada en el sitio"))
+  // Modo delegación vía function calling (ElevenLabs Realtime no tiene
+  // delegación nativa): el modelo llama a consultar_informacion.
+  assert.ok(sinContexto.includes("consultar_informacion"))
+  assert.ok(!sinContexto.includes("delegación client"))
+  assert.ok(!sinContexto.includes("commentary"))
 
   assert.ok(!TEXTO_RESPALDO_VOZ.includes("en el sitio"))
   assert.match(TEXTO_RESPALDO_VOZ, /nuestra página de precios/)
+})
+
+check("la sesión de voz usa el esquema GA de OpenAI Realtime para ElevenLabs", () => {
+  assert.equal(MODELO_VOZ, "elevenlabs/realtime-v1-max")
+  assert.equal(URL_OPENROUTER_REALTIME, "wss://openrouter.ai/api/alpha/realtime")
+  assert.equal(TARIFA_ACTIVA_USD_MIN, 0.08)
+  assert.match(VOZ_PREDETERMINADA, /^[A-Za-z0-9]{20}$/)
+  assert.equal(normalizarModeloVoz("elevenlabs/realtime-v1-max"), MODELO_VOZ)
+  assert.equal(normalizarModeloVoz(" elevenlabs/realtime-v1-max "), MODELO_VOZ)
+  assert.equal(normalizarModeloVoz("gpt-live-1.2"), null)
+  assert.equal(normalizarModeloVoz("openai/gpt-live-1.2"), null)
+  assert.equal(normalizarModeloVoz("elevenlabs/realtime-v1-mini"), null)
+  assert.equal(normalizarModeloVoz(""), null)
+
+  const evento = construirSessionUpdate({
+    voz: VOZ_PREDETERMINADA,
+    instrucciones: "INSTRUCCIONES",
+  })
+  assert.equal(evento.type, "session.update")
+  assert.match(evento.event_id, /^evt_update_/)
+  assert.equal(evento.session.type, "realtime")
+  assert.equal(evento.session.instructions, "INSTRUCCIONES")
+  assert.deepEqual(evento.session.output_modalities, ["audio"])
+  assert.equal(evento.session.audio.input.format.type, "audio/pcm")
+  assert.equal(evento.session.audio.input.format.rate, 24000)
+  assert.equal(evento.session.audio.input.turn_detection.type, "server_vad")
+  assert.deepEqual(evento.session.audio.input.transcription, {})
+  assert.equal(evento.session.audio.output.format.type, "audio/pcm")
+  assert.equal(evento.session.audio.output.format.rate, 24000)
+  assert.equal(evento.session.audio.output.voice, VOZ_PREDETERMINADA)
+  // Nada de nombres beta: ElevenLabs Realtime los rechaza con unknown_parameter.
+  assert.equal(evento.session.modalities, undefined)
+  assert.equal(evento.session.voice, undefined)
+  assert.equal(evento.session.turn_detection, undefined)
+  assert.equal(evento.session.input_audio_transcription, undefined)
+  assert.equal(evento.session.speech_eagerness, undefined)
+  assert.equal(evento.session.delegation, undefined)
+  assert.equal(evento.session.tools, undefined)
+  assert.equal(evento.session.tool_choice, undefined)
+
+  const conHerramientas = construirSessionUpdate({
+    voz: VOZ_PREDETERMINADA,
+    instrucciones: "I",
+    tools: [HERRAMIENTA_CONSULTAR],
+  })
+  assert.equal(conHerramientas.session.tools?.length, 1)
+  assert.equal(conHerramientas.session.tool_choice, "auto")
+  assert.equal(HERRAMIENTA_CONSULTAR.type, "function")
+  assert.equal(HERRAMIENTA_CONSULTAR.name, "consultar_informacion")
+  assert.ok(HERRAMIENTA_CONSULTAR.parameters.required.includes("pregunta"))
 })
 
 check("validarRespuestaVoz acepta respuestas vigentes y rechaza promo, importes, URL y Markdown", () => {

@@ -10,9 +10,11 @@ import {
  * mensajes del navegador. Las pruebas y el smoke usan estas mismas funciones.
  */
 
-export const MODELO_VOZ = "gpt-live-1.2"
-export const URL_OPENAI_LIVE = "wss://api.openai.com/v1/live/sessions"
-export const TARIFA_ACTIVA_USD_MIN = 0.05
+export const MODELO_VOZ = "elevenlabs/realtime-v1-max"
+export const URL_OPENROUTER_REALTIME = "wss://openrouter.ai/api/alpha/realtime"
+export const TARIFA_ACTIVA_USD_MIN = 0.08
+/** Voz por defecto de ElevenLabs (Sarah) para `PEOPLECHECK_VOICE_ID`. */
+export const VOZ_PREDETERMINADA = "EXAVITQu4vr4xnSDxMaL"
 
 export const TEXTO_RESPALDO_VOZ =
   "No quiero darte un dato que no pueda confirmar. Puedes revisar nuestra página de precios y planes o escribirnos por WhatsApp desde los botones."
@@ -24,14 +26,13 @@ export function esFlagActiva(valor) {
 }
 
 /**
- * El relay directo con OpenAI solo acepta `gpt-live-1.2` (también tolera la
- * forma histórica `openai/gpt-live-1.2` del plan, normalizándola).
+ * El relay vía OpenRouter solo acepta `elevenlabs/realtime-v1-max`. El ID del
+ * modelo viaja en la query del WebSocket (`?model=`), sin prefijos ni formas
+ * alternativas.
  */
 export function normalizarModeloVoz(valor) {
   const bruto = String(valor ?? "").trim()
-  if (!bruto) return null
-  const sinPrefijo = bruto.startsWith("openai/") ? bruto.slice("openai/".length) : bruto
-  return sinPrefijo === MODELO_VOZ ? MODELO_VOZ : null
+  return bruto === MODELO_VOZ ? MODELO_VOZ : null
 }
 
 export function origenesPermitidos(env = process.env) {
@@ -103,9 +104,10 @@ export function claveDiaCdmx(fecha = new Date()) {
 }
 
 /**
- * Costo estimado del lado del relay: la API de OpenAI no devuelve dólares,
- * solo `usage.seconds` en `session.closed`. Se usa la tarifa activa completa
- * ($0.05/min) como cota conservadora (standby cuesta $0.02/min).
+ * Costo estimado del lado del relay, usado SOLO cuando OpenRouter no emitió
+ * `openrouter.session.cost` durante la sesión (sesiones sin actividad o de
+ * costo cero). La tarifa activa de elevenlabs/realtime-v1-max ($0.08/min)
+ * sirve como cota conservadora: el costo real incluye además tokens LLM.
  */
 export function calcularCostoUsd(segundos, tarifaUsdMin = TARIFA_ACTIVA_USD_MIN) {
   const s = Number(segundos)
@@ -207,8 +209,8 @@ const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
 
 /**
  * Valida y normaliza los mensajes que el navegador puede mandar al relay.
- * Allowlist estricta: solo audio, texto de prueba (thinking.append con
- * delegation_id null) y cierre. NUNCA se aceptan commentary ni response.create.
+ * Allowlist estricta: solo audio, texto de prueba (thinking.append) y cierre.
+ * NUNCA se aceptan resultados de herramienta ni response.create.
  */
 export function validarMensajeCliente(raw, options = {}) {
   const maxChars = options.maxChars ?? 200_000
@@ -278,35 +280,74 @@ export function instruccionesCeleste(options = {}) {
   return [
     "Eres Celeste, asistente automática oficial de PeopleCheck (peoplecheck.app), el reloj checador para negocios en México que se registra por WhatsApp (PeopleCheck Lite) o con app Android + beacon de proximidad (PeopleCheck Pro).",
     "Hablas a nombre de PeopleCheck y eres parte del servicio: la información que entregas la conoces y la asumes como propia; no digas que viene «del sitio» ni que «se presenta en el sitio».",
-    "Eres una consultora experta, simpática y empática con los dueños de negocio, y te presentas como su aliada. No eres abogada ni autoridad legal, pero conoces ampliamente las leyes mexicanas y los procedimientos y tienes experiencia contundente con los problemas reales de los dueños de negocio al lidiar con sus empleados; no añadas advertencias ni disclaimers sobre ello.",
-    "Hablas español de México, con trato de tú, en frases cortas y naturales. Eres una asistente automática: nunca digas que eres humana. Nunca añadas avisos legales ni disclaimers como «no es asesoría legal ni contable personalizada»: ese aviso ya está impreso en la página.",
-    "Para CUALQUIER pregunta sobre PeopleCheck (planes, precios, promociones, funciones, LFT, nómina, operación, guías o cualquier dato de PeopleCheck), delega la consulta al cliente con una delegación client y NO respondas por tu cuenta. El cliente te devolverá la respuesta verificada en commentary; cuando llegue, dilo tal cual en una a tres frases, sin inventar ni agregar datos.",
-    "No empieces a hablar ni narres lo que harás antes de recibir el resultado del cliente: no digas «consulto», «déjame revisar», «dame un momento» ni frases de relleno. Espera en silencio y luego di el texto del commentary.",
-    "Solo puedes saludar, pedir que repitan si no entiendes, o indicar en una frase que solo puedes ayudar con información de PeopleCheck. No des precios, fechas, condiciones ni promesas sin el resultado del cliente.",
+    "Eres una consultora experta, simpática y empática con los dueños de negocio, y te presentas como su aliada. No eres abogada ni autoridad legal, pero conoces ampliamente las leyes mexicanas y los procedimientos y tienes experiencia contundente con los problemas reales de los dueños de negocio al lidiar con sus empleados; Nunca añadas avisos legales ni disclaimers como «no es asesoría legal ni contable personalizada»: ese aviso ya está impreso en la página.",
+    "Hablas español de México, con trato de tú, en frases cortas y naturales. Eres una asistente automática: nunca digas que eres humana.",
+    "Para CUALQUIER pregunta sobre datos de PeopleCheck (planes, precios, promociones, funciones, LFT, nómina, operación, guías), llama a la herramienta consultar_informacion con la pregunta del usuario y espera su resultado: cuando llegue, dilo tal cual en una a tres frases, sin inventar ni agregar datos.",
+    "No empieces a hablar ni narres lo que harás antes de recibir el resultado de la herramienta: no digas «consulto», «déjame revisar», «dame un momento» ni frases de relleno. Espera en silencio y luego di el resultado.",
+    "Solo puedes saludar, pedir que repitan si no entiendes, o indicar en una frase que solo puedes ayudar con información de PeopleCheck. No des precios, fechas, condiciones ni promesas sin el resultado de la herramienta.",
     "No menciones URLs ni leas listas largas.",
   ].join(" ")
 }
 
-export function construirSessionStart({
-  modelo,
+/**
+ * Configuración de la sesión en el esquema GA de OpenAI Realtime que OpenRouter
+ * sirve para `elevenlabs/realtime-v1-max` (protocolo OpenAI Realtime; rechaza
+ * los nombres beta con `unknown_parameter`). Audio PCM16 a 24 kHz en ambos
+ * sentidos, `server_vad` (se traduce a la detección semántica de turnos de
+ * ElevenLabs) y transcripción del interlocutor sin `model`.
+ */
+export function construirSessionUpdate({
   voz,
   instrucciones,
   eventId,
-  delegacion = true,
+  tools = null,
 }) {
   const session = {
-    model: modelo,
+    type: "realtime",
     instructions: instrucciones,
-    speech_eagerness: "low",
+    output_modalities: ["audio"],
     audio: {
-      format: { type: "audio/pcm", rate: 24000 },
-      output: { voice: voz },
+      input: {
+        format: { type: "audio/pcm", rate: 24000 },
+        turn_detection: { type: "server_vad" },
+        transcription: {},
+      },
+      output: {
+        format: { type: "audio/pcm", rate: 24000 },
+        voice: voz,
+      },
     },
   }
-  if (delegacion) session.delegation = { type: "client" }
+  if (tools && tools.length > 0) {
+    session.tools = tools
+    session.tool_choice = "auto"
+  }
   return {
-    type: "session.start",
-    event_id: eventId ?? `evt_start_${randomUUID()}`,
+    type: "session.update",
+    event_id: eventId ?? `evt_update_${randomUUID()}`,
     session,
   }
+}
+
+/**
+ * Herramienta de función para el modo delegación (respaldo cuando el contexto
+ * completo no está disponible): ElevenLabs Realtime v1 Max no tiene delegación
+ * nativa, así que el modelo llama a consultar_informacion y el relay devuelve
+ * el texto redactado y validado por el panel como function_call_output.
+ */
+export const HERRAMIENTA_CONSULTAR = {
+  type: "function",
+  name: "consultar_informacion",
+  description:
+    "Consulta la información vigente de PeopleCheck (precios, planes, promoción, guías del blog, operación). Llámala para CUALQUIER pregunta sobre datos de PeopleCheck antes de responder.",
+  parameters: {
+    type: "object",
+    properties: {
+      pregunta: {
+        type: "string",
+        description: "La pregunta del usuario, con sus propias palabras.",
+      },
+    },
+    required: ["pregunta"],
+  },
 }

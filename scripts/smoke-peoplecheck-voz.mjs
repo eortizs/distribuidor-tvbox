@@ -12,7 +12,8 @@
  * (sin delegación ni «un momento») + audio, evento de costo (`voz.costo`),
  * cierre y cierre por inactividad.
  *
- * OJO: genera tráfico real contra OpenAI GPT-Live (cuesta ~$0.02-0.04 por corrida).
+ * OJO: genera tráfico real contra elevenlabs/realtime-v1-max vía OpenRouter
+ * Realtime (~$0.08/min + tokens; una corrida completa cuesta ~$0.10-0.15).
  */
 import fs from "node:fs"
 import assert from "node:assert/strict"
@@ -200,7 +201,8 @@ async function main() {
   ok("session.started recibido (conexión precalentada)")
 
   // Mientras la sesión está precalentada (sin audio del usuario), el relay no
-  // debe reenviar el audio continuo de silencio de GPT-Live.
+  // debe reenviar ningún audio del modelo (ElevenLabs solo emite audio en
+  // respuestas activas; GPT-Live además emitía silencio continuo).
   await new Promise((r) => setTimeout(r, 700))
   assert.equal(
     sesion.eventos.some((e) => e.type === "session.output_audio.delta"),
@@ -241,7 +243,7 @@ async function main() {
     })
   )
 
-  // Con el contexto completo precargado, GPT-Live responde directo (sin
+  // Con el contexto completo precargado, el modelo responde directo (sin
   // delegación y sin «un momento»); esperamos su transcripción de salida.
   const inicioDictado = Date.now()
   while (

@@ -3,14 +3,16 @@ import { randomUUID } from "node:crypto"
 import { createRequire } from "node:module"
 
 import {
+  HERRAMIENTA_CONSULTAR,
   MODELO_VOZ,
   TARIFA_ACTIVA_USD_MIN,
   TEXTO_RESPALDO_VOZ,
-  URL_OPENAI_LIVE,
+  URL_OPENROUTER_REALTIME,
+  VOZ_PREDETERMINADA,
   armarPreguntaRelay,
   calcularCostoUsd,
   claveDiaCdmx,
-  construirSessionStart,
+  construirSessionUpdate,
   esFlagActiva,
   tieneContenidoParaDelegar,
   huellaIp,
@@ -31,12 +33,16 @@ const { WebSocket, WebSocketServer } = require("ws")
  * Relay WebSocket de voz de Celeste (PeopleCheck) — proceso pm2 aparte.
  *
  *   navegador  wss://peoplecheck.app/voz?token=…  →  este relay (puerto 3012)
- *   relay      wss://api.openai.com/v1/live/sessions  (GPT-Live directo, OpenAI API key propia)
+ *   relay      wss://openrouter.ai/api/alpha/realtime?model=elevenlabs/realtime-v1-max
+ *              (OpenRouter Realtime alpha; ElevenLabs Realtime v1 Max)
  *   relay      POST http://127.0.0.1:3010/api/peoplecheck/voz/delegacion (secreto compartido)
  *
  * Solo transporta audio y eventos, aplica límites y llama al endpoint interno
- * del panel para redactar/validar el texto que el modelo dirá. Nunca persiste
- * audio ni transcripciones y nunca imprime la clave de OpenAI.
+ * del panel para redactar/validar el texto que el modelo dirá. El navegador
+ * habla el protocolo propio del relay (eventos session.*) y el relay lo
+ * traduce al esquema OpenAI Realtime GA que OpenRouter sirve para
+ * elevenlabs/realtime-v1-max. Nunca persiste audio ni transcripciones y nunca
+ * imprime la clave de OpenRouter.
  */
 
 function logEvento(event, fields = {}) {
@@ -84,7 +90,7 @@ const MAX_TEXTO_PENSADO = 600
 const DELEGACION_TIMEOUT_MS = 8000
 const SIN_DELEGACION_MS = 3000
 const PING_MS = 20_000
-const CIERRE_GRACIA_MS = 4000
+const CIERRE_GRACIA_MS = 1500
 const MAX_PAYLOAD_CLIENTE = 256 * 1024
 
 function leerConfig(env) {
@@ -94,14 +100,14 @@ function leerConfig(env) {
       `VOICE_MODEL_PEOPLECHECK debe ser ${MODELO_VOZ} (recibido: ${String(env.VOICE_MODEL_PEOPLECHECK ?? "").trim() || "(vacío)"}). El relay no arranca.`
     )
   }
-  const openaiKey = (
-    env.OPENAI_API_KEY_PEOPLECHECK ??
-    env.OPENAI_API_KEY ??
+  const openrouterKey = (
+    env.OPENROUTER_API_KEY_PEOPLECHECK ??
+    env.OPENROUTER_API_KEY ??
     ""
   ).trim()
-  if (!openaiKey) {
+  if (!openrouterKey) {
     throw new Error(
-      "Falta OPENAI_API_KEY_PEOPLECHECK (o OPENAI_API_KEY) para conectar con GPT-Live. El relay no arranca."
+      "Falta OPENROUTER_API_KEY_PEOPLECHECK (o OPENROUTER_API_KEY) para conectar con ElevenLabs Realtime vía OpenRouter. El relay no arranca."
     )
   }
   const secreto = (env.PEOPLECHECK_VOICE_SECRET ?? "").trim()
@@ -116,7 +122,7 @@ function leerConfig(env) {
   const diarioUsd = Number.parseFloat(env.PEOPLECHECK_VOICE_DAILY_USD ?? "10")
   return {
     modelo,
-    openaiKey,
+    openrouterKey,
     secreto,
     enabled: esFlagActiva(env.PEOPLECHECK_VOICE_ENABLED),
     pilotToken: (env.PEOPLECHECK_VOICE_PILOT_TOKEN ?? "").trim(),
@@ -126,7 +132,7 @@ function leerConfig(env) {
     )
       .trim()
       .replace(/\/+$/, ""),
-    voiceId: (env.PEOPLECHECK_VOICE_ID ?? "").trim() || "marin",
+    voiceId: (env.PEOPLECHECK_VOICE_ID ?? "").trim() || VOZ_PREDETERMINADA,
     maxMs:
       (Number.isFinite(maxMinutos) && maxMinutos > 0 ? maxMinutos : 4) *
       60_000,
@@ -277,6 +283,12 @@ function crearServidor() {
       this.contextoHuella = null
       this.contextoChars = 0
       this.instrucciones = instruccionesCeleste()
+      // Costo reportado por OpenRouter (`openrouter.session.cost`, acumulado).
+      this.costoReportadoUsd = 0
+      this.costoConfirmado = false
+      // Llamadas de función pendientes de entregar (response_id → llamada).
+      this.llamadasPendientes = new Map()
+      this.turnoNuevoTrasLlamada = false
     }
 
     enviarCliente(evento) {
@@ -359,24 +371,26 @@ function crearServidor() {
         this.instrucciones = instruccionesCeleste()
       }
 
-      this.upstream = new WebSocket(URL_OPENAI_LIVE, {
-        headers: {
-          Authorization: `Bearer ${this.config.openaiKey}`,
-          "User-Agent": "peoplecheck-voz-relay/1.0",
-        },
-        handshakeTimeout: 15_000,
-        maxPayload: 4 * 1024 * 1024,
-        perMessageDeflate: false,
-      })
+      this.upstream = new WebSocket(
+        `${URL_OPENROUTER_REALTIME}?model=${encodeURIComponent(this.config.modelo)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${this.config.openrouterKey}`,
+            "User-Agent": "peoplecheck-voz-relay/2.0",
+          },
+          handshakeTimeout: 15_000,
+          maxPayload: 4 * 1024 * 1024,
+          perMessageDeflate: false,
+        }
+      )
 
       this.upstream.on("open", () => {
         if (this.cerrando || this.finalizada) return
         this.enviarUpstream(
-          construirSessionStart({
-            modelo: this.config.modelo,
+          construirSessionUpdate({
             voz: this.config.voiceId,
             instrucciones: this.instrucciones,
-            delegacion: this.usandoDelegacion,
+            tools: this.usandoDelegacion ? [HERRAMIENTA_CONSULTAR] : null,
           })
         )
       })
@@ -397,8 +411,17 @@ function crearServidor() {
           this.finalizar(null, "upstream_error")
         }
       })
-      this.upstream.on("close", (codigo) => {
+      this.upstream.on("close", (codigo, razon) => {
         this.cerradoPorUpstream = true
+        const razonTexto = razon?.toString?.() ?? ""
+        if (
+          !this.cerrando &&
+          !this.finalizada &&
+          /idle_timeout|inactivity/i.test(razonTexto)
+        ) {
+          // OpenRouter cerró por inactividad antes que nuestro propio timer.
+          this.enviarCliente({ type: "voz.aviso", code: "inactividad" })
+        }
         if (!this.finalizada) {
           if (!this.iniciada && !this.cerrando) {
             this.enviarCliente({
@@ -406,7 +429,13 @@ function crearServidor() {
               code: "voz_no_disponible",
             })
           }
-          this.finalizar(null, this.motivoCierre ?? `upstream_close_${codigo}`)
+          this.finalizar(
+            null,
+            this.motivoCierre ??
+              (/idle_timeout/i.test(razonTexto)
+                ? "inactividad"
+                : `upstream_close_${codigo}`)
+          )
         }
       })
     }
@@ -433,7 +462,7 @@ function crearServidor() {
           return
         }
         this.enviarUpstream({
-          type: "session.input_audio.append",
+          type: "input_audio_buffer.append",
           audio: mensaje.audio,
         })
         return
@@ -442,12 +471,18 @@ function crearServidor() {
         this.activarSiPrecalentada()
         this.ultimoThinking = mensaje.content.slice(0, MAX_TEXTO_PENSADO)
         this.marcarActividad()
+        // Turno de texto de prueba (smoke): entra como item y se pide la
+        // respuesta explícitamente (sin audio no hay VAD que la dispare).
         this.enviarUpstream({
-          type: "session.thinking.append",
-          event_id: `evt_thinking_${randomUUID()}`,
-          delegation_id: null,
-          content: this.ultimoThinking,
+          type: "conversation.item.create",
+          event_id: `evt_item_${randomUUID()}`,
+          item: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: this.ultimoThinking }],
+          },
         })
+        this.enviarUpstream({ type: "response.create" })
         return
       }
       if (mensaje.type === "session.close") {
@@ -463,10 +498,10 @@ function crearServidor() {
         return
       }
       if (!evento || typeof evento !== "object") return
-      if (this.finalizada && evento.type !== "session.closed") return
+      if (this.finalizada) return
 
       switch (evento.type) {
-        case "session.started": {
+        case "session.created": {
           this.iniciada = true
           this.inicioSesionMs = Date.now()
           this.ultimaActividadMs = this.inicioSesionMs
@@ -476,8 +511,8 @@ function crearServidor() {
             type: "session.started",
             session: {
               id: this.upstreamSessionId,
-              model: evento.session?.model ?? this.config.modelo,
-              voice: evento.session?.audio?.output?.voice ?? this.config.voiceId,
+              model: this.config.modelo,
+              voice: this.config.voiceId,
             },
           })
           this.iniciarTemporizadores()
@@ -485,9 +520,10 @@ function crearServidor() {
             fase: "inicio",
             sesion: this.id,
             ip_hash: this.ipHash,
+            proveedor: "openrouter",
             modelo: this.config.modelo,
             voz: this.config.voiceId,
-            session_id_openai: this.upstreamSessionId,
+            session_id_upstream: this.upstreamSessionId,
             modo: this.usandoDelegacion ? "delegacion" : "contexto_completo",
             contexto_huella: this.contextoHuella ?? undefined,
             contexto_chars: this.contextoChars,
@@ -495,22 +531,81 @@ function crearServidor() {
           })
           return
         }
-        case "session.input_transcript.delta": {
+        case "conversation.item.input_audio_transcription.completed": {
+          // La transcripción del interlocutor llega como item completo (no hay
+          // deltas parciales en el esquema GA); el cliente la muestra igual.
           if (this.precargada) return
           this.marcarActividad()
-          const delta = typeof evento.delta === "string" ? evento.delta : ""
+          const delta =
+            typeof evento.transcript === "string" ? evento.transcript : ""
           if (delta) {
             this.enviarCliente({
               type: "session.input_transcript.delta",
               delta,
-              start_ms: evento.start_ms,
-              end_ms: evento.end_ms,
             })
-            this.acumularEntrada(delta, evento.start_ms, evento.end_ms)
+            this.acumularEntrada(delta)
           }
           return
         }
-        case "session.output_transcript.delta": {
+        case "input_audio_buffer.speech_started":
+        case "input_audio_buffer.committed": {
+          this.marcarActividad()
+          // El usuario empezó (o cerró) un turno nuevo mientras una llamada
+          // de función corre: la continuación con response.create se salta
+          // para no hablar encima del turno nuevo.
+          this.turnoNuevoTrasLlamada = true
+          return
+        }
+        case "response.created": {
+          this.marcarActividad()
+          return
+        }
+        case "response.function_call_arguments.done": {
+          this.marcarActividad()
+          const responseId =
+            typeof evento.response_id === "string" ? evento.response_id : null
+          if (
+            !responseId ||
+            typeof evento.call_id !== "string" ||
+            typeof evento.name !== "string" ||
+            evento.name !== HERRAMIENTA_CONSULTAR.name
+          ) {
+            this.logError("llamada_desconocida", {
+              name: typeof evento.name === "string" ? evento.name : "(sin)",
+            })
+            return
+          }
+          this.llamadasPendientes.set(responseId, {
+            callId: evento.call_id,
+            name: evento.name,
+            arguments:
+              typeof evento.arguments === "string" ? evento.arguments : "",
+          })
+          this.turnoNuevoTrasLlamada = false
+          return
+        }
+        case "response.done": {
+          this.marcarActividad()
+          const responseId =
+            typeof evento.response?.id === "string" ? evento.response.id : null
+          const status = evento.response?.status
+          const llamada = responseId
+            ? this.llamadasPendientes.get(responseId)
+            : null
+          if (!llamada) return
+          this.llamadasPendientes.delete(responseId)
+          if (status === "completed") {
+            this.encolarDelegacion(llamada)
+          } else {
+            // Respuesta cancelada (interrupción): se descarta la llamada.
+            this.logError("llamada_descartada", {
+              status: String(status ?? "(sin)"),
+            })
+          }
+          return
+        }
+        case "response.output_audio_transcript.delta":
+        case "response.audio_transcript.delta": {
           if (this.precargada) return
           this.marcarActividad()
           const delta = typeof evento.delta === "string" ? evento.delta : ""
@@ -518,15 +613,17 @@ function crearServidor() {
             this.enviarCliente({
               type: "session.output_transcript.delta",
               delta,
-              start_ms: evento.start_ms,
-              end_ms: evento.end_ms,
             })
           }
           return
         }
-        case "session.output_audio.delta": {
+        case "response.output_audio.delta":
+        case "response.audio.delta": {
           // Mientras la sesión está precalentada y el usuario aún no toca el
-          // micrófono, no se reenvía el audio continuo de silencio de GPT-Live.
+          // micrófono, no se reenvía ningún audio. Los deltas solo llegan
+          // durante una respuesta activa (no hay flujo continuo de silencio
+          // como en GPT-Live), así que no cuentan como actividad: la
+          // transcripción de salida sí la marca.
           if (this.precargada) return
           const delta = typeof evento.delta === "string" ? evento.delta : ""
           if (delta) {
@@ -537,38 +634,35 @@ function crearServidor() {
           }
           return
         }
-        case "session.delegation.created": {
-          this.marcarActividad()
-          const delegacionId =
-            typeof evento.delegation?.id === "string"
-              ? evento.delegation.id
-              : null
-          if (!delegacionId) {
-            this.logError("delegacion_sin_id")
+        case "openrouter.session.started": {
+          if (typeof evento.session_id === "string") {
+            this.upstreamRelayId = evento.session_id
+          }
+          return
+        }
+        case "openrouter.session.cost": {
+          const costo = Number(evento.cost_dollars)
+          if (!Number.isFinite(costo) || costo <= this.costoReportadoUsd) {
             return
           }
-          this.turnoConDelegacion = true
-          if (this.sinDelegacionTimer) {
-            clearTimeout(this.sinDelegacionTimer)
-            this.sinDelegacionTimer = null
+          const esPrimero = !this.costoConfirmado
+          registrarGasto(costo - this.costoReportadoUsd)
+          this.costoReportadoUsd = costo
+          this.costoConfirmado = true
+          if (esPrimero) {
+            logEvento("peoplecheck.voz_costo_reportado", {
+              sesion: this.id,
+              costo_usd: costo,
+              duration_ms: evento.duration_ms,
+            })
           }
-          this.encolarDelegacion(delegacionId)
           return
         }
-        case "session.usage.updated": {
+        case "openrouter.keepalive":
+        case "rate_limits.updated":
+        case "conversation.created":
+        case "session.updated":
           return
-        }
-        case "session.closed": {
-          if (!this.cerrando && !this.finalizada && this.iniciada) {
-            const inactivoMs = Date.now() - this.ultimaActividadMs
-            if (inactivoMs >= Math.max(1000, this.config.idleMs - 2000)) {
-              this.motivoCierre = "inactividad"
-              this.enviarCliente({ type: "voz.aviso", code: "inactividad" })
-            }
-          }
-          this.finalizar(evento, this.motivoCierre ?? "session_closed")
-          return
-        }
         case "error": {
           const codigo = evento.error?.code ?? evento.code ?? "upstream_error"
           this.logError("upstream_evento_error", {
@@ -585,7 +679,7 @@ function crearServidor() {
       }
     }
 
-    acumularEntrada(delta, startMs, endMs) {
+    acumularEntrada(delta, startMs = null, endMs = null) {
       const inicio = Number.isFinite(Number(startMs)) ? Number(startMs) : null
       const fin = Number.isFinite(Number(endMs)) ? Number(endMs) : inicio
       if (
@@ -608,7 +702,11 @@ function crearServidor() {
         clearTimeout(this.sinDelegacionTimer)
         this.sinDelegacionTimer = null
       }
+      // Solo importa en el modo delegación (respaldo sin contexto): allí el
+      // modelo DEBE llamar a consultar_informacion; una pregunta con contenido
+      // sin llamada en 3 s queda registrada para diagnóstico.
       if (
+        this.usandoDelegacion &&
         !this.turnoConDelegacion &&
         tieneContenidoParaDelegar(this.utteranceActual)
       ) {
@@ -625,9 +723,9 @@ function crearServidor() {
       }
     }
 
-    encolarDelegacion(delegationId) {
+    encolarDelegacion(llamada) {
       this.colaDelegaciones = this.colaDelegaciones
-        .then(() => this.procesarDelegacion(delegationId))
+        .then(() => this.procesarDelegacion(llamada))
         .catch((error) => {
           this.logError("delegacion_cola", {
             detalle: error?.message ?? "error",
@@ -635,11 +733,19 @@ function crearServidor() {
         })
     }
 
-    async procesarDelegacion(delegationId) {
+    async procesarDelegacion(llamada) {
       if (this.cerrando || this.finalizada) return
       const inicio = Date.now()
+      let preguntaDeArgs = ""
+      try {
+        const args = JSON.parse(llamada.arguments || "{}")
+        if (typeof args?.pregunta === "string") preguntaDeArgs = args.pregunta
+      } catch {
+        // Argumentos malformados: caemos a las transcripciones del turno.
+      }
       const pregunta =
         this.utteranceActual.replace(/\s+/g, " ").trim() ||
+        preguntaDeArgs.replace(/\s+/g, " ").trim() ||
         this.ultimoThinking.replace(/\s+/g, " ").trim() ||
         armarPreguntaRelay(this.fragmentosPrevios.slice(-1))
 
@@ -650,7 +756,7 @@ function crearServidor() {
 
       if (!pregunta) {
         texto = "No alcancé a escucharte bien. ¿Me repites tu pregunta?"
-        this.logError("delegacion_sin_pregunta", { delegacion_id: delegationId })
+        this.logError("delegacion_sin_pregunta", { call_id: llamada.callId })
       } else {
         const controlador = new AbortController()
         const onSessionAbort = () => controlador.abort()
@@ -686,7 +792,7 @@ function crearServidor() {
           } else {
             this.logError("delegacion_respuesta_invalida", {
               status: respuesta.status,
-              delegacion_id: delegationId,
+              call_id: llamada.callId,
             })
           }
         } catch (error) {
@@ -695,7 +801,7 @@ function crearServidor() {
             error?.name === "AbortError"
               ? "delegacion_timeout"
               : "delegacion_fallo",
-            { delegacion_id: delegationId }
+            { call_id: llamada.callId }
           )
         } finally {
           clearTimeout(timer)
@@ -708,15 +814,30 @@ function crearServidor() {
 
       if (this.cerrando || this.finalizada) return
 
-      const enviado = this.enviarUpstream({
-        type: "session.commentary.append",
-        event_id: `evt_comm_${randomUUID()}`,
-        delegation_id: delegationId,
-        content: texto,
+      // ElevenLabs Realtime no tiene delegación nativa: el resultado entra
+      // como function_call_output y el modelo lo dice con response.create
+      // (salvo que el usuario ya haya arrancado un turno nuevo hablando).
+      const salidaEnviada = this.enviarUpstream({
+        type: "conversation.item.create",
+        event_id: `evt_result_${randomUUID()}`,
+        item: {
+          type: "function_call_output",
+          call_id: llamada.callId,
+          output: texto,
+        },
       })
+      let continuacion = false
+      if (!this.turnoNuevoTrasLlamada) {
+        continuacion = this.enviarUpstream({ type: "response.create" })
+      } else {
+        this.logError("delegacion_continuacion_omitida", {
+          call_id: llamada.callId,
+        })
+      }
+      this.turnoNuevoTrasLlamada = false
       this.enviarCliente({
         type: "voz.delegacion",
-        id: delegationId,
+        id: llamada.callId,
         pregunta,
         texto,
       })
@@ -739,8 +860,9 @@ function crearServidor() {
         status,
         fuente,
         palabras: texto.split(/\s+/).filter(Boolean).length,
-        delegacion_id: delegationId,
-        commentary_enviado: enviado,
+        call_id: llamada.callId,
+        salida_enviada: salidaEnviada,
+        continuacion_enviada: continuacion,
       })
     }
 
@@ -792,6 +914,27 @@ function crearServidor() {
       }
     }
 
+    /**
+     * Cierra el socket upstream (OpenRouter no tiene evento de cierre: la
+     * sesión termina al cerrar la conexión). Devuelve true si había socket.
+     */
+    cerrarUpstream() {
+      const ws = this.upstream
+      if (
+        ws &&
+        (ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING)
+      ) {
+        try {
+          ws.close(1000, "cliente")
+        } catch {
+          // nada
+        }
+        return true
+      }
+      return false
+    }
+
     solicitarCierre(motivo) {
       if (this.finalizada || this.cerrando) return
       this.cerrando = true
@@ -800,7 +943,7 @@ function crearServidor() {
       this.detenerTemporizadores()
       this.abortController.abort()
       this.enviarCliente({ type: "voz.aviso", code: motivo })
-      if (this.enviarUpstream({ type: "session.close" })) {
+      if (this.cerrarUpstream()) {
         this.timers.cierre = setTimeout(() => {
           this.finalizar(null, motivo)
         }, CIERRE_GRACIA_MS)
@@ -818,7 +961,7 @@ function crearServidor() {
         this.onLiberarIp?.()
         this.detenerTemporizadores()
         this.abortController.abort()
-        if (this.enviarUpstream({ type: "session.close" })) {
+        if (this.cerrarUpstream()) {
           this.timers.cierre = setTimeout(() => {
             this.finalizar(null, "cliente_desconectado")
           }, CIERRE_GRACIA_MS)
@@ -842,13 +985,18 @@ function crearServidor() {
       this.abortController.abort()
 
       const duracionMs = Date.now() - this.inicioMs
-      const segundosUso = Number(eventoCierre?.usage?.seconds)
-      const usageConfirmado = Number.isFinite(segundosUso) && segundosUso > 0
-      const segundos = usageConfirmado
-        ? segundosUso
-        : Math.max(0, Math.round(duracionMs / 1000))
-      const costoUsd = calcularCostoUsd(segundos)
-      registrarGasto(costoUsd)
+      const segundos = Math.max(0, Math.round(duracionMs / 1000))
+      // El costo real lo reporta OpenRouter (`openrouter.session.cost`); si
+      // nunca llegó (sesión sin actividad o de costo cero) se estima con la
+      // tarifa activa como cota. Los deltas reportados ya entraron al
+      // presupuesto diario durante la sesión: no se duplican aquí.
+      const costoUsd = this.costoConfirmado
+        ? this.costoReportadoUsd
+        : calcularCostoUsd(segundos)
+      if (!this.costoConfirmado) {
+        registrarGasto(costoUsd)
+      }
+      const usageConfirmado = this.costoConfirmado && this.costoReportadoUsd > 0
 
       if (this.cliente.readyState === WebSocket.OPEN) {
         this.enviarCliente({
@@ -904,6 +1052,10 @@ function crearServidor() {
         segundos,
         usage_confirmado: usageConfirmado,
         costo_usd: costoUsd,
+        costo_reportado_usd: this.costoConfirmado
+          ? this.costoReportadoUsd
+          : undefined,
+        session_id_upstream: this.upstreamSessionId ?? undefined,
         delegaciones: this.delegaciones,
         audio_bytes: this.audioBytes,
         errores: this.errores,
