@@ -241,12 +241,15 @@ function crearServidor() {
   }
 
   class SesionVoz {
-    constructor({ cliente, ip, config: sesionConfig }) {
+    constructor({ cliente, ip, config: sesionConfig, precalentamiento = false }) {
       this.cliente = cliente
       this.ip = ip
       this.ipHash = huellaIp(ip)
       this.config = sesionConfig
       this.id = `voz-${randomUUID().slice(0, 8)}`
+      this.precalentamiento = Boolean(precalentamiento)
+      this.precargada = Boolean(precalentamiento)
+      this.activadaMs = null
       this.inicioMs = Date.now()
       this.inicioSesionMs = null
       this.ultimaActividadMs = Date.now()
@@ -308,6 +311,21 @@ function crearServidor() {
 
     marcarActividad() {
       this.ultimaActividadMs = Date.now()
+    }
+
+    activarSiPrecalentada() {
+      if (!this.precargada) return
+      this.precargada = false
+      this.activadaMs = Date.now()
+      this.marcarActividad()
+      logEvento("peoplecheck.voz_precalentamiento_activado", {
+        sesion: this.id,
+        ip_hash: this.ipHash,
+        espera_ms: this.inicioSesionMs
+          ? Math.max(0, this.activadaMs - this.inicioSesionMs)
+          : null,
+        transcurrido_ms: this.activadaMs - this.inicioMs,
+      })
     }
 
     async iniciar() {
@@ -406,6 +424,7 @@ function crearServidor() {
         return
       }
       if (mensaje.type === "session.input_audio.append") {
+        this.activarSiPrecalentada()
         const bytes = Math.floor((mensaje.audio.length * 3) / 4)
         this.audioBytes += bytes
         if (this.audioBytes > MAX_AUDIO_BYTES_POR_SESION) {
@@ -420,6 +439,7 @@ function crearServidor() {
         return
       }
       if (mensaje.type === "session.thinking.append") {
+        this.activarSiPrecalentada()
         this.ultimoThinking = mensaje.content.slice(0, MAX_TEXTO_PENSADO)
         this.marcarActividad()
         this.enviarUpstream({
@@ -471,10 +491,12 @@ function crearServidor() {
             modo: this.usandoDelegacion ? "delegacion" : "contexto_completo",
             contexto_huella: this.contextoHuella ?? undefined,
             contexto_chars: this.contextoChars,
+            precalentamiento: this.precalentamiento,
           })
           return
         }
         case "session.input_transcript.delta": {
+          if (this.precargada) return
           this.marcarActividad()
           const delta = typeof evento.delta === "string" ? evento.delta : ""
           if (delta) {
@@ -489,6 +511,7 @@ function crearServidor() {
           return
         }
         case "session.output_transcript.delta": {
+          if (this.precargada) return
           this.marcarActividad()
           const delta = typeof evento.delta === "string" ? evento.delta : ""
           if (delta) {
@@ -502,6 +525,9 @@ function crearServidor() {
           return
         }
         case "session.output_audio.delta": {
+          // Mientras la sesión está precalentada y el usuario aún no toca el
+          // micrófono, no se reenvía el audio continuo de silencio de GPT-Live.
+          if (this.precargada) return
           const delta = typeof evento.delta === "string" ? evento.delta : ""
           if (delta) {
             this.enviarCliente({
@@ -770,6 +796,7 @@ function crearServidor() {
       if (this.finalizada || this.cerrando) return
       this.cerrando = true
       this.motivoCierre = motivo
+      this.onLiberarIp?.()
       this.detenerTemporizadores()
       this.abortController.abort()
       this.enviarCliente({ type: "voz.aviso", code: motivo })
@@ -788,6 +815,7 @@ function crearServidor() {
       if (!this.cerrando) {
         this.cerrando = true
         this.motivoCierre = "cliente_desconectado"
+        this.onLiberarIp?.()
         this.detenerTemporizadores()
         this.abortController.abort()
         if (this.enviarUpstream({ type: "session.close" })) {
@@ -879,6 +907,8 @@ function crearServidor() {
         delegaciones: this.delegaciones,
         audio_bytes: this.audioBytes,
         errores: this.errores,
+        precalentamiento: this.precalentamiento,
+        precalentamiento_activado: this.activadaMs !== null,
         presupuesto_dia_usd: Math.round(presupuestoHoy().gastoUsd * 1e6) / 1e6,
       })
 
@@ -985,15 +1015,24 @@ function crearServidor() {
 
     sesionesPorIp.set(ip, "reservando")
     sesionesActivas += 1
+    const precalentamiento = url.searchParams.get("prewarm") === "1"
     let reservada = true
     try {
       wss.handleUpgrade(req, socket, head, (cliente) => {
         reservada = false
-        const sesion = new SesionVoz({ cliente, ip, config })
+        const sesion = new SesionVoz({
+          cliente,
+          ip,
+          config,
+          precalentamiento,
+        })
         sesion.onEnd = () => {
           if (sesionesPorIp.get(ip) === sesion) sesionesPorIp.delete(ip)
           sesiones.delete(sesion)
           sesionesActivas = Math.max(0, sesionesActivas - 1)
+        }
+        sesion.onLiberarIp = () => {
+          if (sesionesPorIp.get(ip) === sesion) sesionesPorIp.delete(ip)
         }
         sesionesPorIp.set(ip, sesion)
         sesiones.add(sesion)

@@ -28,8 +28,8 @@ interface ConfigVoz {
 
 interface SesionVozLocal {
   ws: WebSocket
-  stream: MediaStream
-  audioCtx: AudioContext
+  stream: MediaStream | null
+  audioCtx: AudioContext | null
   sourceNode?: MediaStreamAudioSourceNode
   workletNode?: AudioWorkletNode
   scriptNode?: ScriptProcessorNode
@@ -38,6 +38,7 @@ interface SesionVozLocal {
   fuentes: Set<AudioBufferSourceNode>
   nextPlayTime: number
   started: boolean
+  activada: boolean
   detenida: boolean
   timerHabla: number | null
   timerTurno: number | null
@@ -47,6 +48,7 @@ const CLAVE_TOKEN = "peoplecheck:voz-token"
 const TOKEN_VIGENCIA_MS = 7 * 24 * 60 * 60 * 1000
 const TOKEN_RE = /^[A-Za-z0-9._~-]{6,200}$/
 const CHUNK_MUESTRAS = 2400
+const ENFRIAMIENTO_PRECALENTAMIENTO_MS = 5_000
 
 const WORKLET_CODE = `
 class PeopleCheckPcmCapture extends AudioWorkletProcessor {
@@ -163,6 +165,20 @@ function crearAudioContext(): AudioContext {
   }
 }
 
+function marcarSesionActivada(sesion: SesionVozLocal) {
+  sesion.activada = true
+}
+
+function adjuntarCapturaAudio(
+  sesion: SesionVozLocal,
+  stream: MediaStream,
+  audioCtx: AudioContext
+) {
+  sesion.stream = stream
+  sesion.audioCtx = audioCtx
+  sesion.nextPlayTime = 0
+}
+
 function limpiarAudioSesion(sesion: SesionVozLocal) {
   if (sesion.detenida) return
   sesion.detenida = true
@@ -211,19 +227,23 @@ function limpiarAudioSesion(sesion: SesionVozLocal) {
   }
   sesion.fuentes.clear()
   try {
-    sesion.stream.getTracks().forEach((track) => track.stop())
+    sesion.stream?.getTracks().forEach((track) => track.stop())
   } catch {
     // nada
   }
-  try {
-    void sesion.audioCtx.close()
-  } catch {
-    // nada
+  const audioCtx = sesion.audioCtx
+  if (audioCtx) {
+    try {
+      void audioCtx.close().catch(() => undefined)
+    } catch {
+      // nada
+    }
   }
 }
 
 export interface UseVozCelesteOptions {
   onTurno: (turno: TurnoVoz) => void
+  panelAbierto?: boolean
 }
 
 export interface UseVozCeleste {
@@ -235,12 +255,14 @@ export interface UseVozCeleste {
   errorVoz: string | null
   avisoVoz: string | null
   iniciar: () => Promise<void>
+  precalentar: () => void
   detener: () => void
   limpiarAvisos: () => void
 }
 
 export function useVozCeleste({
   onTurno,
+  panelAbierto = false,
 }: UseVozCelesteOptions): UseVozCeleste {
   const [config, setConfig] = useState<ConfigVoz | null>(null)
   const [token, setToken] = useState<string | null>(null)
@@ -256,6 +278,11 @@ export function useVozCeleste({
   const onTurnoRef = useRef(onTurno)
   const transcripcionRef = useRef("")
   const respuestaRef = useRef("")
+  const bloqueoPrecalentamientoHastaRef = useRef(0)
+  const activandoRef = useRef(false)
+
+  const disponible =
+    Boolean(config?.enabled) && (!config?.requiereToken || Boolean(token))
 
   useEffect(() => {
     onTurnoRef.current = onTurno
@@ -343,6 +370,8 @@ export function useVozCeleste({
   }, [])
 
   const reproducirAudio = useCallback((sesion: SesionVozLocal, base64: string): boolean => {
+    const audioCtx = sesion.audioCtx
+    if (!audioCtx) return false
     try {
       const binario = atob(base64)
       if (!binario.length) return false
@@ -361,12 +390,12 @@ export function useVozCeleste({
         if (abs > pico) pico = abs
         floats[i] = v / 32768
       }
-      const buffer = sesion.audioCtx.createBuffer(1, muestras, 24000)
+      const buffer = audioCtx.createBuffer(1, muestras, 24000)
       buffer.copyToChannel(floats, 0)
-      const fuente = sesion.audioCtx.createBufferSource()
+      const fuente = audioCtx.createBufferSource()
       fuente.buffer = buffer
-      fuente.connect(sesion.audioCtx.destination)
-      const inicio = Math.max(sesion.audioCtx.currentTime, sesion.nextPlayTime)
+      fuente.connect(audioCtx.destination)
+      const inicio = Math.max(audioCtx.currentTime, sesion.nextPlayTime)
       fuente.start(inicio)
       sesion.nextPlayTime = inicio + buffer.duration
       sesion.fuentes.add(fuente)
@@ -403,6 +432,7 @@ export function useVozCeleste({
 
   const programarFinHabla = useCallback(
     (sesion: SesionVozLocal) => {
+      if (!sesion.audioCtx) return
       if (sesion.timerHabla !== null) {
         window.clearTimeout(sesion.timerHabla)
       }
@@ -452,7 +482,9 @@ export function useVozCeleste({
       enviarAudio: (base64: string) => void
     ) => {
       const ctx = sesion.audioCtx
-      const source = ctx.createMediaStreamSource(sesion.stream)
+      const stream = sesion.stream
+      if (!ctx || !stream) throw new Error("sin_audio_context")
+      const source = ctx.createMediaStreamSource(stream)
       sesion.sourceNode = source
       let usandoWorklet = false
       if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
@@ -516,6 +548,23 @@ export function useVozCeleste({
     []
   )
 
+  const descartarSesionSilenciosa = useCallback(
+    (sesion: SesionVozLocal, opciones: { enfriar?: boolean } = {}) => {
+      if (sesionRef.current === sesion) sesionRef.current = null
+      limpiarAudioSesion(sesion)
+      if (opciones.enfriar !== false && !sesion.activada) {
+        bloqueoPrecalentamientoHastaRef.current =
+          Date.now() + ENFRIAMIENTO_PRECALENTAMIENTO_MS
+      }
+      try {
+        sesion.ws.close(1000, "precalentamiento")
+      } catch {
+        // nada
+      }
+    },
+    []
+  )
+
   const manejarMensaje = useCallback(
     (sesion: SesionVozLocal, texto: string) => {
       let evento: Record<string, unknown>
@@ -529,7 +578,16 @@ export function useVozCeleste({
       const tipo = typeof evento.type === "string" ? evento.type : ""
       if (tipo === "session.started") {
         sesion.started = true
-        setEstado("escuchando")
+        if (sesion.activada) setEstado("escuchando")
+        return
+      }
+      if (!sesion.activada) {
+        // Sesión precalentada en background: no mueve la UI ni contesta al
+        // usuario hasta que toque el micrófono. Si el relay la cierra o avisa
+        // algo, se descarta en silencio.
+        if (tipo === "voz.aviso" || tipo === "voz.error" || tipo === "voz.fin") {
+          descartarSesionSilenciosa(sesion, { enfriar: true })
+        }
         return
       }
       if (tipo === "session.input_transcript.delta") {
@@ -605,6 +663,7 @@ export function useVozCeleste({
       // voz.costo: no necesita UI.
     },
     [
+      descartarSesionSilenciosa,
       finalizarTurnoVoz,
       programarFinHabla,
       programarFinTurno,
@@ -633,59 +692,24 @@ export function useVozCeleste({
     []
   )
 
-  const iniciar = useCallback(async () => {
-    if (sesionRef.current) return
-    const cfg = config
-    if (!cfg?.enabled) {
-      setErrorVoz("La voz no está disponible en este momento. Puedes seguir escribiendo.")
-      return
-    }
-    if (cfg.requiereToken && !token) {
-      setErrorVoz("La voz requiere un enlace de piloto. Puedes seguir escribiendo.")
-      return
-    }
-    const intento = ++intentoRef.current
-    setActiva(true)
-    setEstado("conectando")
-    setErrorVoz(null)
-    setAvisoVoz(null)
-    setTranscripcion("")
-    setRespuestaVoz("")
-    transcripcionRef.current = ""
-    respuestaRef.current = ""
-
-    let stream: MediaStream | null = null
-    let audioCtx: AudioContext | null = null
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("sin_media")
-      }
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      })
-      if (intentoRef.current !== intento) {
-        stream.getTracks().forEach((track) => track.stop())
-        return
-      }
-      audioCtx = crearAudioContext()
-      await audioCtx.resume().catch(() => undefined)
-
+  const crearConexion = useCallback(
+    (precalentada: boolean): SesionVozLocal => {
+      const params = new URLSearchParams()
+      if (token) params.set("token", token)
+      if (precalentada) params.set("prewarm", "1")
+      const query = params.toString()
       const url = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/voz${
-        token ? `?token=${encodeURIComponent(token)}` : ""
+        query ? `?${query}` : ""
       }`
       const ws = new WebSocket(url)
       const sesion: SesionVozLocal = {
         ws,
-        stream,
-        audioCtx,
+        stream: null,
+        audioCtx: null,
         fuentes: new Set(),
         nextPlayTime: 0,
         started: false,
+        activada: !precalentada,
         detenida: false,
         timerHabla: null,
         timerTurno: null,
@@ -698,6 +722,10 @@ export function useVozCeleste({
       }
       ws.onerror = () => {
         if (sesionRef.current !== sesion) return
+        if (!sesion.activada) {
+          descartarSesionSilenciosa(sesion, { enfriar: true })
+          return
+        }
         finalizarPorFallo(
           sesion,
           "No pude conectar la voz. Revisa tu conexión o sigue escribiendo."
@@ -705,6 +733,10 @@ export function useVozCeleste({
       }
       ws.onclose = () => {
         if (sesionRef.current !== sesion) return
+        if (!sesion.activada) {
+          descartarSesionSilenciosa(sesion, { enfriar: true })
+          return
+        }
         finalizarTurnoVoz(sesion)
         sesionRef.current = null
         limpiarAudioSesion(sesion)
@@ -715,31 +747,157 @@ export function useVozCeleste({
         transcripcionRef.current = ""
         respuestaRef.current = ""
       }
+      return sesion
+    },
+    [
+      token,
+      manejarMensaje,
+      finalizarPorFallo,
+      finalizarTurnoVoz,
+      descartarSesionSilenciosa,
+    ]
+  )
 
-      await configurarCaptura(sesion, (base64) => {
-        if (sesionRef.current !== sesion) return
-        if (!sesion.started || sesion.detenida) return
-        if (sesion.ws.readyState !== WebSocket.OPEN) return
+  const iniciar = useCallback(async () => {
+    const cfg = config
+    const actual = sesionRef.current
+    if (activandoRef.current) return
+    if (actual?.activada && !actual.detenida) return
+    if (!cfg?.enabled) {
+      setErrorVoz("La voz no está disponible en este momento. Puedes seguir escribiendo.")
+      return
+    }
+    if (cfg.requiereToken && !token) {
+      setErrorVoz("La voz requiere un enlace de piloto. Puedes seguir escribiendo.")
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorVoz("No pude iniciar la voz. Puedes seguir escribiendo.")
+      return
+    }
+    activandoRef.current = true
+    const intento = ++intentoRef.current
+    setActiva(true)
+    setEstado("conectando")
+    setErrorVoz(null)
+    setAvisoVoz(null)
+    setTranscripcion("")
+    setRespuestaVoz("")
+    transcripcionRef.current = ""
+    respuestaRef.current = ""
+
+    let sesion: SesionVozLocal | null = null
+    if (
+      actual &&
+      !actual.detenida &&
+      (actual.ws.readyState === WebSocket.CONNECTING ||
+        actual.ws.readyState === WebSocket.OPEN)
+    ) {
+      // Reutiliza la conexión precalentada en background: solo falta pedir el
+      // micrófono y empezar a mandar audio, sin repetir el handshake con Celeste.
+      sesion = actual
+    } else {
+      if (actual) {
+        if (sesionRef.current === actual) sesionRef.current = null
+        limpiarAudioSesion(actual)
         try {
-          sesion.ws.send(
+          actual.ws.close(1000, "reemplazada")
+        } catch {
+          // nada
+        }
+      }
+      try {
+        sesion = crearConexion(false)
+      } catch {
+        activandoRef.current = false
+        setActiva(false)
+        setEstado("error")
+        setErrorVoz("No pude iniciar la voz. Puedes seguir escribiendo.")
+        return
+      }
+    }
+
+    let stream: MediaStream | null = null
+    let audioCtx: AudioContext | null = null
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      })
+      if (intentoRef.current !== intento) {
+        stream.getTracks().forEach((track) => track.stop())
+        activandoRef.current = false
+        return
+      }
+      audioCtx = crearAudioContext()
+      await audioCtx.resume().catch(() => undefined)
+      if (intentoRef.current !== intento) {
+        stream.getTracks().forEach((track) => track.stop())
+        void audioCtx.close().catch(() => undefined)
+        activandoRef.current = false
+        return
+      }
+
+      // La sesión precalentada pudo morir mientras se concedía el micrófono.
+      if (
+        sesionRef.current !== sesion ||
+        sesion.detenida ||
+        (sesion.ws.readyState !== WebSocket.CONNECTING &&
+          sesion.ws.readyState !== WebSocket.OPEN)
+      ) {
+        if (sesion && sesionRef.current === sesion) {
+          sesionRef.current = null
+          limpiarAudioSesion(sesion)
+          try {
+            sesion.ws.close(1000, "reemplazada")
+          } catch {
+            // nada
+          }
+        }
+        sesion = crearConexion(false)
+      }
+
+      if (!sesion) throw new Error("sin_sesion")
+      if (!sesion.activada) marcarSesionActivada(sesion)
+      const sesionActiva = sesion
+      adjuntarCapturaAudio(sesionActiva, stream, audioCtx)
+      await configurarCaptura(sesionActiva, (base64) => {
+        if (sesionRef.current !== sesionActiva) return
+        if (!sesionActiva.started || sesionActiva.detenida) return
+        if (sesionActiva.ws.readyState !== WebSocket.OPEN) return
+        try {
+          sesionActiva.ws.send(
             JSON.stringify({ type: "session.input_audio.append", audio: base64 })
           )
         } catch {
           // un fallo de envío no rompe la sesión; el onerror/onclose cierran
         }
       })
+      if (
+        sesionRef.current === sesionActiva &&
+        !sesionActiva.detenida &&
+        sesionActiva.started
+      ) {
+        setEstado((previo) => (previo === "conectando" ? "escuchando" : previo))
+      }
+      activandoRef.current = false
     } catch (error) {
       if (intentoRef.current !== intento) {
         stream?.getTracks().forEach((track) => track.stop())
         if (audioCtx) void audioCtx.close().catch(() => undefined)
+        activandoRef.current = false
         return
       }
-      const sesion = sesionRef.current
-      if (sesion) {
+      const sesionActual = sesionRef.current
+      if (sesionActual) {
         sesionRef.current = null
-        limpiarAudioSesion(sesion)
+        limpiarAudioSesion(sesionActual)
         try {
-          sesion.ws.close()
+          sesionActual.ws.close()
         } catch {
           // nada
         }
@@ -760,10 +918,12 @@ export function useVozCeleste({
       setRespuestaVoz("")
       transcripcionRef.current = ""
       respuestaRef.current = ""
+      activandoRef.current = false
     }
-  }, [config, token, configurarCaptura, finalizarPorFallo, finalizarTurnoVoz, manejarMensaje])
+  }, [config, token, crearConexion, configurarCaptura])
 
   const detener = useCallback(() => {
+    activandoRef.current = false
     intentoRef.current += 1
     const sesion = sesionRef.current
     if (!sesion) {
@@ -771,6 +931,16 @@ export function useVozCeleste({
       setEstado("inactivo")
       setTranscripcion("")
       setRespuestaVoz("")
+      return
+    }
+    if (!sesion.activada) {
+      descartarSesionSilenciosa(sesion, { enfriar: false })
+      setActiva(false)
+      setEstado("inactivo")
+      setTranscripcion("")
+      setRespuestaVoz("")
+      transcripcionRef.current = ""
+      respuestaRef.current = ""
       return
     }
     sesionRef.current = null
@@ -796,10 +966,81 @@ export function useVozCeleste({
         // nada
       }
     }, 180)
-  }, [finalizarTurnoVoz])
+  }, [descartarSesionSilenciosa, finalizarTurnoVoz])
+
+  const precalentar = useCallback(() => {
+    if (!disponible) return
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return
+    }
+    const actual = sesionRef.current
+    if (
+      actual &&
+      !actual.detenida &&
+      (actual.ws.readyState === WebSocket.CONNECTING ||
+        actual.ws.readyState === WebSocket.OPEN)
+    ) {
+      return
+    }
+    if (actual) {
+      if (sesionRef.current === actual) sesionRef.current = null
+      limpiarAudioSesion(actual)
+    }
+    if (Date.now() < bloqueoPrecalentamientoHastaRef.current) return
+    try {
+      crearConexion(true)
+    } catch {
+      bloqueoPrecalentamientoHastaRef.current =
+        Date.now() + ENFRIAMIENTO_PRECALENTAMIENTO_MS
+    }
+  }, [disponible, crearConexion])
+
+  // Con token de piloto la conexión se calienta en background al cargar el
+  // sitio; sin token (voz pública), solo al abrir el panel del chat.
+  const quierePrecalentar = disponible && (Boolean(token) || panelAbierto)
+
+  useEffect(() => {
+    if (!quierePrecalentar) {
+      const sesion = sesionRef.current
+      if (sesion && !sesion.activada && !sesion.detenida) {
+        descartarSesionSilenciosa(sesion, { enfriar: false })
+      }
+      return
+    }
+    precalentar()
+  }, [quierePrecalentar, precalentar, descartarSesionSilenciosa])
+
+  useEffect(() => {
+    const alCambiarVisibilidad = () => {
+      if (document.visibilityState === "hidden") {
+        const sesion = sesionRef.current
+        if (sesion && !sesion.activada && !sesion.detenida) {
+          descartarSesionSilenciosa(sesion, { enfriar: false })
+        }
+        return
+      }
+      if (quierePrecalentar) precalentar()
+    }
+    const alOcultarPagina = () => {
+      const sesion = sesionRef.current
+      if (sesion && !sesion.activada && !sesion.detenida) {
+        descartarSesionSilenciosa(sesion, { enfriar: false })
+      }
+    }
+    document.addEventListener("visibilitychange", alCambiarVisibilidad)
+    window.addEventListener("pagehide", alOcultarPagina)
+    return () => {
+      document.removeEventListener("visibilitychange", alCambiarVisibilidad)
+      window.removeEventListener("pagehide", alOcultarPagina)
+    }
+  }, [quierePrecalentar, precalentar, descartarSesionSilenciosa])
 
   useEffect(() => {
     return () => {
+      activandoRef.current = false
       intentoRef.current += 1
       const sesion = sesionRef.current
       sesionRef.current = null
@@ -825,10 +1066,7 @@ export function useVozCeleste({
     setAvisoVoz(null)
   }, [])
 
-  const disponible =
-    Boolean(config?.enabled) && (!config?.requiereToken || Boolean(token))
-
-    return {
+  return {
     disponible,
     activa,
     estado,
@@ -837,6 +1075,7 @@ export function useVozCeleste({
     errorVoz,
     avisoVoz,
     iniciar,
+    precalentar,
     detener,
     limpiarAvisos,
   }

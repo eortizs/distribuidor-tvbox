@@ -166,9 +166,10 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
     errorVoz,
     avisoVoz,
     iniciar: iniciarVoz,
+    precalentar: precalentarVoz,
     detener: detenerVoz,
     limpiarAvisos: limpiarAvisosVoz,
-  } = useVozCeleste({ onTurno: alRecibirTurnoVoz })
+  } = useVozCeleste({ onTurno: alRecibirTurnoVoz, panelAbierto: abierto })
 
   useEffect(() => {
     if (!abierto) return
@@ -320,7 +321,8 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
 
   function cambiarAbierto(abiertoNuevo: boolean) {
     setAbierto(abiertoNuevo)
-    if (!abiertoNuevo) detenerVoz()
+    if (abiertoNuevo) precalentarVoz()
+    else detenerVoz()
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -339,6 +341,7 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
       <Dialog.Trigger
         aria-label="Abrir chat con Celeste, asistente automática de PeopleCheck"
         data-peoplecheck-chat-trigger
+        onPointerDown={() => precalentarVoz()}
         className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex h-14 items-center justify-center gap-2 rounded-full bg-[#13222C] px-4 text-[#4DB8E6] shadow-[0_18px_40px_-12px_rgba(19,34,44,0.65)] ring-1 ring-white/10 transition-colors hover:bg-[#0B141A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C77AC] sm:px-5"
       >
         <MessageCircleIcon aria-hidden="true" className="size-6 shrink-0" />
@@ -571,6 +574,9 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
                         ? "Detener voz de Celeste"
                         : "Hablar con Celeste"
                     }
+                    onPointerDown={() => {
+                      if (!vozActiva) precalentarVoz()
+                    }}
                     onClick={() => (vozActiva ? detenerVoz() : void iniciarVoz())}
                     className={`inline-flex size-11 shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C77AC] ${
                       vozActiva

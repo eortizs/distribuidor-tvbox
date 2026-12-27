@@ -51,10 +51,11 @@ function ok(nombre, detalle = "") {
   console.log(`PASS  ${nombre}${detalle ? ` — ${detalle}` : ""}`)
 }
 
-function urlConToken(tok) {
+function urlConToken(tok, opciones = {}) {
   if (!tok) return relayUrl
   const u = new URL(relayUrl)
   u.searchParams.set("token", tok)
+  if (opciones.precalentamiento) u.searchParams.set("prewarm", "1")
   return u.toString()
 }
 
@@ -86,9 +87,9 @@ function intentarRechazo(tok, headers) {
   })
 }
 
-function conectar(ip) {
+function conectar(ip, opciones = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(urlConToken(token), {
+    const ws = new WebSocket(urlConToken(token, opciones), {
       headers: { Origin: ORIGIN, "cf-connecting-ip": ip },
       handshakeTimeout: 10_000,
     })
@@ -193,10 +194,20 @@ async function main() {
   assert.equal(s403, 403, `esperado 403, recibido ${s403}`)
   ok("403 con origen ajeno", String(s403))
 
-  // 3) Sesión válida + 429 por segunda sesión de la misma IP
-  const sesion = await conectar(`${ipBase}.1`)
+  // 3) Sesión válida precalentada + 429 por segunda sesión de la misma IP
+  const sesion = await conectar(`${ipBase}.1`, { precalentamiento: true })
   await sesion.esperar((e) => e.type === "session.started", 20_000, "session.started")
-  ok("session.started recibido")
+  ok("session.started recibido (conexión precalentada)")
+
+  // Mientras la sesión está precalentada (sin audio del usuario), el relay no
+  // debe reenviar el audio continuo de silencio de GPT-Live.
+  await new Promise((r) => setTimeout(r, 700))
+  assert.equal(
+    sesion.eventos.some((e) => e.type === "session.output_audio.delta"),
+    false,
+    "no debe reenviar audio antes de que el usuario active la voz"
+  )
+  ok("precalentamiento no reenvía audio antes de activarse")
 
   const s429 = await intentarRechazo(token, {
     Origin: ORIGIN,
