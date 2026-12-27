@@ -1,6 +1,8 @@
+import { BLOG_POSTS } from "@/data/blog-posts"
 import {
   PEOPLECHAT_MAX_TOKENS,
   PEOPLECHAT_OPENROUTER_URL,
+  blogPostATexto,
   construirEstadoVigencia,
   datosConocimientoActuales,
   formatearFechaCdmx,
@@ -8,8 +10,10 @@ import {
   type MensajeChat,
 } from "@/lib/peoplecheck-chat"
 import {
+  VOZ_CONTEXTO_SESION_MAX_CHARS,
   VOZ_MAX_PREGUNTA_CHARS,
   construirContextoVoz,
+  construirContextoVozSesion,
   construirPromptVoz,
   detectarCotizacion,
   elegirGuia,
@@ -18,6 +22,7 @@ import {
   textoRespaldoVoz,
   validarRespuestaVoz,
 } from "@/lib/peoplecheck-voz"
+import { esBlogPostSlugValido } from "@/lib/peoplecheck-site"
 import { AppError } from "@/server/umejson/types"
 
 import { obtenerContextoVigente, obtenerRecorteEnVivoVoz } from "./conocimiento"
@@ -82,6 +87,66 @@ export async function obtenerContextoVozCompleto(): Promise<ContextoVozCompleto>
     actualizadoEn: contexto.actualizadoEn,
     fuente: contexto.fuente,
     paginasEnVivo: contexto.paginasEnVivo,
+  }
+}
+
+export interface ContextoVozSesionPanel {
+  texto: string
+  huella: string
+  actualizadoEn: string
+  fuente: "sitio+estructura" | "solo_estructura"
+  paginasEnVivo: number
+  recortado: boolean
+}
+
+export const VOZ_CONTEXTO_SESION_TOPE = VOZ_CONTEXTO_SESION_MAX_CHARS
+
+/**
+ * Contexto REDUCIDO para la sesión de voz (~10–12k chars): Tabla Oficial con
+ * fórmula y ejemplos, notas de precios, promo, rutas y el ÍNDICE de guías (sin
+ * cuerpos — el detalle se pide bajo demanda con la herramienta
+ * `consultar_guia`). Combina el builder puro con el recorte en vivo de `/` y
+ * `/pricing` (tope 1,000 chars c/u) de la caché de `conocimiento.ts`.
+ */
+export async function obtenerContextoVozReducido(): Promise<ContextoVozSesionPanel> {
+  const datos = datosConocimientoActuales()
+  const recorte = await obtenerRecorteEnVivoVoz(1000)
+  const contexto = construirContextoVozSesion(datos, {
+    textoEnVivo: recorte?.texto ?? null,
+  })
+  return {
+    texto: contexto.texto,
+    huella: contexto.huella,
+    actualizadoEn: formatearFechaCdmx(new Date()),
+    fuente: recorte ? "sitio+estructura" : "solo_estructura",
+    paginasEnVivo: recorte?.paginas ?? 0,
+    recortado: contexto.recortado,
+  }
+}
+
+export interface GuiaVozPanel {
+  slug: string
+  titulo: string
+  categoria: string
+  texto: string
+}
+
+/**
+ * Texto completo de una guía del blog para la herramienta `consultar_guia` de
+ * la voz. Valida la forma del slug y su existencia contra `BLOG_POSTS`; null
+ * si no existe (la ruta responde 404 sin oráculo).
+ */
+export function obtenerTextoGuiaVoz(slug: unknown): GuiaVozPanel | null {
+  if (typeof slug !== "string") return null
+  const normalizado = slug.trim().toLowerCase()
+  if (!esBlogPostSlugValido(normalizado)) return null
+  const post = BLOG_POSTS.find((candidato) => candidato.slug === normalizado)
+  if (!post) return null
+  return {
+    slug: post.slug,
+    titulo: post.titulo,
+    categoria: post.categoria,
+    texto: blogPostATexto(post),
   }
 }
 

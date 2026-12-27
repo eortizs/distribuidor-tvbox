@@ -9,6 +9,8 @@ export const BLOG_CATEGORIAS = [
   "Legal y LFT",
   "Contabilidad y Nómina",
   "Operación PyME",
+  "Seguridad y Control",
+  "Casos de Uso",
 ] as const
 
 export type BlogCategoria = (typeof BLOG_CATEGORIAS)[number]
@@ -670,6 +672,276 @@ export const BLOG_POSTS: BlogPost[] = [
         tipo: "parrafo",
         texto:
           "Deja atrás las libretas y los relojes costosos antes de que inicien las revisiones de 2027. Calcula cuánto pagarías por tu plantilla actual y elige el plan que mejor se adapte a tu operación en peoplecheck.app.",
+      },
+    ],
+  },
+  {
+    slug: "por-que-beacon-ble-supera-qr-geocerca-gps-control-asistencia",
+    titulo:
+      "Por qué el Beacon BLE supera al código QR y a la geocerca GPS para evitar el robo de tiempo en tu negocio",
+    subtitulo:
+      "Las apps que solo usan QR o geocerca GPS dejan abierta la puerta al robo de tiempo y al Fake GPS. Así cierra esas brechas la proximidad Bluetooth (BLE) con respaldo offline.",
+    seoTitulo: "Por qué un Beacon BLE supera al QR y al GPS para asistencia",
+    seoDescripcion:
+      "Descubre cómo evitar el robo de tiempo, el Fake GPS y las fotos de códigos QR en tu negocio utilizando proximidad Bluetooth (BLE) con respaldo offline.",
+    categoria: "Seguridad y Control",
+    tiempoLectura: "4 min",
+    fechaIso: "2026-12-27",
+    autor: "Especialista en Seguridad y Control",
+    autorRol: "Consultor(a) Aliado(a) · Seguridad y Control de Asistencia México",
+    autorBio:
+      "Especialista en prevención de fraudes en el registro de asistencia y seguridad operativa para PyMEs en México. Asesor(a) en implementación de control de asistencia con verificación de presencia física, operación offline y cumplimiento laboral.",
+    cuerpo: [
+      {
+        tipo: "parrafo",
+        texto:
+          "Digitalizar el control de asistencia es uno de los pasos más urgentes para cualquier empresa en México de cara a la jornada de 46 horas de 2027. Sin embargo, muchos dueños de negocio dan el salto a aplicaciones móviles que prometen control total usando únicamente geocercas GPS o códigos QR impresos, solo para descubrir meses después que el «robo de tiempo» sigue ocurriendo frente a sus ojos.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Cuando un sistema de asistencia es fácil de burlar, no solo pierdes horas pagadas que no se trabajaron: también debilitas la validez de tus bitácoras ante una revisión de la STPS o una demanda laboral.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Aquí te explicamos por qué las soluciones basadas solo en QR o GPS tienen fallas críticas en la operación diaria y cómo la tecnología de proximidad por Beacon BLE cierra esas brechas por completo.",
+      },
+      {
+        tipo: "h2",
+        texto: "1. El problema del código QR: se comparte en segundos por WhatsApp",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Pegar un código QR en el mostrador o en la pared parece la solución más económica para que tu equipo registre su entrada con la cámara del celular. En la práctica, tiene tres debilidades graves:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**La trampa de la foto:** Basta con que un empleado que ya llegó al local le tome una foto al QR y la envíe por WhatsApp al compañero que viene retrasado en el transporte para que este registre su entrada a tiempo desde kilómetros de distancia.",
+          "**Desgaste en ambientes reales:** En cocinas, talleres mecánicos, bodegas o mostradores con mucho flujo, los códigos impresos se mojan, se manchan de grasa, se despegan o pierden contraste con el reflejo de la luz, impidiendo que la cámara los lea.",
+          "**Filas en hora pico:** Cuando 15 personas entran al mismo turno, se forma un cuello de botella frente al mismo letrero esperando turno para enfocar la pantalla.",
+        ],
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "**Cómo lo resuelve el Beacon BLE:** Un beacon es un pequeño transmisor inalámbrico encriptado del tamaño de una moneda gruesa. No tiene nada visible que fotografiar ni escanear: el celular del trabajador debe estar físicamente dentro del rango de señal Bluetooth del local para habilitar el botón de entrada, permitiendo que todos registren al mismo tiempo al cruzar la puerta.",
+      },
+      {
+        tipo: "h2",
+        texto:
+          "2. El problema de la geocerca GPS: fácil de engañar y poco precisa bajo techo",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Las aplicaciones que dependen exclusivamente de la ubicación satelital (GPS) funcionan bien en espacios abiertos, pero fallan exactamente donde opera tu personal: dentro de un inmueble.",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Vulnerabilidad ante apps de Fake GPS:** Hoy existen decenas de aplicaciones gratuitas que cualquier usuario descarga en segundos para falsificar su ubicación en el mapa. Un empleado puede simular que ya está parado en la puerta de tu negocio mientras sigue en su casa.",
+          "**Márgenes de error en interiores:** Cuando un local tiene techo de concreto, lámina o está dentro de una plaza comercial, la señal satelital rebota y pierde exactitud. El sistema puede ubicar al trabajador con un margen de error de hasta 80 metros, permitiéndole checar desde el estacionamiento, la calle o el local vecino.",
+          "**Bloqueos por falta de internet:** Si se cae el Wi-Fi de tu sucursal o el empleado se quedó sin datos móviles al final de la quincena, una app de puro GPS se congela y no permite registrar la asistencia.",
+        ],
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "**Cómo lo resuelve el Beacon BLE:** En PeopleCheck Pro combinamos un doble candado antifraude. El sistema exige que el teléfono valide tanto su ubicación GPS como la cercanía física real al beacon mediante Bluetooth de baja energía (BLE). Además, como la comunicación con el beacon es local, funciona 100 % sin internet: la app valida la presencia, sella la hora con reloj certificado y sincroniza el registro en cuanto vuelve la conexión.",
+      },
+      {
+        tipo: "h2",
+        texto: "3. El mito del mantenimiento y la privacidad del equipo",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Muchos dueños dudan en incorporar dispositivos físicos por temor a instalaciones complicadas o quejas del personal. En realidad, los beacons industriales modernos (como el Teltonika EYE Beacon que integramos en PeopleCheck Pro) están diseñados para olvidarse de ellos:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Instalación invisible en 10 segundos:** No requiere cables, enchufes ni perforaciones. Se coloca oculto debajo de un mostrador, detrás de un estante o en el techo, y su carcasa resiste agua y polvo (certificación IP67).",
+          "**Batería de larga duración:** Funciona durante años sin necesidad de recargarse.",
+          "**Cero impacto en el celular del empleado:** Utiliza tecnología Bluetooth Low Energy (la misma de los audífonos inalámbricos) y no rastrea al trabajador fuera de su horario ni de la sucursal; únicamente confirma que está presente en el momento exacto en que presiona «Entrada» o «Salida».",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto: "Comparativa: ¿Qué tan blindado está tu registro hoy?",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Resistencia a trampas:** Código QR impreso: baja (se envía por foto) · App solo con geocerca GPS: baja (vulnerable a Fake GPS) · PeopleCheck Pro (GPS + Beacon BLE): máxima (exige presencia física real).",
+          "**Precisión dentro del local:** Código QR impreso: depende de la cámara y la luz · App solo con geocerca GPS: baja (falla bajo techo o plazas) · PeopleCheck Pro: exacta (delimita el interior del negocio).",
+          "**Registro sin internet:** Código QR impreso: no funciona sin red · App solo con geocerca GPS: no funciona sin datos ni Wi-Fi · PeopleCheck Pro: modo Offline nativo con sincronización.",
+          "**Control multisucursal:** Código QR impreso: fácil de confundir códigos · App solo con geocerca GPS: imprecisa en locales cercanos · PeopleCheck Pro: identificador único por cada sucursal.",
+        ],
+      },
+      { tipo: "cta" },
+      {
+        tipo: "h2",
+        texto: "Da el salto a un control de asistencia sin fugas",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Si tienes más de 10 empleados, varias sucursales o zonas con mala señal de internet, depender de un QR o del GPS tradicional deja abierta la puerta a registros falsos y reportes incompletos.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Con PeopleCheck Pro obtienes doble candado antifraude, operación offline y reportes auditables en .PDF, .CSV y .JSON listos para cualquier revisión de la LFT, desde $349 MXN/mes (y con tu Teltonika EYE Beacon incluido sin costo en planes anuales o equipos de 20 o más personas).",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Conoce cómo funciona PeopleCheck Pro y cotiza tu equipo en peoplecheck.app/pro.",
+      },
+    ],
+  },
+  {
+    slug: "control-asistencia-guardias-seguridad-privada-beacon-ble",
+    titulo:
+      "Caso de uso: Cómo una empresa de seguridad privada controla 45 guardias en 12 casetas sin instalar cables ni relojes",
+    subtitulo:
+      "Vigilancia intramuros en fraccionamientos, bodegas y plazas: así controla 45 elementos en 12 casetas con beacons BLE, modo offline y reportes auditables para la LFT 2027.",
+    seoTitulo: "Control de asistencia para guardias con Beacons BLE",
+    seoDescripcion:
+      "Caso real: cómo una empresa de seguridad privada elimina el abandono de puesto, las fotos falsas por WhatsApp y la falta de señal con PeopleCheck Pro.",
+    categoria: "Casos de Uso",
+    tiempoLectura: "4 min",
+    fechaIso: "2026-12-27",
+    autor: "Especialista en Seguridad Privada",
+    autorRol: "Consultor(a) Aliado(a) · Seguridad Privada y Operación en Campo México",
+    autorBio:
+      "Especialista en operación de empresas de seguridad privada y vigilancia intramuros en México. Asesor(a) en control de asistencia para guardias en campo, prevención de abandono de puesto y cumplimiento documental ante la LFT 2027.",
+    cuerpo: [
+      {
+        tipo: "parrafo",
+        texto:
+          "En las empresas de seguridad privada y vigilancia intramuros, la rentabilidad y la reputación del negocio dependen de una sola cosa: que el guardia esté en su puesto a la hora exacta.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Sin embargo, controlar relevos de turnos de 12x12 o 24x24 horas en múltiples puntos —como fraccionamientos, bodegas industriales, plazas comerciales o terrenos en obra— suele convertirse en una pesadilla operativa para los supervisores.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "En este caso de uso analizamos cómo una empresa de seguridad privada con 45 elementos distribuidos en 12 servicios distintos reemplazó las llamadas de confirmación y los reportes por WhatsApp por un sistema auditado con PeopleCheck Pro.",
+      },
+      {
+        tipo: "h2",
+        texto:
+          "El problema: «Todo sin novedad» por WhatsApp, pero puestos descubiertos",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Antes de digitalizar su operación, la empresa enfrentaba cuatro fugas críticas cada semana:",
+      },
+      {
+        tipo: "lista",
+        ordenada: true,
+        items: [
+          "**Imposibilidad de instalar relojes biométricos:** Los clientes (condominios, parques industriales y comercios) no permiten perforar paredes, jalar cableado eléctrico ni conectar equipos a su red de Wi-Fi para controlar al personal externo de vigilancia.",
+          "**El engaño de la selfie y la ubicación:** Los guardias enviaban su ubicación y fotografía por WhatsApp al iniciar turno. Sin embargo, los supervisores detectaron casos donde el elemento tomaba la foto desde la esquina o usaba aplicaciones de Fake GPS para simular que ya había relevado a su compañero.",
+          "**Casetas sin señal o en sótanos:** Varios servicios estaban ubicados en estacionamientos subterráneos, naves industriales con techo de lámina o zonas periféricas con mala recepción móvil, impidiendo que las apps tradicionales de GPS registraran la entrada a tiempo.",
+          "**Fricción en el cálculo de turnos dobles y horas extra:** Al cierre de la quincena, reconstruir qué guardia cubrió un descanso o hizo un turno doble a partir de mensajes de chat tomaba más de 10 horas administrativas y generaba errores de nómina.",
+        ],
+      },
+      {
+        tipo: "h2",
+        texto:
+          "La solución: un Beacon BLE en cada caseta y modo offline en el celular",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "La empresa implementó PeopleCheck Pro colocando un Teltonika EYE Beacon en cada uno de sus 12 puntos de vigilancia y configurando la app nativa en los teléfonos de sus 45 guardias. Así transformaron su operación diaria en tres pasos:",
+      },
+      {
+        tipo: "h2",
+        texto: "1. Instalación invisible sin pedir permisos ni obras al cliente",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Cada beacon tiene el tamaño de una moneda gruesa, funciona con batería interna de larga duración y cuenta con certificación IP67 (resistente a lluvia, polvo y humedad). Los supervisores fijaron un beacon oculto dentro de cada caseta, pluma de acceso o cuarto de control en menos de un minuto, sin cables ni conexión eléctrica.",
+      },
+      {
+        tipo: "h2",
+        texto: "2. Relevo de turno con doble candado físico",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Al llegar a su servicio, el guardia abre la aplicación de PeopleCheck y presiona «Entrada». El sistema exige que se cumplan dos condiciones simultáneas:",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Confirmar la ubicación GPS del inmueble.**",
+          "**Detectar la señal Bluetooth encriptada del beacon asignado específicamente a esa caseta.**",
+        ],
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Si el guardia está en la calle, en el transporte o intentando usar Fake GPS desde su casa, el botón simplemente no valida el registro.",
+      },
+      {
+        tipo: "h2",
+        texto: "3. Registro garantizado en sótanos y zonas sin datos",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "En tres de las bodegas industriales donde no entra la señal celular, los guardias registran su entrada y salida sin problema gracias al modo offline nativo. La app valida la proximidad física con el beacon, sella la hora exacta con el reloj certificado del teléfono y sube la evidencia automáticamente en cuanto el guardia sale a una zona con señal.",
+      },
+      {
+        tipo: "h2",
+        texto: "Resultados obtenidos en los primeros 60 días",
+      },
+      {
+        tipo: "lista",
+        ordenada: false,
+        items: [
+          "**Cero abandono de puesto no detectado:** El centro de monitoreo visualiza en tiempo real qué casetas ya completaron su relevo y cuáles tienen retraso, permitiendo enviar un cubre-turnos antes de que el cliente reporte una queja.",
+          "**Ahorro de $75,000+ MXN en hardware:** Evitaron comprar, instalar y dar mantenimiento a 12 relojes biométricos de pared.",
+          "**Pre-nómina lista en 15 minutos:** Al final de la quincena, el área administrativa descarga la bitácora consolidada en .CSV y .PDF con las horas exactas trabajadas por guardia y por servicio, respaldando cada pago y cumpliendo con los requisitos de auditoría de la LFT 2027.",
+        ],
+      },
+      { tipo: "cta" },
+      {
+        tipo: "h2",
+        texto: "¿Gestionas guardias, promotores o personal en campo?",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Si tu equipo trabaja en distintos puntos de venta, casetas, obras o sucursales sin infraestructura propia, no necesitas gastar miles de pesos en relojes ni resignarte a reportes manuales.",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Con PeopleCheck Pro obtienes control físico por proximidad BLE, modo offline y reportes inalterables desde $349 MXN/mes (con beacons incluidos sin costo en contratos anuales o equipos de 20 o más elementos).",
+      },
+      {
+        tipo: "parrafo",
+        texto:
+          "Cotiza tu plantilla de seguridad o personal en campo en peoplecheck.app/pro.",
       },
     ],
   },

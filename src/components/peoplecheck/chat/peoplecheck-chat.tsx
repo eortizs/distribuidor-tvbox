@@ -176,12 +176,14 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
     errorVoz,
     avisoVoz,
     audioBloqueado: vozAudioBloqueado,
+    limiteAlcanzado: vozLimiteAlcanzado,
+    limiteIntervenciones: vozLimiteIntervenciones,
+    whatsappUrl: vozWhatsappUrl,
     iniciar: iniciarVoz,
-    precalentar: precalentarVoz,
     detener: detenerVoz,
     reanudarAudio: reanudarAudioVoz,
     limpiarAvisos: limpiarAvisosVoz,
-  } = useVozCeleste({ onTurno: alRecibirTurnoVoz, panelAbierto: abierto })
+  } = useVozCeleste({ onTurno: alRecibirTurnoVoz })
 
   useEffect(() => {
     if (!abierto) return
@@ -334,8 +336,7 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
 
   function cambiarAbierto(abiertoNuevo: boolean) {
     setAbierto(abiertoNuevo)
-    if (abiertoNuevo) precalentarVoz()
-    else detenerVoz()
+    if (!abiertoNuevo) detenerVoz()
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -354,7 +355,6 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
       <Dialog.Trigger
         aria-label="Abrir chat con Celeste, asistente automática de PeopleCheck"
         data-peoplecheck-chat-trigger
-        onPointerDown={() => precalentarVoz()}
         className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex h-14 items-center justify-center gap-2 rounded-full bg-[#13222C] px-4 text-[#4DB8E6] shadow-[0_18px_40px_-12px_rgba(19,34,44,0.65)] ring-1 ring-white/10 transition-colors hover:bg-[#0B141A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C77AC] sm:px-5"
       >
         <MessageCircleIcon aria-hidden="true" className="size-6 shrink-0" />
@@ -461,6 +461,34 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
                     />
                   )
                 )}
+
+                {vozLimiteAlcanzado ? (
+                  <div
+                    data-chat-limite
+                    role="status"
+                    className="mr-auto max-w-[93%] rounded-2xl rounded-bl-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm leading-relaxed text-amber-900"
+                  >
+                    <p>
+                      Alcanzaste el límite de respuestas por voz de hoy
+                      {typeof vozLimiteIntervenciones === "number"
+                        ? ` (${vozLimiteIntervenciones})`
+                        : ""}
+                      . Celeste sigue disponible aquí por texto, o puedes
+                      continuar con un asesor por WhatsApp.
+                    </p>
+                    {vozWhatsappUrl ? (
+                      <a
+                        href={vozWhatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-chat-whatsapp
+                        className="mt-2 inline-flex min-h-11 items-center rounded-full bg-[#13222C] px-4 text-sm font-bold text-white transition-colors hover:bg-[#0B141A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C77AC]"
+                      >
+                        Continuar por WhatsApp
+                      </a>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {vozTranscripcion.trim() ? (
                   <div
@@ -588,24 +616,33 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
                     data-chat-mic
                     data-voz-estado={vozEstado}
                     aria-pressed={vozActiva}
-                    aria-label={
-                      vozActiva
-                        ? "Detener voz de Celeste"
-                        : "Hablar con Celeste"
-                    }
+                    aria-disabled={vozLimiteAlcanzado || undefined}
+                    disabled={vozLimiteAlcanzado}
                     title={
-                      vozActiva
-                        ? "Detener voz de Celeste"
-                        : "Hablar con Celeste"
+                      vozLimiteAlcanzado
+                        ? "Alcanzaste el límite de voz por hoy; sigue disponible el chat por texto."
+                        : vozActiva
+                          ? "Detener voz de Celeste"
+                          : "Hablar con Celeste"
                     }
-                    onPointerDown={() => {
-                      if (!vozActiva) precalentarVoz()
+                    aria-label={
+                      vozLimiteAlcanzado
+                        ? "Límite de voz diario alcanzado"
+                        : vozActiva
+                          ? "Detener voz de Celeste"
+                          : "Hablar con Celeste"
+                    }
+                    onClick={() => {
+                      if (vozLimiteAlcanzado) return
+                      if (vozActiva) detenerVoz()
+                      else void iniciarVoz()
                     }}
-                    onClick={() => (vozActiva ? detenerVoz() : void iniciarVoz())}
                     className={`inline-flex size-11 shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C77AC] ${
-                      vozActiva
-                        ? "border-[#13222C] bg-[#13222C] text-[#4DB8E6] hover:bg-[#0B141A]"
-                        : "border-slate-300 bg-white text-[#13222C] hover:border-[#4DB8E6] hover:bg-[#4DB8E6]/10"
+                      vozLimiteAlcanzado
+                        ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                        : vozActiva
+                          ? "border-[#13222C] bg-[#13222C] text-[#4DB8E6] hover:bg-[#0B141A]"
+                          : "border-slate-300 bg-white text-[#13222C] hover:border-[#4DB8E6] hover:bg-[#4DB8E6]/10"
                     }`}
                   >
                     {vozActiva ? (

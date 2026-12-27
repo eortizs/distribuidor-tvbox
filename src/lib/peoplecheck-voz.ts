@@ -169,24 +169,9 @@ export interface ContextoVoz {
   recortado: boolean
 }
 
-/**
- * Contexto compacto para la voz: identidad, Tabla Oficial con fórmula, promo
- * vigente con condiciones, rutas, índice de páginas y de las guías, más el
- * cuerpo completo SOLO de la guía elegida y (si se entrega) el recorte en vivo
- * de `/pricing` y `/`. Tope duro de 6,000 caracteres y huella sha256.
- */
-export function construirContextoVoz(
-  datos: DatosConocimientoPeopleCheck,
-  options: OpcionesContextoVoz = {}
-): ContextoVoz {
+/** Bloque "## PLANES Y FÓRMULA OFICIAL" compartido por los dos builders. */
+function lineasPlanesVoz(datos: DatosConocimientoPeopleCheck): string[] {
   const lineas: string[] = []
-  const promo = datos.promo
-
-  lineas.push("# CONTEXTO VIGENTE DE PEOPLECHECK (para respuesta hablada)")
-  lineas.push(
-    "Eres Celeste, asistente automática de PeopleCheck (peoplecheck.app), el reloj checador para negocios en México que se registra por WhatsApp (PeopleCheck Lite) o con app Android + beacon de proximidad (PeopleCheck Pro). Hablas a nombre de PeopleCheck y la información que entregas es tuya y del servicio. Eres consultora experta, simpática y empática con los dueños de negocio, y te presentas como su aliada."
-  )
-  lineas.push("")
   lineas.push("## PLANES Y FÓRMULA OFICIAL")
   for (const plan of datos.planes) {
     lineas.push(
@@ -207,7 +192,12 @@ export function construirContextoVoz(
     `- Umbral del Teltonika EYE Beacon incluido sin costo: ${datos.beaconDesde}+ empleados (también en planes anuales).`
   )
   lineas.push("")
+  return lineas
+}
 
+/** Bloque "## PROMOCIÓN" compartido por los dos builders. */
+function lineasPromoVoz(promo: DatosConocimientoPeopleCheck["promo"]): string[] {
+  const lineas: string[] = []
   lineas.push("## PROMOCIÓN")
   if (promo.activa) {
     lineas.push("- Estado: ACTIVA y vigente.")
@@ -226,7 +216,12 @@ export function construirContextoVoz(
     )
   }
   lineas.push("")
+  return lineas
+}
 
+/** Bloque "## RUTAS LITE Y PRO" compartido por los dos builders. */
+function lineasRutasVoz(datos: DatosConocimientoPeopleCheck): string[] {
+  const lineas: string[] = []
   lineas.push("## RUTAS LITE Y PRO")
   for (const ruta of datos.rutas) {
     lineas.push(
@@ -234,6 +229,29 @@ export function construirContextoVoz(
     )
   }
   lineas.push("")
+  return lineas
+}
+
+/**
+ * Contexto compacto para la voz: identidad, Tabla Oficial con fórmula, promo
+ * vigente con condiciones, rutas, índice de páginas y de las guías, más el
+ * cuerpo completo SOLO de la guía elegida y (si se entrega) el recorte en vivo
+ * de `/pricing` y `/`. Tope duro de 6,000 caracteres y huella sha256.
+ */
+export function construirContextoVoz(
+  datos: DatosConocimientoPeopleCheck,
+  options: OpcionesContextoVoz = {}
+): ContextoVoz {
+  const lineas: string[] = []
+
+  lineas.push("# CONTEXTO VIGENTE DE PEOPLECHECK (para respuesta hablada)")
+  lineas.push(
+    "Eres Celeste, asistente automática de PeopleCheck (peoplecheck.app), el reloj checador para negocios en México que se registra por WhatsApp (PeopleCheck Lite) o con app Android + beacon de proximidad (PeopleCheck Pro). Hablas a nombre de PeopleCheck y la información que entregas es tuya y del servicio. Eres consultora experta, simpática y empática con los dueños de negocio, y te presentas como su aliada."
+  )
+  lineas.push("")
+  lineas.push(...lineasPlanesVoz(datos))
+  lineas.push(...lineasPromoVoz(datos.promo))
+  lineas.push(...lineasRutasVoz(datos))
 
   lineas.push("## PÁGINAS OFICIALES")
   lineas.push(
@@ -296,6 +314,89 @@ export function construirContextoVoz(
     texto,
     huella: huellaContextoVoz(texto),
     guiaSlug: guia?.slug ?? null,
+    recortado,
+  }
+}
+
+/** Tope duro del contexto de SESIÓN reducido de la voz (~10–12k chars). */
+export const VOZ_CONTEXTO_SESION_MAX_CHARS = 12_000
+
+export interface ContextoVozSesion {
+  texto: string
+  huella: string
+  recortado: boolean
+}
+
+export interface OpcionesContextoVozSesion {
+  /** Recorte en vivo de `/` y `/pricing` (texto plano ya extraído). */
+  textoEnVivo?: string | null
+}
+
+/**
+ * Contexto REDUCIDO para precargar en la sesión de voz: Tabla Oficial con
+ * fórmula y ejemplos, notas oficiales de precios, promo vigente, rutas y el
+ * ÍNDICE de las guías (título, slug, categoría, subtítulo y lista de H2 — SIN
+ * cuerpos). El cuerpo completo de una guía se pide bajo demanda con la
+ * herramienta `consultar_guia`. Tope duro de 12,000 caracteres con recorte por
+ * palabra y huella sha256.
+ */
+export function construirContextoVozSesion(
+  datos: DatosConocimientoPeopleCheck,
+  options: OpcionesContextoVozSesion = {}
+): ContextoVozSesion {
+  const lineas: string[] = []
+
+  lineas.push("# CONTEXTO VIGENTE DE PEOPLECHECK (para respuesta hablada)")
+  lineas.push(
+    "Eres Celeste, asistente automática de PeopleCheck (peoplecheck.app), el reloj checador para negocios en México que se registra por WhatsApp (PeopleCheck Lite) o con app Android + beacon de proximidad (PeopleCheck Pro). Hablas a nombre de PeopleCheck y la información que entregas es tuya y del servicio. Eres consultora experta, simpática y empática con los dueños de negocio, y te presentas como su aliada."
+  )
+  lineas.push("")
+  lineas.push(...lineasPlanesVoz(datos))
+  lineas.push(...lineasPromoVoz(datos.promo))
+  lineas.push(...lineasRutasVoz(datos))
+
+  lineas.push("## NOTAS OFICIALES DE PRECIOS (publicadas en /pricing)")
+  for (const nota of datos.notasPricing) {
+    lineas.push(`- ${nota}`)
+  }
+  lineas.push("")
+
+  lineas.push("## PÁGINAS OFICIALES")
+  lineas.push(
+    "- Inicio: / · Lite: /lite · Pro: /pro · Precios y Tabla Oficial: /pricing · Blog: /blog · Guías: /blog/<slug>."
+  )
+  lineas.push("")
+
+  lineas.push(
+    `## GUÍAS DEL BLOG (${datos.posts.length}) — el detalle de cada guía se consulta con la herramienta consultar_guia usando su slug`
+  )
+  for (const post of datos.posts) {
+    const h2s = post.cuerpo
+      .filter((bloque) => bloque.tipo === "h2")
+      .map((bloque) => bloque.texto)
+    lineas.push(`- ${post.slug} — ${post.titulo} (${post.categoria})`)
+    lineas.push(`  Subtítulo: ${post.subtitulo}`)
+    if (h2s.length > 0) {
+      lineas.push(`  Secciones: ${h2s.join(" · ")}`)
+    }
+  }
+
+  const base = lineas.join("\n").trim()
+  const vivoTexto = (options.textoEnVivo ?? "").trim()
+  const bloqueVivo = vivoTexto
+    ? `\n\n## RECORTE EN VIVO DE / Y /pricing\n${vivoTexto}`
+    : ""
+
+  let texto = `${base}${bloqueVivo}`
+  let recortado = false
+  if (texto.length > VOZ_CONTEXTO_SESION_MAX_CHARS) {
+    texto = recortarTexto(texto, VOZ_CONTEXTO_SESION_MAX_CHARS)
+    recortado = true
+  }
+
+  return {
+    texto,
+    huella: huellaContextoVoz(texto),
     recortado,
   }
 }
@@ -650,4 +751,54 @@ export function armarPregunta(
     .filter((valor) => valor.length > 0)
   if (partes.length === 0) return ""
   return partes.join(" ").slice(0, VOZ_MAX_PREGUNTA_CHARS).trim()
+}
+
+/* --------------------- Micrófono en dúplex mitad --------------------- */
+
+/**
+ * Silencio PCM16 24 kHz del tamaño del chunk estándar del capturador (2400
+ * muestras = 4800 bytes en cero). En base64 cada 3 bytes cero son "AAAA", así
+ * que el valor es la letra "A" repetida. Reemplaza al chunk de micrófono
+ * mientras Celeste suena, para que el upstream no reciba voz y su detector no
+ * cancele la respuesta a media frase.
+ */
+export const VOZ_SILENCIO_CHUNK_B64 = "A".repeat(6400)
+
+/** Pico absoluto (0-32767) de un tramo PCM16 little-endian en base64. -1 si no decodifica. */
+export function picoPcm16DeBase64(base64: string): number {
+  if (typeof base64 !== "string" || base64.length === 0) return -1
+  try {
+    const binario = atob(base64)
+    const n = Math.floor(binario.length / 2)
+    if (n < 1) return -1
+    let pico = 0
+    for (let i = 0; i < n; i++) {
+      let valor = (binario.charCodeAt(i * 2 + 1) << 8) | binario.charCodeAt(i * 2)
+      if (valor & 0x8000) valor -= 0x10000
+      const abs = valor < 0 ? -valor : valor
+      if (abs > pico) pico = abs
+    }
+    return pico
+  } catch {
+    return -1
+  }
+}
+
+/**
+ * Dúplex mitad del micrófono (orden del dueño, 2026-12-27: «cancela
+ * interrupciones» — Celeste SIEMPRE termina su párrafo): mientras Celeste
+ * está sonando en el altavoz, TODO el micrófono viaja como SILENCIO. Así el
+ * detector de voz del upstream jamás ve la respuesta en curso — ni por eco
+ * residual, ni por ruido externo, ni por una voz real — y no la cancela a
+ * media frase. Con Celeste callada el audio viaja SIEMPRE intacto (turnos
+ * normales). El relay aplica el mismo silencio en el servidor, así que la
+ * garantía existe aunque el navegador no haya recargado el bundle nuevo.
+ */
+export function chunkMicrofonoCompuerta(
+  base64: string,
+  celesteSuena: boolean
+): string {
+  if (!celesteSuena) return base64
+  if (typeof base64 !== "string" || base64.length === 0) return base64
+  return VOZ_SILENCIO_CHUNK_B64
 }

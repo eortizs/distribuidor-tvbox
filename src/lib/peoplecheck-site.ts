@@ -45,6 +45,8 @@ export const SALES_WA_TEXT = {
   pro: "Hola, quiero información de PeopleCheck Pro.",
   promoLite:
     "Hola, vi peoplecheck.app y quiero activar mi primer mes gratis de PeopleCheck Lite.",
+  /** Traspaso desde la voz: al llegar al tope de intervenciones de Celeste. */
+  voz: "Hola, estuve platicando con Celeste en peoplecheck.app y quiero continuar con un asesor.",
 } as const
 
 /**

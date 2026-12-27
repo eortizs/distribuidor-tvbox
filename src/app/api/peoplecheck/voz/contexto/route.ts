@@ -1,14 +1,20 @@
 import { NextResponse, connection, type NextRequest } from "next/server"
 
 import { errorResponse } from "@/server/http"
-import { obtenerContextoVozCompleto } from "@/server/peoplecheck/voz"
+import {
+  obtenerContextoVozCompleto,
+  obtenerContextoVozReducido,
+} from "@/server/peoplecheck/voz"
 import { secretoVozValido } from "@/server/peoplecheck/voz-secret"
 
 /*
  * GET /api/peoplecheck/voz/contexto — endpoint INTERNO (secreto compartido)
- * que llama el relay al abrir una sesión de voz para precargar en GPT-Live el
- * conocimiento vigente COMPLETO de peoplecheck.app y responder directo, sin
- * delegar ni decir «un momento» en cada turno. Nunca se expone al navegador.
+ * que llama el relay de voz al abrir una sesión para precargar en Celeste el
+ * conocimiento vigente y responder directo, sin delegar ni decir «un momento»
+ * en cada turno. `?modo=reducido` (default) entrega el contexto de sesión
+ * (~12k chars: precios, promo, rutas, notas e índice de guías — el cuerpo de
+ * cada guía se pide bajo demanda con la herramienta consultar_guia);
+ * `?modo=completo` queda SOLO para diagnóstico. Nunca se expone al navegador.
  */
 export async function GET(request: NextRequest) {
   await connection()
@@ -23,8 +29,13 @@ export async function GET(request: NextRequest) {
     )
   }
 
+  const modo = request.nextUrl.searchParams.get("modo") ?? "reducido"
+
   try {
-    const data = await obtenerContextoVozCompleto()
+    const data =
+      modo === "completo"
+        ? await obtenerContextoVozCompleto()
+        : await obtenerContextoVozReducido()
     return NextResponse.json(
       { ok: true, data },
       { headers: { "Cache-Control": "no-store" } }

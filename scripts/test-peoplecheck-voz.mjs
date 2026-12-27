@@ -14,14 +14,19 @@ const { register } = await import("node:module")
 register("./lib/ts-resolver.mjs", new URL(".", import.meta.url).href)
 
 const {
+  VOZ_CONTEXTO_SESION_MAX_CHARS,
   VOZ_MAX_CONTEXTO_CHARS,
   VOZ_MAX_PALABRAS,
+  VOZ_SILENCIO_CHUNK_B64,
   armarPregunta,
+  chunkMicrofonoCompuerta,
   construirContextoVoz,
+  construirContextoVozSesion,
   construirPromptVoz,
   detectarCotizacion,
   elegirGuia,
   fraseCotizacion,
+  picoPcm16DeBase64,
   textoCorreccionVoz,
   textoRespaldoVoz,
   validarRespuestaVoz,
@@ -33,21 +38,37 @@ const { calcularMensualidadMxn, PLANES_PEOPLECHECK } = await import(
   "../src/lib/peoplecheck-site.ts"
 )
 const { BLOG_POSTS } = await import("../src/data/blog-posts.ts")
-const { instruccionesCeleste, TEXTO_RESPALDO_VOZ } = await import(
-  "../services/peoplecheck-voz/lib.mjs"
-)
+const relay = await import("../services/peoplecheck-voz/lib.mjs")
+const {
+  ESTANCAMIENTO_GRACIA_MS,
+  ESTANCAMIENTO_TRAS_MS,
+  MAX_REANUDACIONES_POR_RESPUESTA,
+  TEXTO_REANUDAR,
+} = relay
+const { instruccionesCeleste, TEXTO_RESPALDO_VOZ } = relay
 const {
   HERRAMIENTA_CONSULTAR,
+  HERRAMIENTA_GUIA,
   INTERRUPCION_VENTANA_MS,
   MODELO_VOZ,
   TARIFA_ACTIVA_USD_MIN,
   URL_OPENROUTER_REALTIME,
   VOZ_PREDETERMINADA,
+  cargarEstadoContadores,
   construirSessionUpdate,
   construirTruncate,
   debeInterrumpir,
+  esToolConocida,
+  EVENTOS_ACTIVIDAD_UPSTREAM,
+  leerPresupuestoProveedor,
+  nuevoEstadoContadores,
   normalizarModeloVoz,
+  normalizarSlugGuia,
+  puedeIntervenir,
+  registrarIntervencion,
+  podarContadores,
   segundosAudioBase64,
+  serializarEstadoContadores,
   validarMensajeCliente,
 } = await import("../services/peoplecheck-voz/lib.mjs")
 
@@ -578,6 +599,377 @@ check("construirTruncate solo recorta con item y audio reenviado", () => {
     null
   )
   assert.equal(construirTruncate({ itemId: null, audioEndMs: 1000 }), null)
+})
+
+/* -------------------------------------------------------------------------- */
+/* Contexto REDUCIDO de sesión (plan de ahorro)                               */
+/* -------------------------------------------------------------------------- */
+
+check("contexto de sesión ≤ 12,000 con planes, notas, promo, rutas e índice de guías", () => {
+  const datos = datosConocimientoActuales()
+  const contexto = construirContextoVozSesion(datos)
+  assert.ok(contexto.texto.length > 500)
+  assert.ok(contexto.texto.length <= VOZ_CONTEXTO_SESION_MAX_CHARS)
+  assert.match(contexto.texto, /Celeste, asistente automática de PeopleCheck/)
+  for (const plan of PLANES_PEOPLECHECK) {
+    assert.ok(contexto.texto.includes(plan.nombre), plan.nombre)
+    assert.ok(contexto.texto.includes(`$${plan.precioMensualMxn} MXN/mes`))
+  }
+  assert.ok(contexto.texto.includes("Fórmula"))
+  assert.ok(contexto.texto.includes("NOTAS OFICIALES DE PRECIOS"))
+  assert.ok(
+    contexto.texto.includes("Precios en pesos mexicanos (MXN), facturados por mes.")
+  )
+  assert.ok(contexto.texto.includes("PROMOCIÓN"))
+  assert.ok(contexto.texto.includes(datos.promo.home.titulo))
+  assert.ok(contexto.texto.includes("RUTAS LITE Y PRO"))
+  assert.ok(contexto.texto.includes("consultar_guia"))
+  // Índice de guías: slug + título + subtítulo + secciones (H2), sin cuerpos.
+  for (const post of BLOG_POSTS) {
+    assert.ok(contexto.texto.includes(post.slug), post.slug)
+    assert.ok(contexto.texto.includes(post.subtitulo), post.subtitulo)
+  }
+  const primerPost = BLOG_POSTS[0]
+  const primerH2 = primerPost.cuerpo.find((b) => b.tipo === "h2")
+  assert.ok(primerH2 && contexto.texto.includes(primerH2.texto))
+  assert.ok(!contexto.texto.includes("## GUÍA SELECCIONADA"))
+  assert.ok(!contexto.texto.includes("Artículo 784 de la Ley Federal"))
+  assert.match(contexto.huella, /^[a-f0-9]{64}$/)
+  assert.equal(contexto.recortado, false)
+})
+
+check("el contexto de sesión reacciona a precio y promo con huella propia", () => {
+  const original = construirContextoVozSesion(datosConocimientoActuales())
+  const datos = clonarDatos()
+  datos.planes[0].precioMensualMxn = 999
+  const cambiado = construirContextoVozSesion(datos)
+  assert.notEqual(cambiado.huella, original.huella)
+  assert.ok(cambiado.texto.includes("$999 MXN/mes"))
+
+  const sinPromo = clonarDatos()
+  sinPromo.promo.activa = false
+  const apagado = construirContextoVozSesion(sinPromo)
+  assert.notEqual(apagado.huella, original.huella)
+  assert.ok(apagado.texto.includes("NO hay ninguna promoción"))
+})
+
+check("el contexto de sesión acota el recorte en vivo al tope de 12,000", () => {
+  const contexto = construirContextoVozSesion(clonarDatos(), {
+    textoEnVivo: `${"contenido en vivo ".repeat(4000)}`,
+  })
+  assert.ok(contexto.texto.length <= VOZ_CONTEXTO_SESION_MAX_CHARS)
+  assert.ok(contexto.texto.includes("## RECORTE EN VIVO"))
+  assert.ok(contexto.recortado)
+  // Lo esencial (planes, índice de guías) sobrevive al recorte.
+  assert.ok(contexto.texto.includes("PLANES Y FÓRMULA OFICIAL"))
+  assert.ok(contexto.texto.includes(BLOG_POSTS[0].slug))
+})
+
+check("el contexto compacto original sigue en 6,000 y ambos builders difieren", () => {
+  const datos = datosConocimientoActuales()
+  const compacto = construirContextoVoz(datos)
+  const sesion = construirContextoVozSesion(datos)
+  assert.ok(compacto.texto.length <= VOZ_MAX_CONTEXTO_CHARS)
+  assert.ok(sesion.texto.length > compacto.texto.length)
+  assert.notEqual(compacto.huella, sesion.huella)
+  // El compacto no trae notas de precios; el de sesión sí.
+  assert.ok(
+    !compacto.texto.includes("Precios en pesos mexicanos (MXN), facturados por mes.")
+  )
+})
+
+/* -------------------------------------------------------------------------- */
+/* Contador durable de intervenciones                                         */
+/* -------------------------------------------------------------------------- */
+
+check("contador: tope de intervenciones por visitante y registro incremental", () => {
+  const estado = nuevoEstadoContadores("2026-12-27")
+  assert.equal(puedeIntervenir(estado, "aaaaaaaaaaaa", 6), true)
+  for (let i = 1; i <= 6; i++) {
+    assert.equal(registrarIntervencion(estado, "aaaaaaaaaaaa"), i)
+  }
+  assert.equal(puedeIntervenir(estado, "aaaaaaaaaaaa", 6), false)
+  // Otro visitante conserva su cuota completa.
+  assert.equal(puedeIntervenir(estado, "bbbbbbbbbbbb", 6), true)
+  assert.equal(puedeIntervenir(estado, "aaaaaaaaaaaa", 3), false)
+})
+
+check("contador: claves inválidas no rompen el estado", () => {
+  const estado = nuevoEstadoContadores("2026-12-27")
+  assert.equal(puedeIntervenir(estado, "", 6), false)
+  assert.equal(registrarIntervencion(estado, ""), 0)
+  assert.equal(puedeIntervenir(null, "aaaaaaaaaaaa", 6), false)
+  assert.equal(registrarIntervencion(null, "aaaaaaaaaaaa"), 0)
+  // max inválido cae al default 6.
+  const estado2 = nuevoEstadoContadores("2026-12-27")
+  for (let i = 0; i < 6; i++) registrarIntervencion(estado2, "cccccccccccc")
+  assert.equal(puedeIntervenir(estado2, "cccccccccccc", Number.NaN), false)
+})
+
+check("contador: poda al cambiar de día y tope de claves", () => {
+  const podado = podarContadores(
+    { dia: "2026-12-26", contadores: { aaaaaaaaaaaa: 3 }, gastoUsd: 1.5 },
+    "2026-12-27"
+  )
+  assert.equal(podado.dia, "2026-12-27")
+  assert.deepEqual(podado.contadores, {})
+  assert.equal(podado.gastoUsd, 0)
+
+  const estado = nuevoEstadoContadores("2026-12-27")
+  estado.gastoUsd = 2.25
+  for (let i = 0; i < 30; i++) {
+    const clave = `clave${String(i).padStart(8, "0")}`.slice(0, 12)
+    registrarIntervencion(estado, clave)
+  }
+  const podado2 = podarContadores(estado, "2026-12-27", 10)
+  assert.ok(Object.keys(podado2.contadores).length <= 10)
+  // Se conservan las de MAYOR conteo (se podan las de menor uso).
+  const conteos = Object.values(podado2.contadores)
+  assert.ok(conteos.every((n) => n >= 1))
+  assert.equal(podado2.gastoUsd, 2.25)
+  // Claves sin uso se descartan primero.
+  const conCeros = nuevoEstadoContadores("2026-12-27")
+  conCeros.contadores = { aaaaaaaaaaaa: 0, bbbbbbbbbbbb: 2 }
+  const podado3 = podarContadores(conCeros, "2026-12-27", 10)
+  assert.deepEqual(podado3.contadores, { bbbbbbbbbbbb: 2 })
+})
+
+check("contador: persistencia ida y vuelta y carga malformada degrada", () => {
+  const dia = "2026-12-27"
+  const estado = nuevoEstadoContadores(dia)
+  estado.gastoUsd = 0.123456
+  registrarIntervencion(estado, "aaaaaaaaaaaa")
+  registrarIntervencion(estado, "aaaaaaaaaaaa")
+  const serializado = serializarEstadoContadores(estado)
+  const cargado = cargarEstadoContadores(serializado, dia)
+  assert.ok(cargado)
+  assert.equal(cargado.dia, dia)
+  assert.equal(cargado.contadores.aaaaaaaaaaaa, 2)
+  assert.equal(Math.round(cargado.gastoUsd * 1e6) / 1e6, 0.123456)
+
+  // Día distinto: los contadores se descartan (solo persiste el día actual).
+  const otroDia = cargarEstadoContadores(serializado, "2026-12-28")
+  assert.ok(otroDia)
+  assert.equal(otroDia.dia, "2026-12-28")
+  assert.deepEqual(otroDia.contadores, {})
+
+  assert.equal(cargarEstadoContadores("no es json", dia), null)
+  assert.equal(cargarEstadoContadores("{}", dia), null)
+  assert.equal(cargarEstadoContadores('{"dia":"mal"}', dia), null)
+  // Claves con forma inválida se descartan en la carga.
+  const sucio = cargarEstadoContadores(
+    JSON.stringify({
+      dia,
+      contadores: { aaaaaaaaaaaa: 2, "clave-rara": 5, bbbbbbbbbbbb: -3 },
+      gastoUsd: -5,
+    }),
+    dia
+  )
+  assert.deepEqual(sucio.contadores, { aaaaaaaaaaaa: 2 })
+  assert.equal(sucio.gastoUsd, 0)
+})
+
+/* -------------------------------------------------------------------------- */
+/* Tool consultar_guia + pre-chequeo de presupuesto del proveedor             */
+/* -------------------------------------------------------------------------- */
+
+check("herramienta consultar_guia con forma válida y despacho conocido", () => {
+  assert.equal(HERRAMIENTA_GUIA.type, "function")
+  assert.equal(HERRAMIENTA_GUIA.name, "consultar_guia")
+  assert.ok(HERRAMIENTA_GUIA.parameters.required.includes("slug"))
+  assert.equal(esToolConocida("consultar_guia"), true)
+  assert.equal(esToolConocida("consultar_informacion"), true)
+  assert.equal(esToolConocida("otra_tool"), false)
+
+  const evento = construirSessionUpdate({
+    voz: VOZ_PREDETERMINADA,
+    instrucciones: "I",
+    tools: [HERRAMIENTA_GUIA, HERRAMIENTA_CONSULTAR],
+  })
+  assert.equal(evento.session.tools?.length, 2)
+  assert.equal(evento.session.tool_choice, "auto")
+})
+
+check("normalizarSlugGuia acepta kebab-case y rechaza lo demás", () => {
+  assert.equal(
+    normalizarSlugGuia("  Libreta-Asistencia-Demanda-Laboral-STPS "),
+    "libreta-asistencia-demanda-laboral-stps"
+  )
+  assert.equal(normalizarSlugGuia("guia-con-números"), null)
+  assert.equal(normalizarSlugGuia("doble--guion"), null)
+  assert.equal(normalizarSlugGuia("-inicio-con-guion"), null)
+  assert.equal(normalizarSlugGuia(""), null)
+  assert.equal(normalizarSlugGuia(null), null)
+  assert.equal(normalizarSlugGuia("a".repeat(121)), null)
+})
+
+check("leerPresupuestoProveedor lee effective_budget y limit_remaining", () => {
+  assert.equal(
+    leerPresupuestoProveedor({ data: { effective_budget: { remaining_usd: 0.92 } } }),
+    0.92
+  )
+  assert.equal(leerPresupuestoProveedor({ data: { limit_remaining: 3.4 } }), 3.4)
+  assert.equal(leerPresupuestoProveedor({ data: {} }), null)
+  assert.equal(leerPresupuestoProveedor({}), null)
+  assert.equal(leerPresupuestoProveedor(null), null)
+  assert.equal(leerPresupuestoProveedor("texto"), null)
+  assert.equal(
+    leerPresupuestoProveedor({ data: { effective_budget: { remaining_usd: "x" }, limit_remaining: 1 } }),
+    1
+  )
+})
+
+check("instruccionesCeleste con guiaBajoDemanda enseña las dos tools y prohíbe narrar", () => {
+  const conGuia = instruccionesCeleste({
+    contexto: "CONTEXTO DE PRUEBA",
+    fechaVerificacion: "27 de diciembre de 2026, 12:00",
+    guiaBajoDemanda: true,
+  })
+  assert.ok(conGuia.includes("consultar_guia"))
+  assert.ok(conGuia.includes("consultar_informacion"))
+  assert.ok(conGuia.includes("EN SILENCIO"))
+  assert.ok(conGuia.includes("ÍNDICE"))
+  assert.ok(conGuia.includes("CONTEXTO DE PRUEBA"))
+  assert.ok(conGuia.includes("Hablas a nombre de PeopleCheck"))
+  assert.ok(!conGuia.includes("CONTEXTO VIGENTE COMPLETO"))
+
+  // El modo completo (sin guiaBajoDemanda) no menciona herramientas.
+  const completo = instruccionesCeleste({ contexto: "CONTEXTO DE PRUEBA" })
+  assert.ok(completo.includes("CONTEXTO VIGENTE COMPLETO"))
+  assert.ok(!completo.includes("consultar_guia"))
+})
+
+check("los eventos de actividad incluyen el audio de salida y excluyen costo y keepalive", () => {
+  // El audio de la respuesta cuenta como actividad: ElevenLabs solo emite
+  // deltas de audio durante una respuesta activa, pero el transcript puede
+  // terminar antes que el audio — sin esto la inactividad (12 s) cortaba la
+  // sesión a mitad de párrafo.
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("response.output_audio.delta"), true)
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("response.audio.delta"), true)
+  assert.equal(
+    EVENTOS_ACTIVIDAD_UPSTREAM.has("response.output_audio_transcript.delta"),
+    true
+  )
+  assert.equal(
+    EVENTOS_ACTIVIDAD_UPSTREAM.has(
+      "conversation.item.input_audio_transcription.completed"
+    ),
+    true
+  )
+  assert.equal(
+    EVENTOS_ACTIVIDAD_UPSTREAM.has("input_audio_buffer.speech_started"),
+    true
+  )
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("response.created"), true)
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("response.done"), true)
+  // El costo sube con el TIEMPO de sesión (no con el uso): contarlo mantendría
+  // viva una sesión vacía por siempre.
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("openrouter.session.cost"), false)
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("openrouter.keepalive"), false)
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("rate_limits.updated"), false)
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("conversation.created"), false)
+  assert.equal(EVENTOS_ACTIVIDAD_UPSTREAM.has("session.updated"), false)
+})
+
+/* ---------------- Micrófono en dúplex mitad (interrupciones canceladas) ---------------- */
+
+function b64DeInt16(valores) {
+  const arr = new Int16Array(valores)
+  return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).toString(
+    "base64"
+  )
+}
+
+check("picoPcm16DeBase64 calcula el pico absoluto con signo", () => {
+  assert.equal(picoPcm16DeBase64(b64DeInt16([0, 100, -3000])), 3000)
+  assert.equal(picoPcm16DeBase64(b64DeInt16([-32768])), 32768)
+  assert.equal(picoPcm16DeBase64(b64DeInt16([32767, 5])), 32767)
+  assert.equal(picoPcm16DeBase64(""), -1)
+  assert.equal(picoPcm16DeBase64("¡no-es-base64!"), -1)
+})
+
+check("VOZ_SILENCIO_CHUNK_B64 decodifica a 4800 bytes en cero", () => {
+  const binario = Buffer.from(VOZ_SILENCIO_CHUNK_B64, "base64")
+  assert.equal(binario.length, 4800)
+  assert.equal(binario.every((b) => b === 0), true)
+})
+
+check("chunkMicrofonoCompuerta: con Celeste callada el tramo viaja intacto", () => {
+  const flojo = b64DeInt16(new Array(2400).fill(50))
+  const fuerte = b64DeInt16(new Array(2400).fill(2000))
+  assert.equal(chunkMicrofonoCompuerta(flojo, false), flojo)
+  assert.equal(chunkMicrofonoCompuerta(fuerte, false), fuerte)
+  assert.equal(chunkMicrofonoCompuerta("", false), "")
+})
+
+check(
+  "chunkMicrofonoCompuerta: con Celeste sonando TODO el micrófono es silencio",
+  () => {
+    const flojo = b64DeInt16(new Array(2400).fill(120))
+    const fuerte = b64DeInt16(new Array(2400).fill(2000))
+    const grito = b64DeInt16(new Array(2400).fill(30000))
+    assert.equal(chunkMicrofonoCompuerta(flojo, true), VOZ_SILENCIO_CHUNK_B64)
+    assert.equal(chunkMicrofonoCompuerta(fuerte, true), VOZ_SILENCIO_CHUNK_B64)
+    assert.equal(chunkMicrofonoCompuerta(grito, true), VOZ_SILENCIO_CHUNK_B64)
+    assert.equal(chunkMicrofonoCompuerta("¡no!", true), VOZ_SILENCIO_CHUNK_B64)
+    assert.equal(chunkMicrofonoCompuerta("", true), "")
+  }
+)
+
+check("silenciarEntradaDuranteRespuesta: respuesta activa siempre silencia", () => {
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: true, msDesdeUltimoAudio: null }), true)
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: true, msDesdeUltimoAudio: 999999 }), true)
+})
+
+check("silenciarEntradaDuranteRespuesta: ventana posterior al último audio", () => {
+  const VENTANA = relay.INTERRUPCION_VENTANA_MS
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: false, msDesdeUltimoAudio: null }), false)
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: false, msDesdeUltimoAudio: 0 }), true)
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: false, msDesdeUltimoAudio: VENTANA }), true)
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: false, msDesdeUltimoAudio: VENTANA + 1 }), false)
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: false, msDesdeUltimoAudio: -5 }), false)
+  assert.equal(relay.silenciarEntradaDuranteRespuesta({ respuestaActiva: false, msDesdeUltimoAudio: Number.NaN }), false)
+})
+
+check("SILENCIO_ENTRADA_B64 del relay es idéntico al del cliente", () => {
+  assert.equal(relay.SILENCIO_ENTRADA_B64, VOZ_SILENCIO_CHUNK_B64)
+})
+
+check("transcripcionPareceCompleta: cierre de oración = completa", () => {
+  const { transcripcionPareceCompleta } = relay
+  assert.equal(transcripcionPareceCompleta("Registra ENTRADA y SALIDA."), true)
+  assert.equal(transcripcionPareceCompleta("¿Incluye reportes?"), true)
+  assert.equal(transcripcionPareceCompleta("¡Claro que sí!"), true)
+  assert.equal(transcripcionPareceCompleta("y luego te cuento…"), true)
+  assert.equal(transcripcionPareceCompleta('Lo dijo "tal cual". '), true)
+})
+
+check("transcripcionPareceCompleta: media frase o vacío = estancamiento", () => {
+  const { transcripcionPareceCompleta } = relay
+  assert.equal(transcripcionPareceCompleta(""), false)
+  assert.equal(transcripcionPareceCompleta("y después el sistema"), false)
+  assert.equal(transcripcionPareceCompleta("para que se la entregues al"), false)
+  assert.equal(transcripcionPareceCompleta("registrando la entr"), false)
+})
+
+check("validarMensajeCliente acepta el latido de reproducción", () => {
+  const { validarMensajeCliente } = relay
+  const ping = validarMensajeCliente(JSON.stringify({ type: "session.playback.ping" }))
+  assert.equal(ping?.type, "session.playback.ping")
+  // Sin campos extra ni data adjunta: el ping es solo una señal.
+  assert.deepEqual(Object.keys(ping ?? {}), ["type"])
+  const raro = validarMensajeCliente(
+    JSON.stringify({ type: "session.playback.ping", audio: "x".repeat(50) })
+  )
+  assert.equal(raro?.type, "session.playback.ping")
+})
+
+check("constantes de reanudación razonables y texto sin instrucciones de sistema", () => {
+  assert.equal(ESTANCAMIENTO_TRAS_MS >= 2000 && ESTANCAMIENTO_TRAS_MS <= 5000, true)
+  assert.equal(ESTANCAMIENTO_GRACIA_MS > ESTANCAMIENTO_TRAS_MS, true)
+  assert.equal(MAX_REANUDACIONES_POR_RESPUESTA >= 2 && MAX_REANUDACIONES_POR_RESPUESTA <= 6, true)
+  assert.match(TEXTO_REANUDAR, /Contin\u00faa tu respuesta/i)
+  assert.match(TEXTO_REANUDAR, /No repitas/i)
 })
 
 console.log(`\n${passed} pruebas del modo voz PeopleCheck pasaron.`)
