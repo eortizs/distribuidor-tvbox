@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react"
 
-import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 /**
  * Barra de progreso de lectura (fija arriba, sobre el header): escala el fill
@@ -45,7 +45,7 @@ export function ReadingProgress() {
     <div
       aria-hidden="true"
       className={`pointer-events-none fixed inset-x-0 z-[60] h-1 ${
-        PROMO_ENERO_2027.activa ? "top-12" : "top-0"
+        PROMO_PRIMER_MES.activa ? "top-12" : "top-0"
       }`}
     >
       <div

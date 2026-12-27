@@ -1,7 +1,7 @@
 import Link from "next/link"
 
 import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
-import { PRECIO_MXN, PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PRECIO_MXN, PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 /**
  * Pie de página del sitio PeopleCheck (Lite, Pro, pricing y blog): enlaces al
@@ -69,12 +69,12 @@ function GrupoEnlaces({
 const ANIO_COPYRIGHT = 2026
 
 export function SiteFooter() {
-  const producto = PROMO_ENERO_2027.activa
+  const producto = PROMO_PRIMER_MES.activa
     ? PRODUCTO.map((enlace) =>
         enlace.href === "/lite"
           ? {
               ...enlace,
-              detalle: `Enero 2027: $0 el 1er mes · luego $${PRECIO_MXN}/mes`,
+              detalle: `Primer mes gratis · luego $${PRECIO_MXN}/mes`,
             }
           : enlace
       )

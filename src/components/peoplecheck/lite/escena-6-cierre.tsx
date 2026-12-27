@@ -8,10 +8,10 @@ import {
   LEAD,
   SCROLL_MT_CHROME,
 } from "@/components/peoplecheck/theme"
-import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 export function Escena6Cierre({ waUrl }: { waUrl: string | null }) {
-  const promo = PROMO_ENERO_2027
+  const promo = PROMO_PRIMER_MES
   const promoActiva = promo.activa
   return (
     <section
@@ -58,9 +58,8 @@ export function Escena6Cierre({ waUrl }: { waUrl: string | null }) {
         <p className={`${LEAD} max-w-xl text-white/85`}>
           {promoActiva ? (
             <>
-              Opera todo enero sin costo: {promo.quincenas} quincenas completas
-              ({promo.dias} días) hasta {promo.empleadosMax} empleados, sin
-              plazos forzosos.
+              Opera tu primer mes sin costo: hasta {promo.empleadosMax}{" "}
+              empleados, sin plazos forzosos.
             </>
           ) : (
             <>

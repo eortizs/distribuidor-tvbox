@@ -243,6 +243,36 @@ export function validarMensajeCliente(raw, options = {}) {
     return { type: "session.close" }
   }
 
+  // Diagnóstico del cliente (estado del AudioContext, errores de reproducción,
+  // si el micrófono o el audio quedaron bloqueados…). Solo metadatos acotados;
+  // el relay únicamente los registra en su log.
+  if (evento.type === "session.diag") {
+    const nombre =
+      typeof evento.nombre === "string" ? evento.nombre.trim() : ""
+    if (!/^[a-zA-Z0-9_]{1,60}$/.test(nombre)) return null
+    const datos = {}
+    const fuente =
+      evento.datos && typeof evento.datos === "object" && !Array.isArray(evento.datos)
+        ? evento.datos
+        : {}
+    let n = 0
+    for (const [clave, valor] of Object.entries(fuente)) {
+      if (n >= 12) break
+      if (!/^[a-zA-Z0-9_]{1,40}$/.test(clave)) continue
+      if (typeof valor === "string") {
+        datos[clave] = valor.slice(0, 160)
+      } else if (typeof valor === "number" && Number.isFinite(valor)) {
+        datos[clave] = Math.round(valor * 1000) / 1000
+      } else if (typeof valor === "boolean") {
+        datos[clave] = valor
+      } else {
+        continue
+      }
+      n += 1
+    }
+    return { type: "session.diag", nombre, datos }
+  }
+
   return null
 }
 
@@ -350,4 +380,57 @@ export const HERRAMIENTA_CONSULTAR = {
     },
     required: ["pregunta"],
   },
+}
+
+/* ------------------------- Interrupción (barge-in) ------------------------- */
+
+/**
+ * Ventana tras el último audio reenviado al cliente en la que todavía vale la
+ * pena cortar: el upstream puede haber cerrado la respuesta y el cliente seguir
+ * con audio en cola (el audio llega en ráfagas de varios segundos).
+ */
+export const INTERRUPCION_VENTANA_MS = 1500
+
+/** Segundos de audio PCM16 a 24 kHz que representa un delta en base64. */
+export function segundosAudioBase64(base64) {
+  if (typeof base64 !== "string" || base64.length === 0) return 0
+  const bytes = Math.floor((base64.length * 3) / 4)
+  return Math.floor(bytes / 2) / 24000
+}
+
+/**
+ * ¿Hay que cortar la respuesta en curso? Sí cuando el upstream tiene una
+ * respuesta activa o cuando hace poco que se reenvió audio al cliente.
+ * `yaEnviada` evita avisar dos veces por la misma respuesta.
+ */
+export function debeInterrumpir({
+  respuestaActiva,
+  msDesdeUltimoAudio,
+  yaEnviada,
+}) {
+  if (yaEnviada) return false
+  if (respuestaActiva) return true
+  return (
+    typeof msDesdeUltimoAudio === "number" &&
+    Number.isFinite(msDesdeUltimoAudio) &&
+    msDesdeUltimoAudio >= 0 &&
+    msDesdeUltimoAudio <= INTERRUPCION_VENTANA_MS
+  )
+}
+
+/**
+ * Evento `conversation.item.truncate` del item del asistente: recorta en el
+ * upstream el audio que el usuario nunca escuchó (el upstream NO trunca solo).
+ * Sin item o sin audio reenviado no hay nada que recortar.
+ */
+export function construirTruncate({ itemId, audioEndMs }) {
+  if (typeof itemId !== "string" || itemId.length === 0) return null
+  if (typeof audioEndMs !== "number" || !Number.isFinite(audioEndMs)) return null
+  if (audioEndMs <= 0) return null
+  return {
+    type: "conversation.item.truncate",
+    item_id: itemId,
+    audio_end_ms: Math.round(audioEndMs),
+    content_index: 0,
+  }
 }

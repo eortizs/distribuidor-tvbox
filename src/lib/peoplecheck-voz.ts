@@ -217,7 +217,7 @@ export function construirContextoVoz(
       lineas.push(`- Condición publicada: ${bullet}`)
     }
     lineas.push(
-      `- Aplica a PeopleCheck Lite, hasta ${promo.empleadosMax} empleados en una sucursal; ${promo.dias} días = ${promo.quincenas} quincenas. ${promo.lite.condiciones}`
+      `- Aplica a PeopleCheck Lite, hasta ${promo.empleadosMax} empleados en una sucursal; cubre el primer mes completo (${promo.dias} días). ${promo.lite.condiciones}`
     )
     lineas.push(`- Precio mostrado para Lite: ${promo.precioLite.completa}`)
   } else {

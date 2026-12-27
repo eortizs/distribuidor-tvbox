@@ -9,7 +9,7 @@ import { CHROME_PT, CONTENEDOR } from "@/components/peoplecheck/theme"
 import {
   NOTAS_PRECIOS_PEOPLECHECK,
   PLANES_PEOPLECHECK,
-  PROMO_ENERO_2027,
+  PROMO_PRIMER_MES,
   type PlanPeopleCheck,
 } from "@/lib/peoplecheck-site"
 
@@ -74,14 +74,14 @@ function TarjetaPlan({
   waUrl: string | null
 }) {
   const esPro = plan.id === "pro"
-  const promoLite = !esPro && PROMO_ENERO_2027.activa
+  const promoLite = !esPro && PROMO_PRIMER_MES.activa
   const etiquetaCta = esPro
     ? "Quiero información de Pro"
     : promoLite
-      ? "Activar mis 30 días gratis"
+      ? "Activar mi primer mes gratis"
       : "Activar PeopleCheck Lite"
   const destinoCta =
-    waUrl ?? (esPro ? "/pro" : promoLite ? `/lite#${PROMO_ENERO_2027.ancla}` : "/lite")
+    waUrl ?? (esPro ? "/pro" : promoLite ? `/lite#${PROMO_PRIMER_MES.ancla}` : "/lite")
   return (
     <article
       className={`flex flex-col rounded-3xl border bg-white p-6 shadow-sm sm:p-8 ${
@@ -105,7 +105,7 @@ function TarjetaPlan({
             </span>
           </p>
           <p className="mt-1 text-xs font-semibold text-[#0C77AC] sm:text-sm">
-            {PROMO_ENERO_2027.precioLite.luego}
+            {PROMO_PRIMER_MES.precioLite.luego}
           </p>
         </>
       ) : (
@@ -168,7 +168,7 @@ export function PricingView({
   waPro: string | null
 }) {
   const [lite, pro] = PLANES_PEOPLECHECK
-  const promo = PROMO_ENERO_2027
+  const promo = PROMO_PRIMER_MES
   return (
     <>
       <SiteHeader variante="lite" waUrl={waLite} waPromo={waLite} />
@@ -263,7 +263,7 @@ export function PricingView({
                   className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#25D366] px-6 text-sm font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90"
                 >
                   {promo.activa
-                    ? "Activar mis 30 días gratis"
+                    ? "Activar mi primer mes gratis"
                     : "Activar PeopleCheck Lite"}
                 </a>
               ) : (
@@ -272,7 +272,7 @@ export function PricingView({
                   className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#25D366] px-6 text-sm font-bold text-[#13222C] transition-colors hover:bg-[#25D366]/90"
                 >
                   {promo.activa
-                    ? "Activar mis 30 días gratis"
+                    ? "Activar mi primer mes gratis"
                     : "Activar PeopleCheck Lite"}
                 </Link>
               )}

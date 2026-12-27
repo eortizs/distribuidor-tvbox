@@ -49,6 +49,8 @@ interface Mensaje {
   origen?: "voz"
   preguntaDetalle?: string
   preguntaId?: number
+  /** true si el usuario interrumpió a Celeste antes de que terminara. */
+  interrumpido?: boolean
 }
 
 interface HistorialApi {
@@ -82,11 +84,13 @@ function BurbujaUsuario({ texto }: { texto: string }) {
 function BurbujaAsistente({
   texto,
   voz,
+  interrumpido,
   onVerDetalle,
   verDetalleDeshabilitado,
 }: {
   texto: string
   voz?: boolean
+  interrumpido?: boolean
   onVerDetalle?: () => void
   verDetalleDeshabilitado?: boolean
 }) {
@@ -94,9 +98,15 @@ function BurbujaAsistente({
     <div
       data-chat-message="assistant"
       data-chat-voice-delegated={voz ? "true" : undefined}
+      data-chat-voice-interrumpida={interrumpido ? "true" : undefined}
       className="mr-auto max-w-[93%] rounded-2xl rounded-bl-md border border-slate-200 bg-white px-3.5 py-2.5 text-[15px] leading-relaxed text-[#13222C] shadow-sm"
     >
       <TextoChat texto={texto} />
+      {interrumpido ? (
+        <p className="mt-1.5 text-xs font-medium text-slate-500">
+          Interrumpida por ti antes de terminar.
+        </p>
+      ) : null}
       {onVerDetalle ? (
         <button
           type="button"
@@ -165,9 +175,11 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
     respuestaVoz,
     errorVoz,
     avisoVoz,
+    audioBloqueado: vozAudioBloqueado,
     iniciar: iniciarVoz,
     precalentar: precalentarVoz,
     detener: detenerVoz,
+    reanudarAudio: reanudarAudioVoz,
     limpiarAvisos: limpiarAvisosVoz,
   } = useVozCeleste({ onTurno: alRecibirTurnoVoz, panelAbierto: abierto })
 
@@ -268,6 +280,7 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
         origen: "voz",
         preguntaDetalle: pregunta,
         preguntaId: idPregunta,
+        interrumpido: turno.interrumpido === true ? true : undefined,
       },
     ])
     setError(null)
@@ -438,6 +451,7 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
                       key={mensaje.id}
                       texto={mensaje.content}
                       voz={mensaje.origen === "voz"}
+                      interrumpido={mensaje.interrumpido}
                       onVerDetalle={
                         mensaje.origen === "voz"
                           ? () => verDetalle(mensaje)
@@ -515,6 +529,16 @@ export function PeopleCheckChat({ fontFamily }: { fontFamily?: string }) {
                       />
                       {textoEstadoVoz(vozEstado)}
                     </div>
+                  ) : null}
+                  {vozActiva && vozAudioBloqueado ? (
+                    <button
+                      type="button"
+                      data-chat-voice-unmute
+                      onClick={reanudarAudioVoz}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#4DB8E6] bg-[#E6F6FC] px-3 text-sm font-semibold text-[#0C77AC] transition-colors hover:bg-[#d7f0fa]"
+                    >
+                      Toca aquí para activar el sonido
+                    </button>
                   ) : null}
                   {errorVoz ? (
                     <div

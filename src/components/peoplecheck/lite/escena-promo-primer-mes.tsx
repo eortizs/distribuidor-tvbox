@@ -2,16 +2,16 @@ import Link from "next/link"
 import { ArrowRightIcon } from "lucide-react"
 
 import { CONTENEDOR, SCROLL_MT_CHROME } from "@/components/peoplecheck/theme"
-import { PROMO_ENERO_2027, promoHref } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES, promoHref } from "@/lib/peoplecheck-site"
 
 /**
- * Sección de conversión de /lite (antes del cierre): explica la Promo
- * Arranque 2027 (2 quincenas / 30 días gratis, pasos, condiciones y tope de
- * 10 empleados en una sucursal) y lleva al CTA de activación. Estática, con
- * `id="promo-enero"` como destino del enlace de la barra superior.
+ * Sección de conversión de /lite (antes del cierre): explica la promoción
+ * permanente (primer mes gratis, pasos, condiciones y tope de 10 empleados en
+ * una sucursal) y lleva al CTA de activación. Estática, con
+ * `id="promo-primer-mes"` como destino del enlace de la barra superior.
  */
-export function EscenaPromoEnero({ waUrl }: { waUrl: string | null }) {
-  const promo = PROMO_ENERO_2027
+export function EscenaPromoPrimerMes({ waUrl }: { waUrl: string | null }) {
+  const promo = PROMO_PRIMER_MES
   if (!promo.activa) return null
 
   const destino = promoHref(waUrl)
@@ -28,8 +28,8 @@ export function EscenaPromoEnero({ waUrl }: { waUrl: string | null }) {
   return (
     <section
       id={promo.ancla}
-      data-escena-promo-enero
-      aria-labelledby="titulo-promo-enero"
+      data-escena-promo-primer-mes
+      aria-labelledby="titulo-promo-primer-mes"
       className={`relative w-full ${SCROLL_MT_CHROME} bg-[#F8FAFC] py-16 md:py-24`}
     >
       <div className={CONTENEDOR}>
@@ -40,7 +40,7 @@ export function EscenaPromoEnero({ waUrl }: { waUrl: string | null }) {
                 {promo.lite.kicker}
               </span>
               <h2
-                id="titulo-promo-enero"
+                id="titulo-promo-primer-mes"
                 className="mt-4 text-2xl font-extrabold leading-tight tracking-tight text-balance text-[#13222C] sm:text-3xl md:text-4xl"
               >
                 {promo.lite.titulo}

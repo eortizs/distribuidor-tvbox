@@ -2,15 +2,16 @@ import Link from "next/link"
 import { ArrowRightIcon, CheckIcon } from "lucide-react"
 
 import { CONTENEDOR } from "@/components/peoplecheck/theme"
-import { PROMO_ENERO_2027, promoHref } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES, promoHref } from "@/lib/peoplecheck-site"
 
 /**
- * Bloque promocional del home (justo debajo del hero): callout de la Promo
- * Arranque 2027 con la oferta, el antes/después del precio y el CTA. Estático
- * (sin GSAP): se renderiza completo también sin JS o con reduced-motion.
+ * Bloque promocional del home (justo debajo del hero): callout de la promoción
+ * permanente (primer mes gratis) con la oferta, el antes/después del precio y
+ * el CTA. Estático (sin GSAP): se renderiza completo también sin JS o con
+ * reduced-motion.
  */
-export function PromoEneroHome({ waUrl }: { waUrl: string | null }) {
-  const promo = PROMO_ENERO_2027
+export function PromoPrimerMesHome({ waUrl }: { waUrl: string | null }) {
+  const promo = PROMO_PRIMER_MES
   if (!promo.activa) return null
 
   const destino = promoHref(waUrl)
@@ -26,7 +27,7 @@ export function PromoEneroHome({ waUrl }: { waUrl: string | null }) {
 
   return (
     <section
-      data-promo-enero-home
+      data-promo-primer-mes-home
       className="relative w-full bg-white pb-4 pt-2 md:pb-8"
     >
       <div className={CONTENEDOR}>

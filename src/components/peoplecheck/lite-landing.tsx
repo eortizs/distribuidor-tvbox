@@ -11,7 +11,7 @@ import { Escena3ComoFunciona } from "@/components/peoplecheck/lite/escena-3-como
 import { EscenaVideo } from "@/components/peoplecheck/lite/escena-video"
 import { Escena4Cumplimiento } from "@/components/peoplecheck/lite/escena-4-cumplimiento"
 import { Escena5SinComplicaciones } from "@/components/peoplecheck/lite/escena-5-sin-complicaciones"
-import { EscenaPromoEnero } from "@/components/peoplecheck/lite/escena-promo-enero"
+import { EscenaPromoPrimerMes } from "@/components/peoplecheck/lite/escena-promo-primer-mes"
 import { Escena6Cierre } from "@/components/peoplecheck/lite/escena-6-cierre"
 import { CHROME_TOP } from "@/components/peoplecheck/theme"
 
@@ -257,7 +257,7 @@ export function LiteLanding({ waUrl }: { waUrl: string | null }) {
         <EscenaVideo />
         <Escena4Cumplimiento />
         <Escena5SinComplicaciones />
-        <EscenaPromoEnero waUrl={waUrl} />
+        <EscenaPromoPrimerMes waUrl={waUrl} />
         <Escena6Cierre waUrl={waUrl} />
       </main>
       <SiteFooter />

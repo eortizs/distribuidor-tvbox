@@ -38,12 +38,17 @@ const { instruccionesCeleste, TEXTO_RESPALDO_VOZ } = await import(
 )
 const {
   HERRAMIENTA_CONSULTAR,
+  INTERRUPCION_VENTANA_MS,
   MODELO_VOZ,
   TARIFA_ACTIVA_USD_MIN,
   URL_OPENROUTER_REALTIME,
   VOZ_PREDETERMINADA,
   construirSessionUpdate,
+  construirTruncate,
+  debeInterrumpir,
   normalizarModeloVoz,
+  segundosAudioBase64,
+  validarMensajeCliente,
 } = await import("../services/peoplecheck-voz/lib.mjs")
 
 let passed = 0
@@ -72,7 +77,7 @@ check("contexto compacto incluye planes, fórmula, promo, rutas e índice de gu�
   }
   assert.ok(contexto.texto.includes("Fórmula"))
   assert.ok(contexto.texto.includes("PROMOCIÓN"))
-  assert.ok(contexto.texto.includes("30 días gratis en PeopleCheck Lite"))
+  assert.ok(contexto.texto.includes(datos.promo.home.titulo))
   assert.ok(contexto.texto.includes("RUTAS LITE Y PRO"))
   for (const post of BLOG_POSTS) {
     assert.ok(contexto.texto.includes(post.slug), post.slug)
@@ -114,7 +119,7 @@ check("contexto reacciona a cambios de precio, promo y guías y cambia la huella
   const apagado = construirContextoVoz(sinPromo)
   assert.notEqual(apagado.huella, original.huella)
   assert.ok(apagado.texto.includes("NO hay ninguna promoción"))
-  assert.ok(!apagado.texto.includes("30 días gratis en PeopleCheck Lite"))
+  assert.ok(!apagado.texto.includes("Primer mes gratis en PeopleCheck Lite"))
 })
 
 check("recorte en vivo y guía gigante respetan el tope sin romper lo esencial", () => {
@@ -438,6 +443,141 @@ check("armarPregunta limpia, une fragmentos y acota la longitud", () => {
   assert.equal(armarPregunta([]), "")
   assert.equal(armarPregunta([null, undefined, "   "]), "")
   assert.equal(armarPregunta(["a".repeat(3000)]).length, 2000)
+})
+
+/* -------------------------------------------------------------------------- */
+/* Mensajes del cliente (allowlist) y diagnóstico                             */
+/* -------------------------------------------------------------------------- */
+
+check("validarMensajeCliente acepta session.diag con datos acotados", () => {
+  const valido = validarMensajeCliente({
+    type: "session.diag",
+    nombre: "primer_audio",
+    datos: { estado: "running", sr: 48000, pico: 1200.123, bloqueado: false },
+  })
+  assert.deepEqual(valido, {
+    type: "session.diag",
+    nombre: "primer_audio",
+    datos: { estado: "running", sr: 48000, pico: 1200.123, bloqueado: false },
+  })
+})
+
+check("validarMensajeCliente rechaza diag malformado y descarta campos raros", () => {
+  assert.equal(validarMensajeCliente({ type: "session.diag" }), null)
+  assert.equal(
+    validarMensajeCliente({ type: "session.diag", nombre: "mal nombre!" }),
+    null
+  )
+  const saneado = validarMensajeCliente({
+    type: "session.diag",
+    nombre: "error_audio",
+    datos: {
+      mensaje: "x".repeat(500),
+      objeto: { a: 1 },
+      arreglo: [1, 2],
+      ok: true,
+      malClave: 1,
+      "clave-rara": 2,
+    },
+  })
+  assert.equal(saneado.datos.mensaje.length, 160)
+  assert.equal("objeto" in saneado.datos, false)
+  assert.equal("arreglo" in saneado.datos, false)
+  assert.equal(saneado.datos.ok, true)
+  assert.equal("clave-rara" in saneado.datos, false)
+})
+
+check("validarMensajeCliente mantiene la allowlist: no deja pasar otros tipos", () => {
+  assert.equal(validarMensajeCliente({ type: "response.create" }), null)
+  assert.equal(validarMensajeCliente({ type: "session.update" }), null)
+  assert.equal(
+    validarMensajeCliente({ type: "session.input_audio.append", audio: "no b64!" }),
+    null
+  )
+  assert.deepEqual(
+    validarMensajeCliente({ type: "session.input_audio.append", audio: "AAAA" }),
+    { type: "session.input_audio.append", audio: "AAAA" }
+  )
+})
+
+/* -------------------------------------------------------------------------- */
+/* Interrupción (barge-in)                                                    */
+/* -------------------------------------------------------------------------- */
+
+check("segundosAudioBase64 convierte un delta PCM16 a 24 kHz", () => {
+  assert.equal(segundosAudioBase64(""), 0)
+  assert.equal(segundosAudioBase64(null), 0)
+  // 24 000 muestras (1 s) = 48 000 bytes = 64 000 caracteres base64.
+  assert.equal(segundosAudioBase64("A".repeat(64000)), 1)
+  assert.ok(Math.abs(segundosAudioBase64("A".repeat(16000)) - 0.25) < 1e-9)
+})
+
+check("debeInterrumpir corta con respuesta activa o audio reciente, una sola vez", () => {
+  assert.equal(
+    debeInterrumpir({
+      respuestaActiva: true,
+      msDesdeUltimoAudio: null,
+      yaEnviada: false,
+    }),
+    true
+  )
+  assert.equal(
+    debeInterrumpir({
+      respuestaActiva: false,
+      msDesdeUltimoAudio: 800,
+      yaEnviada: false,
+    }),
+    true
+  )
+  assert.equal(
+    debeInterrumpir({
+      respuestaActiva: false,
+      msDesdeUltimoAudio: INTERRUPCION_VENTANA_MS + 1,
+      yaEnviada: false,
+    }),
+    false
+  )
+  assert.equal(
+    debeInterrumpir({
+      respuestaActiva: false,
+      msDesdeUltimoAudio: null,
+      yaEnviada: false,
+    }),
+    false
+  )
+  assert.equal(
+    debeInterrumpir({
+      respuestaActiva: true,
+      msDesdeUltimoAudio: 10,
+      yaEnviada: true,
+    }),
+    false
+  )
+  assert.equal(
+    debeInterrumpir({
+      respuestaActiva: false,
+      msDesdeUltimoAudio: -5,
+      yaEnviada: false,
+    }),
+    false
+  )
+})
+
+check("construirTruncate solo recorta con item y audio reenviado", () => {
+  assert.deepEqual(construirTruncate({ itemId: "item_1", audioEndMs: 4586.4 }), {
+    type: "conversation.item.truncate",
+    item_id: "item_1",
+    audio_end_ms: 4586,
+    content_index: 0,
+  })
+  assert.equal(construirTruncate({ itemId: "", audioEndMs: 1000 }), null)
+  assert.equal(construirTruncate({ itemId: "item_1", audioEndMs: 0 }), null)
+  assert.equal(construirTruncate({ itemId: "item_1", audioEndMs: -10 }), null)
+  assert.equal(
+    construirTruncate({ itemId: "item_1", audioEndMs: Number.NaN }),
+    null
+  )
+  assert.equal(construirTruncate({ itemId: null, audioEndMs: 1000 }), null)
 })
 
 console.log(`\n${passed} pruebas del modo voz PeopleCheck pasaron.`)

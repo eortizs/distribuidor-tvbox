@@ -44,7 +44,7 @@ export const SALES_WA_TEXT = {
   lite: "Hola, vi peoplecheck.app y quiero activar PeopleCheck Lite por $249/mes.",
   pro: "Hola, quiero información de PeopleCheck Pro.",
   promoLite:
-    "Hola, vi peoplecheck.app y quiero activar mis 30 días gratis de PeopleCheck Lite (promo enero 2027).",
+    "Hola, vi peoplecheck.app y quiero activar mi primer mes gratis de PeopleCheck Lite.",
 } as const
 
 /**
@@ -97,70 +97,69 @@ export type PlanPeopleCheck = (typeof PLANES_PEOPLECHECK)[number]
 const planLitePromo = PLANES_PEOPLECHECK[0]
 
 /**
- * Promo Arranque 2027 (solo enero): prueba completa de 2 quincenas (30 días)
- * de PeopleCheck Lite sin costo (hasta 10 empleados en una sucursal), con
- * método de pago registrado y después la tarifa normal. Fuente única del copy
- * de la barra superior, el bloque del home, la sección de /lite, las líneas
- * de precio y las pruebas.
+ * Promoción PERMANENTE: el primer mes de PeopleCheck Lite sin costo (hasta 10
+ * empleados en una sucursal), con método de pago registrado y después la
+ * tarifa normal. Fuente única del copy de la barra superior, el bloque del
+ * home, la sección de /lite, las líneas de precio y las pruebas.
  *
  * La promoción se apaga cambiando `activa` a `false` y recompilando (el sitio
  * es estático/prerenderizado): los offsets de chrome y las secciones vuelven
  * solos a su estado normal al leer este booleano en el build.
  */
-export const PROMO_ENERO_2027 = {
+export const PROMO_PRIMER_MES = {
   activa: true,
-  ancla: "promo-enero",
+  ancla: "promo-primer-mes",
   dias: 30,
   quincenas: 2,
   empleadosMax: planLitePromo.empleadosMaxBase,
   barra: {
     corta: {
-      acento: "Enero 2027",
-      resto: " · 30 días gratis en Lite",
+      acento: "Primer mes gratis",
+      resto: " · en PeopleCheck Lite",
     },
     media: {
-      acento: "Enero 2027 · Oferta de arranque:",
-      resto: " 30 días gratis en PeopleCheck Lite (hasta 10 empleados).",
+      acento: "Primer mes gratis en PeopleCheck Lite",
+      resto: " (hasta 10 empleados).",
     },
     completa: {
-      acento: "Enero 2027 · Oferta de arranque:",
+      acento: "Promoción permanente:",
       resto:
-        " Tus primeras 2 quincenas (30 días) de PeopleCheck Lite van por nuestra cuenta (hasta 10 empleados).",
+        " Tu primer mes de PeopleCheck Lite va por nuestra cuenta (hasta 10 empleados).",
     },
     ctaCorta: "Activar",
-    cta: "Activar mis 30 días gratis",
+    cta: "Activar mi primer mes gratis",
   },
   home: {
-    kicker: "Promo Arranque 2027 · Solo enero",
-    titulo: "Empieza el año blindado: 30 días gratis en PeopleCheck Lite",
+    kicker: "Promoción permanente",
+    titulo: "Primer mes gratis en PeopleCheck Lite",
     cuerpo:
-      "Arranca la jornada de 46 horas sin gastar un peso en enero. Prueba dos quincenas completas (hasta 10 empleados) 100 % por WhatsApp y entrégale a tu contador tu primer reporte limpio de pre-nómina sin costo.",
+      "Prueba un mes completo de PeopleCheck (hasta 10 empleados) 100 % por WhatsApp y entrégale a tu contador tu primer reporte limpio de pre-nómina sin costo.",
     bullets: [
-      "Hoy pagas: $0 MXN (30 días de prueba completa)",
-      `Después: $${planLitePromo.precioMensualMxn} MXN/mes · Cancela en un clic antes del día 31 si no te convence`,
+      "Hoy pagas: $0 MXN (todo el primer mes)",
+      `Después: $${planLitePromo.precioMensualMxn} MXN/mes · Cancela en un clic cuando quieras`,
     ],
-    cta: "Activar mis 30 días gratis en Lite",
+    cta: "Activar mi primer mes gratis en Lite",
   },
   lite: {
-    kicker: "Oferta de arranque enero 2027",
-    titulo: "Prueba PeopleCheck Lite gratis durante 2 quincenas (30 días)",
+    kicker: "Promoción permanente",
+    titulo: "Prueba PeopleCheck Lite gratis tu primer mes",
     cuerpo:
-      "Activa tu reloj checador en WhatsApp hoy mismo y opera todo enero sin costo. Ideal para negocios de 1 a 10 empleados que quieren dejar atrás la libreta antes de su primer cierre de nómina del año.",
+      "Activa tu reloj checador en WhatsApp hoy mismo y opera tu primer mes sin costo. Ideal para negocios de 1 a 10 empleados que quieren dejar atrás la libreta.",
     subtitulo: "¿Cómo funciona la promoción?",
     pasos: [
       "Activas tu cuenta en 2 minutos registrando tu método de pago (cargo de $0 MXN hoy).",
-      "Tu equipo registra entradas y salidas por WhatsApp con ubicación en tiempo real durante 30 días.",
+      "Tu equipo registra entradas y salidas por WhatsApp con ubicación en tiempo real durante tu primer mes.",
       "Descargas tu reporte quincenal en PDF, CSV o JSON listo para tu contador y tu bitácora LFT.",
     ],
-    condiciones: `Incluye hasta ${planLitePromo.empleadosMaxBase} empleados en una sucursal. Si decides continuar, a partir del día 31 se aplica la tarifa normal de $${planLitePromo.precioMensualMxn} MXN/mes. Sin plazos forzosos: cancelas cuando quieras.`,
-    cta: "Empezar mis 30 días gratis",
+    condiciones: `Incluye hasta ${planLitePromo.empleadosMaxBase} empleados en una sucursal. Si decides continuar, a partir del segundo mes se aplica la tarifa normal de $${planLitePromo.precioMensualMxn} MXN/mes. Sin plazos forzosos: cancelas cuando quieras.`,
+    cta: "Empezar mi primer mes gratis",
   },
   precioLite: {
     ahora: "$0 MXN el primer mes",
-    luego: `luego $${planLitePromo.precioMensualMxn} MXN/mes · promo enero 2027`,
-    completa: `$0 MXN el primer mes (luego $${planLitePromo.precioMensualMxn} MXN/mes · promo enero 2027)`,
+    luego: `luego $${planLitePromo.precioMensualMxn} MXN/mes`,
+    completa: `$0 MXN el primer mes (luego $${planLitePromo.precioMensualMxn} MXN/mes)`,
   },
-  notaPricing: `Promo Arranque 2027 (solo enero): PeopleCheck Lite sin costo los primeros 30 días (hasta ${planLitePromo.empleadosMaxBase} empleados en una sucursal) registrando método de pago; a partir del día 31 se aplica la tarifa normal de $${planLitePromo.precioMensualMxn} MXN/mes. Sin plazos forzosos: cancelas cuando quieras.`,
+  notaPricing: `Promoción permanente: PeopleCheck Lite sin costo el primer mes (hasta ${planLitePromo.empleadosMaxBase} empleados en una sucursal) registrando método de pago; a partir del segundo mes se aplica la tarifa normal de $${planLitePromo.precioMensualMxn} MXN/mes. Sin plazos forzosos: cancelas cuando quieras.`,
 } as const
 
 /**
@@ -169,17 +168,17 @@ export const PROMO_ENERO_2027 = {
  * un precio, la promo o el umbral del beacon, ambos textos se mueven juntos.
  */
 export const NOTAS_PRECIOS_PEOPLECHECK = [
-  ...(PROMO_ENERO_2027.activa ? [PROMO_ENERO_2027.notaPricing] : []),
+  ...(PROMO_PRIMER_MES.activa ? [PROMO_PRIMER_MES.notaPricing] : []),
   "Precios en pesos mexicanos (MXN), facturados por mes.",
   "Ambos planes incluyen hasta 10 empleados; el empleado adicional se suma al precio base del plan.",
   "Lite no requiere hardware: tu equipo registra entrada y salida desde WhatsApp.",
   `El Teltonika EYE Beacon va incluido sin costo en planes anuales o equipos de ${BEACON_INCLUIDO_DESDE}+ empleados; en planes menores se adquiere con pago único.`,
 ] as const
 
-/** ¿La promo enero 2027 aplica a un equipo de Lite de este tamaño? */
+/** ¿La promo permanente (primer mes gratis) aplica a un equipo de este tamaño? */
 export function promoAplicaLite(empleados: number): boolean {
   return (
-    PROMO_ENERO_2027.activa &&
+    PROMO_PRIMER_MES.activa &&
     Number.isFinite(empleados) &&
     empleados >= 1 &&
     empleados <= planLitePromo.empleadosMaxBase
@@ -191,7 +190,7 @@ export function promoAplicaLite(empleados: number): boolean {
  * configurado; si no (fail-closed), el bloque de la promoción en /lite.
  */
 export function promoHref(waUrl: string | null): string {
-  return waUrl ?? `/lite#${PROMO_ENERO_2027.ancla}`
+  return waUrl ?? `/lite#${PROMO_PRIMER_MES.ancla}`
 }
 
 /**
@@ -224,9 +223,9 @@ export function salesWaUrlConNumero(numero: string, texto: string): string | nul
   return `https://wa.me/${digitos}?text=${encodeURIComponent(texto)}`
 }
 
-/** Texto prellenado del CTA de ventas: durante la promo enero 2027 el de Lite pide los 30 días gratis. */
+/** Texto prellenado del CTA de ventas: con la promo activa el de Lite pide el primer mes gratis. */
 export function salesWaText(variante: "lite" | "pro"): string {
-  if (variante === "lite" && PROMO_ENERO_2027.activa) return SALES_WA_TEXT.promoLite
+  if (variante === "lite" && PROMO_PRIMER_MES.activa) return SALES_WA_TEXT.promoLite
   return SALES_WA_TEXT[variante]
 }
 
@@ -255,12 +254,12 @@ export function salesWaTextEquipo(
   const total = calcularMensualidadMxn(plan.id, n)
   if (
     plan.id === "lite" &&
-    PROMO_ENERO_2027.activa &&
+    PROMO_PRIMER_MES.activa &&
     n <= plan.empleadosMaxBase
   ) {
-    return `Hola, vi peoplecheck.app y quiero activar mis 30 días gratis de ${plan.nombre} para ${n} ${
+    return `Hola, vi peoplecheck.app y quiero activar mi primer mes gratis de ${plan.nombre} para ${n} ${
       n === 1 ? "empleado" : "empleados"
-    } (promo enero 2027).`
+    }.`
   }
   const accion = plan.id === "pro" ? "quiero información de" : "quiero activar"
   return `Hola, vi peoplecheck.app y ${accion} ${plan.nombre} para ${n} ${

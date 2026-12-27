@@ -7,7 +7,7 @@ import {
   CALCULADORA_EMPLEADOS_MAX,
   NOTAS_PRECIOS_PEOPLECHECK,
   PLANES_PEOPLECHECK,
-  PROMO_ENERO_2027,
+  PROMO_PRIMER_MES,
 } from "./peoplecheck-site"
 
 /*
@@ -126,7 +126,7 @@ export interface EstadoVigenciaPeopleCheck {
 export function datosConocimientoActuales(): DatosConocimientoPeopleCheck {
   return {
     planes: PLANES_PEOPLECHECK,
-    promo: PROMO_ENERO_2027,
+    promo: PROMO_PRIMER_MES,
     rutas: RUTAS_HOME,
     posts: BLOG_POSTS,
     beaconDesde: BEACON_INCLUIDO_DESDE,
@@ -250,7 +250,7 @@ export function construirConocimientoEstructurado(
       lineas.push(`- Condición publicada: ${bullet}`)
     }
     lineas.push(
-      `- Aplica a: PeopleCheck Lite, hasta ${promo.empleadosMax} empleados en una sucursal; ${promo.dias} días = ${promo.quincenas} quincenas.`
+      `- Aplica a: PeopleCheck Lite, hasta ${promo.empleadosMax} empleados en una sucursal; cubre el primer mes completo (${promo.dias} días).`
     )
     lineas.push(`- En /lite: ${promo.lite.titulo}`)
     lineas.push(`- Descripción: ${promo.lite.cuerpo}`)
@@ -622,7 +622,7 @@ const PATRONES_PROMO_NO_VIGENTE: RegExp[] = [
   /\b30\s+d[ií]as\s+(?:gratis|de\s+prueba|sin\s+costo)\b/gi,
   /\b(?:2|dos)\s+quincenas\b/gi,
   /\bpromo(?:ci[oó]n)?\s+(?:de\s+)?(?:enero|arranque)\b/gi,
-  /\bprimer\s+mes\s+(?:gratis|gratuito|sin\s+costo)\b/gi,
+  /\bprimer\s+mes\b[^.!?\n]{0,40}\b(?:gratis|gratuito|sin\s+costo)\b/gi,
   /\bgratis\s+(?:el\s+)?primer\s+mes\b/gi,
   /\bprueba\s+gratis\b/gi,
   /\bprueba\s+gratuita\b/gi,

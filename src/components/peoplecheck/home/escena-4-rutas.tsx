@@ -13,7 +13,7 @@ import {
   SCROLL_MT_CHROME,
 } from "@/components/peoplecheck/theme"
 import { RUTAS_HOME } from "@/lib/peoplecheck-home"
-import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 const ESTILO_RUTA = {
   lite: {
@@ -59,7 +59,7 @@ export function HomeEscena4Rutas() {
             const estilo = ESTILO_RUTA[ruta.id]
             const Icono = ICONO_RUTA[ruta.id]
             const esPromoLite =
-              ruta.id === "lite" && PROMO_ENERO_2027.activa
+              ruta.id === "lite" && PROMO_PRIMER_MES.activa
             return (
               <Link
                 key={ruta.id}
@@ -99,7 +99,7 @@ export function HomeEscena4Rutas() {
                       </span>
                     </p>
                     <p className="-mt-2 text-xs font-bold text-[#0C77AC] sm:text-sm">
-                      {PROMO_ENERO_2027.precioLite.luego}
+                      {PROMO_PRIMER_MES.precioLite.luego}
                     </p>
                   </>
                 ) : (

@@ -8,7 +8,7 @@ import {
   BEACON_INCLUIDO_DESDE,
   CALCULADORA_EMPLEADOS_MAX,
   PLANES_PEOPLECHECK,
-  PROMO_ENERO_2027,
+  PROMO_PRIMER_MES,
   beaconIncluido,
   calcularMensualidadMxn,
   promoAplicaLite,
@@ -71,7 +71,7 @@ function TarjetaResultado({
   const esPro = plan.id === "pro"
   const total = calcularMensualidadMxn(plan.id, empleados)
   const extra = Math.max(0, empleados - plan.empleadosMaxBase)
-  const promo = PROMO_ENERO_2027
+  const promo = PROMO_PRIMER_MES
   const promoAplica = !esPro && promoAplicaLite(empleados)
   const promoEnLite = promo.activa && !esPro
   const waUrl = salesWaUrlConNumero(
@@ -81,7 +81,7 @@ function TarjetaResultado({
   const etiquetaCta = esPro
     ? "Quiero información de Pro"
     : promoAplica
-      ? "Activar mis 30 días gratis"
+      ? "Activar mi primer mes gratis"
       : "Empezar con Lite"
   const claseCta = esPro
     ? "border border-[#4DB8E6] bg-white text-[#0C77AC] hover:bg-[#4DB8E6]/10"
@@ -138,7 +138,7 @@ function TarjetaResultado({
           </p>
           {promoEnLite ? (
             <p className="text-xs font-semibold text-[#0C77AC]">
-              Promo enero 2027: $0 el primer mes hasta {plan.empleadosMaxBase}{" "}
+              Primer mes gratis: $0 hasta {plan.empleadosMaxBase}{" "}
               empleados
             </p>
           ) : null}

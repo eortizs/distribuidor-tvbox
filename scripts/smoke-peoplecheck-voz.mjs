@@ -16,7 +16,10 @@
  * Realtime (~$0.08/min + tokens; una corrida completa cuesta ~$0.10-0.15).
  */
 import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
@@ -173,6 +176,59 @@ function esperarCierre(ws, timeoutMs = 10_000) {
   })
 }
 
+/**
+ * Voz sintética (PCM16 a 24 kHz) para hablar encima de una respuesta: se
+ * genera con ffmpeg + flite. Sin esa herramienta la fase de interrupción se
+ * omite (el resto del smoke sigue igual).
+ */
+function generarVozDePrueba() {
+  const archivo = path.join(
+    os.tmpdir(),
+    `peoplecheck-voz-smoke-${process.pid}.raw`
+  )
+  try {
+    execFileSync(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "flite=text='Hello, excuse me, I have another question about the prices':voice=slt",
+        "-ar",
+        "24000",
+        "-ac",
+        "1",
+        "-f",
+        "s16le",
+        archivo,
+      ],
+      { stdio: "ignore", timeout: 20_000 }
+    )
+    const buf = fs.readFileSync(archivo)
+    return buf.length > 4800 * 5 ? buf : null
+  } catch {
+    return null
+  } finally {
+    try {
+      fs.rmSync(archivo, { force: true })
+    } catch {
+      // nada
+    }
+  }
+}
+
+async function esperarCondicion(condicion, timeoutMs) {
+  const inicio = Date.now()
+  while (!condicion() && Date.now() - inicio < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  return condicion()
+}
+
 async function main() {
   if (!token) {
     throw new Error("Falta PEOPLECHECK_VOICE_PILOT_TOKEN en .env para el smoke.")
@@ -298,7 +354,114 @@ async function main() {
   await esperarCierre(sesion.ws)
   ok("cierre ordenado de la primera sesión")
 
-  // 5) Cierre por inactividad (otra IP para no chocar con el límite por IP)
+  // 5) Interrupción (barge-in): el usuario habla encima de una respuesta en
+  //    curso. El relay debe avisar al cliente y dejar de reenviar el audio de
+  //    la respuesta cancelada hasta que arranque la del turno hablado.
+  const vozPrueba = generarVozDePrueba()
+  if (!vozPrueba) {
+    console.log(
+      "SKIP  interrupción (ffmpeg con flite no disponible en esta máquina)"
+    )
+  } else {
+    const sesionInt = await conectar(`${ipBase}.3`)
+    await sesionInt.esperar(
+      (e) => e.type === "session.started",
+      20_000,
+      "session.started interrupción"
+    )
+    const trozo = Buffer.alloc(4800)
+    let hablando = false
+    let offset = 0
+    const bomba = setInterval(() => {
+      if (sesionInt.ws.readyState !== WebSocket.OPEN) return
+      let audio = trozo
+      if (hablando) {
+        if (offset + trozo.length > vozPrueba.length) {
+          hablando = false
+        } else {
+          audio = vozPrueba.subarray(offset, offset + trozo.length)
+          offset += trozo.length
+        }
+      }
+      sesionInt.ws.send(
+        JSON.stringify({
+          type: "session.input_audio.append",
+          audio: audio.toString("base64"),
+        })
+      )
+    }, 100)
+
+    await new Promise((r) => setTimeout(r, 900))
+    sesionInt.ws.send(
+      JSON.stringify({
+        type: "session.thinking.append",
+        content:
+          "El usuario dice: «Explícame con mucho detalle cómo funciona un reloj checador y qué exige la ley».",
+      })
+    )
+    assert.ok(
+      await esperarCondicion(
+        () => sesionInt.eventos.some((e) => e.type === "session.output_audio.delta"),
+        25_000
+      ),
+      "no llegó audio de la respuesta que se va a interrumpir"
+    )
+    // El usuario habla encima.
+    hablando = true
+    offset = 0
+    assert.ok(
+      await esperarCondicion(
+        () => sesionInt.eventos.some((e) => e.type === "voz.interrupcion"),
+        15_000
+      ),
+      "el relay no avisó la interrupción"
+    )
+    const idxInt = sesionInt.eventos.findIndex(
+      (e) => e.type === "voz.interrupcion"
+    )
+    const interrupcion = sesionInt.eventos[idxInt]
+    ok(
+      "interrupción avisada al cliente",
+      JSON.stringify({
+        motivo: interrupcion.motivo,
+        audio_ms: interrupcion.audio_ms,
+      })
+    )
+    const posteriores = sesionInt.eventos.slice(idxInt + 1)
+    const idxSiguiente = posteriores.findIndex(
+      (e) => e.type === "voz.respuesta_iniciada"
+    )
+    const ventana =
+      idxSiguiente === -1 ? posteriores : posteriores.slice(0, idxSiguiente)
+    assert.equal(
+      ventana.some((e) => e.type === "session.output_audio.delta"),
+      false,
+      "reenvió audio de la respuesta interrumpida"
+    )
+    ok("no se reenvía audio de la respuesta interrumpida")
+    assert.ok(
+      await esperarCondicion(
+        () =>
+          sesionInt.eventos
+            .slice(idxInt + 1)
+            .some((e) => e.type === "voz.respuesta_iniciada"),
+        20_000
+      ),
+      "no arrancó la respuesta del turno hablado"
+    )
+    ok("el turno hablado arranca una respuesta nueva")
+    clearInterval(bomba)
+    sesionInt.ws.send(JSON.stringify({ type: "session.close" }))
+    await sesionInt.esperar(
+      (e) => e.type === "voz.fin",
+      12_000,
+      "voz.fin interrupción"
+    )
+    await esperarCierre(sesionInt.ws)
+    ok("cierre ordenado de la sesión de interrupción")
+  }
+
+  // 6) Cierre por inactividad (otra IP para no chocar con el límite por IP)
   const sesionIdle = await conectar(`${ipBase}.2`)
   await sesionIdle.esperar((e) => e.type === "session.started", 20_000, "session.started idle")
   const avisoIdle = await sesionIdle.esperar(

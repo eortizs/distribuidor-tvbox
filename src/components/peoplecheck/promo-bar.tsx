@@ -1,17 +1,18 @@
 import Link from "next/link"
 import { ArrowRightIcon } from "lucide-react"
 
-import { PROMO_ENERO_2027, promoHref } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES, promoHref } from "@/lib/peoplecheck-site"
 
 /**
- * Barra promocional (announcement bar) de la promo enero 2027: ocupa la fila
- * superior del chrome fijo (h-12 = 48px) sobre el header en todo el sitio.
- * `waUrl` llega horneado del build (la env no existe en el bundle cliente); si
- * es null (fail-closed) el CTA lleva al bloque de la promo en /lite. El copy se
- * acorta por breakpoint para caber en 1–2 líneas dentro de la altura fija.
+ * Barra promocional (announcement bar) de la promoción permanente (primer mes
+ * gratis): ocupa la fila superior del chrome fijo (h-12 = 48px) sobre el
+ * header en todo el sitio. `waUrl` llega horneado del build (la env no existe
+ * en el bundle cliente); si es null (fail-closed) el CTA lleva al bloque de la
+ * promo en /lite. El copy se acorta por breakpoint para caber en 1–2 líneas
+ * dentro de la altura fija.
  */
 export function PromoBar({ waUrl }: { waUrl: string | null }) {
-  const promo = PROMO_ENERO_2027
+  const promo = PROMO_PRIMER_MES
   if (!promo.activa) return null
 
   const destino = promoHref(waUrl)

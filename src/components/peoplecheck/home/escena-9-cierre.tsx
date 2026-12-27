@@ -9,11 +9,11 @@ import {
   SCROLL_MT_CHROME,
 } from "@/components/peoplecheck/theme"
 import { RUTAS_HOME } from "@/lib/peoplecheck-home"
-import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 export function HomeEscena9Cierre({ waLite }: { waLite: string | null }) {
   const [lite, pro] = RUTAS_HOME
-  const promo = PROMO_ENERO_2027
+  const promo = PROMO_PRIMER_MES
   const promoActiva = promo.activa
   return (
     <section
@@ -28,7 +28,7 @@ export function HomeEscena9Cierre({ waLite }: { waLite: string | null }) {
         <h2 className={`${H2} text-white`}>Elige tu ruta y empieza hoy.</h2>
         {promoActiva ? (
           <p className="inline-flex items-center rounded-full border border-[#4DB8E6]/40 bg-[#4DB8E6]/10 px-3.5 py-1.5 text-xs font-bold uppercase tracking-widest text-[#4DB8E6] sm:text-sm">
-            Promo enero 2027 · 30 días gratis en Lite
+            Primer mes gratis en Lite
           </p>
         ) : null}
         <div

@@ -19,6 +19,8 @@ export interface TurnoVoz {
   id: string
   pregunta: string
   texto: string
+  /** true si el usuario interrumpió a Celeste antes de que terminara. */
+  interrumpido?: boolean
 }
 
 interface ConfigVoz {
@@ -37,11 +39,24 @@ interface SesionVozLocal {
   workletUrl?: string
   fuentes: Set<AudioBufferSourceNode>
   nextPlayTime: number
+  /** Cola de audio pendiente de programar en el grafo (lookahead corto). */
+  colaAudio: Float32Array<ArrayBuffer>[]
+  colaTimer: number | null
+  /** Diagnóstico de reproducción. */
+  audioDeltas: number
+  audioChars: number
+  primerAudioMs: number | null
+  errorAudio: string | null
   started: boolean
   activada: boolean
   detenida: boolean
   timerHabla: number | null
   timerTurno: number | null
+  /**
+   * true tras una interrupción: el audio y el texto que lleguen pertenecen a
+   * la respuesta cancelada y se descartan hasta que arranque la siguiente.
+   */
+  ignorarSalida: boolean
 }
 
 const CLAVE_TOKEN = "peoplecheck:voz-token"
@@ -159,6 +174,11 @@ function crearAudioContext(): AudioContext {
   const Ctor = Win.AudioContext ?? Win.webkitAudioContext
   if (!Ctor) throw new Error("sin_audio_context")
   try {
+    // Contexto a 24 kHz (el formato PCM16 de Celeste): el AudioWorklet de
+    // captura entrega el micrófono sin remuestreo y la reproducción usa los
+    // buffers tal cual. Un contexto a la frecuencia nativa del dispositivo
+    // (48 kHz en Android) dejó la captura muda en Android Chrome: la
+    // transcripción y la respuesta nunca llegaban.
     return new Ctor({ sampleRate: 24000, latencyHint: "interactive" })
   } catch {
     return new Ctor()
@@ -190,6 +210,11 @@ function limpiarAudioSesion(sesion: SesionVozLocal) {
     window.clearTimeout(sesion.timerTurno)
     sesion.timerTurno = null
   }
+  if (sesion.colaTimer !== null) {
+    window.clearInterval(sesion.colaTimer)
+    sesion.colaTimer = null
+  }
+  sesion.colaAudio = []
   try {
     sesion.sourceNode?.disconnect()
   } catch {
@@ -232,12 +257,175 @@ function limpiarAudioSesion(sesion: SesionVozLocal) {
     // nada
   }
   const audioCtx = sesion.audioCtx
+  sesion.audioCtx = null
   if (audioCtx) {
     try {
       void audioCtx.close().catch(() => undefined)
     } catch {
       // nada
     }
+  }
+}
+
+/* --------------------------- Reproducción de audio --------------------------- */
+
+/**
+ * Cola de reproducción con lookahead corto: los deltas grandes del modelo
+ * (hasta ~1 s de audio, enviados en ráfaga) se guardan en una cola JS y solo
+ * se programan en el grafo Web Audio ~0.9 s por delante de `currentTime`.
+ * Así el patrón de reproducción es idéntico al de un stream en tiempo real
+ * (tramos pequeños contiguos) en vez de decenas de buffers de 1 s agendados
+ * varios segundos en el futuro.
+ */
+const MARGEN_COLA_AUDIO_S = 0.9
+const TRAMO_REPRODUCCION_MUESTRAS = 2048
+const INTERVALO_BOMBEO_MS = 120
+
+function bombearAudioSesion(sesion: SesionVozLocal): void {
+  const audioCtx = sesion.audioCtx
+  if (!audioCtx || sesion.detenida) return
+  if (audioCtx.state !== "running") return
+  while (
+    sesion.colaAudio.length > 0 &&
+    sesion.nextPlayTime < audioCtx.currentTime + MARGEN_COLA_AUDIO_S
+  ) {
+    const cabeza = sesion.colaAudio[0]
+    const n = Math.min(cabeza.length, TRAMO_REPRODUCCION_MUESTRAS)
+    const trozo = n === cabeza.length ? cabeza : cabeza.slice(0, n)
+    if (n === cabeza.length) {
+      sesion.colaAudio.shift()
+    } else {
+      sesion.colaAudio[0] = cabeza.slice(n)
+    }
+    try {
+      const buffer = audioCtx.createBuffer(1, trozo.length, 24000)
+      buffer.copyToChannel(trozo, 0)
+      const fuente = audioCtx.createBufferSource()
+      fuente.buffer = buffer
+      fuente.connect(audioCtx.destination)
+      const inicio = Math.max(audioCtx.currentTime, sesion.nextPlayTime)
+      fuente.start(inicio)
+      sesion.nextPlayTime = inicio + buffer.duration
+      sesion.fuentes.add(fuente)
+      fuente.onended = () => {
+        sesion.fuentes.delete(fuente)
+      }
+    } catch (error) {
+      sesion.errorAudio =
+        error instanceof Error ? error.message : String(error)
+      return
+    }
+  }
+  if (sesion.colaAudio.length > 0) {
+    if (sesion.colaTimer === null) {
+      sesion.colaTimer = window.setInterval(() => {
+        if (sesion.detenida || sesion.colaAudio.length === 0) {
+          if (sesion.colaTimer !== null) {
+            window.clearInterval(sesion.colaTimer)
+            sesion.colaTimer = null
+          }
+          return
+        }
+        const ctx = sesion.audioCtx
+        if (ctx && ctx.state !== "running") {
+          void ctx.resume().catch(() => undefined)
+        }
+        bombearAudioSesion(sesion)
+      }, INTERVALO_BOMBEO_MS)
+    }
+  } else if (sesion.colaTimer !== null) {
+    window.clearInterval(sesion.colaTimer)
+    sesion.colaTimer = null
+  }
+}
+
+/** Decodifica un delta base64 (PCM16 a 24 kHz) y lo encola. Devuelve el pico. */
+function encolarAudioSesion(
+  sesion: SesionVozLocal,
+  base64: string
+): number {
+  try {
+    const binario = atob(base64)
+    if (!binario.length) return 0
+    const bytes = new Uint8Array(binario.length)
+    for (let i = 0; i < binario.length; i++) {
+      bytes[i] = binario.charCodeAt(i)
+    }
+    const muestras = Math.floor(bytes.length / 2)
+    if (muestras < 1) return 0
+    const pcm = new Int16Array(bytes.buffer, 0, muestras)
+    const floats = new Float32Array(muestras)
+    let pico = 0
+    for (let i = 0; i < muestras; i++) {
+      const v = pcm[i]
+      const abs = v < 0 ? -v : v
+      if (abs > pico) pico = abs
+      floats[i] = v / 32768
+    }
+    sesion.colaAudio.push(floats)
+    sesion.audioDeltas += 1
+    sesion.audioChars += base64.length
+    bombearAudioSesion(sesion)
+    return pico
+  } catch (error) {
+    sesion.errorAudio = error instanceof Error ? error.message : String(error)
+    return 0
+  }
+}
+
+/**
+ * Corte inmediato de la reproducción (barge-in): detiene las fuentes ya
+ * programadas en el grafo, vacía la cola JS y reinicia el reloj de
+ * programación. Sin esto el audio recibido en ráfagas (varios segundos) sigue
+ * sonando aunque el usuario ya esté hablando encima.
+ */
+function detenerReproduccion(sesion: SesionVozLocal): void {
+  for (const fuente of sesion.fuentes) {
+    try {
+      fuente.stop()
+    } catch {
+      // la fuente ya terminó
+    }
+  }
+  sesion.fuentes.clear()
+  sesion.colaAudio = []
+  sesion.nextPlayTime = 0
+  if (sesion.colaTimer !== null) {
+    window.clearInterval(sesion.colaTimer)
+    sesion.colaTimer = null
+  }
+  if (sesion.timerHabla !== null) {
+    window.clearTimeout(sesion.timerHabla)
+    sesion.timerHabla = null
+  }
+  if (sesion.timerTurno !== null) {
+    window.clearTimeout(sesion.timerTurno)
+    sesion.timerTurno = null
+  }
+}
+
+/** Segundos de audio pendientes (ya programados + en cola JS). */
+function restanteAudioSesion(sesion: SesionVozLocal): number {
+  const ctx = sesion.audioCtx
+  let enCola = 0
+  for (const tramo of sesion.colaAudio) enCola += tramo.length
+  enCola /= 24000
+  if (!ctx) return enCola
+  return Math.max(0, sesion.nextPlayTime - ctx.currentTime) + enCola
+}
+
+/** Diagnóstico best-effort hacia el relay (queda en su log, sin datos personales). */
+function enviarDiag(
+  sesion: SesionVozLocal,
+  nombre: string,
+  datos: Record<string, string | number | boolean> = {}
+): void {
+  try {
+    if (sesion.ws.readyState === WebSocket.OPEN) {
+      sesion.ws.send(JSON.stringify({ type: "session.diag", nombre, datos }))
+    }
+  } catch {
+    // nunca rompe la conversación
   }
 }
 
@@ -254,9 +442,12 @@ export interface UseVozCeleste {
   respuestaVoz: string
   errorVoz: string | null
   avisoVoz: string | null
+  /** true si el navegador dejó el AudioContext suspendido (sin sonido). */
+  audioBloqueado: boolean
   iniciar: () => Promise<void>
   precalentar: () => void
   detener: () => void
+  reanudarAudio: () => void
   limpiarAvisos: () => void
 }
 
@@ -272,6 +463,7 @@ export function useVozCeleste({
   const [respuestaVoz, setRespuestaVoz] = useState("")
   const [errorVoz, setErrorVoz] = useState<string | null>(null)
   const [avisoVoz, setAvisoVoz] = useState<string | null>(null)
+  const [audioBloqueado, setAudioBloqueado] = useState(false)
 
   const sesionRef = useRef<SesionVozLocal | null>(null)
   const intentoRef = useRef(0)
@@ -280,6 +472,7 @@ export function useVozCeleste({
   const respuestaRef = useRef("")
   const bloqueoPrecalentamientoHastaRef = useRef(0)
   const activandoRef = useRef(false)
+  const audioBloqueadoRef = useRef(false)
 
   const disponible =
     Boolean(config?.enabled) && (!config?.requiereToken || Boolean(token))
@@ -369,66 +562,40 @@ export function useVozCeleste({
     }
   }, [])
 
-  const reproducirAudio = useCallback((sesion: SesionVozLocal, base64: string): boolean => {
-    const audioCtx = sesion.audioCtx
-    if (!audioCtx) return false
-    try {
-      const binario = atob(base64)
-      if (!binario.length) return false
-      const bytes = new Uint8Array(binario.length)
-      for (let i = 0; i < binario.length; i++) {
-        bytes[i] = binario.charCodeAt(i)
+  const finalizarTurnoVoz = useCallback(
+    (
+      sesion: SesionVozLocal | null,
+      opciones: { interrumpido?: boolean } = {}
+    ) => {
+      if (sesion && sesion.timerTurno !== null) {
+        window.clearTimeout(sesion.timerTurno)
+        sesion.timerTurno = null
       }
-      const muestras = Math.floor(bytes.length / 2)
-      if (muestras < 1) return false
-      const pcm = new Int16Array(bytes.buffer, 0, muestras)
-      const floats = new Float32Array(muestras)
-      let pico = 0
-      for (let i = 0; i < muestras; i++) {
-        const v = pcm[i]
-        const abs = v < 0 ? -v : v
-        if (abs > pico) pico = abs
-        floats[i] = v / 32768
+      const texto = respuestaRef.current.trim()
+      if (!texto) return
+      if (sesion) {
+        enviarDiag(sesion, "fin_turno", {
+          deltas: sesion.audioDeltas,
+          chars: sesion.audioChars,
+          estado: sesion.audioCtx?.state ?? "sin_ctx",
+          bloqueado: audioBloqueadoRef.current,
+          interrumpido: opciones.interrumpido === true,
+        })
       }
-      const buffer = audioCtx.createBuffer(1, muestras, 24000)
-      buffer.copyToChannel(floats, 0)
-      const fuente = audioCtx.createBufferSource()
-      fuente.buffer = buffer
-      fuente.connect(audioCtx.destination)
-      const inicio = Math.max(audioCtx.currentTime, sesion.nextPlayTime)
-      fuente.start(inicio)
-      sesion.nextPlayTime = inicio + buffer.duration
-      sesion.fuentes.add(fuente)
-      fuente.onended = () => {
-        sesion.fuentes.delete(fuente)
-      }
-      // GPT-Live emite audio continuo (incluido silencio): solo marcamos
-      // «hablando» cuando el chunk tiene señal audible.
-      return pico > 30
-    } catch {
-      // Un chunk inválido no corta la conversación.
-      return false
-    }
-  }, [])
-
-  const finalizarTurnoVoz = useCallback((sesion: SesionVozLocal | null) => {
-    if (sesion && sesion.timerTurno !== null) {
-      window.clearTimeout(sesion.timerTurno)
-      sesion.timerTurno = null
-    }
-    const texto = respuestaRef.current.trim()
-    if (!texto) return
-    const pregunta = transcripcionRef.current.trim()
-    respuestaRef.current = ""
-    transcripcionRef.current = ""
-    setRespuestaVoz("")
-    setTranscripcion("")
-    onTurnoRef.current({
-      id: `turno-${Date.now()}`,
-      pregunta,
-      texto,
-    })
-  }, [])
+      const pregunta = transcripcionRef.current.trim()
+      respuestaRef.current = ""
+      transcripcionRef.current = ""
+      setRespuestaVoz("")
+      setTranscripcion("")
+      onTurnoRef.current({
+        id: `turno-${Date.now()}`,
+        pregunta,
+        texto,
+        interrumpido: opciones.interrumpido === true ? true : undefined,
+      })
+    },
+    []
+  )
 
   const programarFinHabla = useCallback(
     (sesion: SesionVozLocal) => {
@@ -436,11 +603,9 @@ export function useVozCeleste({
       if (sesion.timerHabla !== null) {
         window.clearTimeout(sesion.timerHabla)
       }
-      const msCola = Math.max(
-        0,
-        (sesion.nextPlayTime - sesion.audioCtx.currentTime) * 1000
-      )
-      const espera = Math.min(7000, Math.max(2600, msCola + 900))
+      // Espera a que termine el audio pendiente (programado + cola JS).
+      const msCola = restanteAudioSesion(sesion) * 1000
+      const espera = Math.min(20000, Math.max(2600, msCola + 900))
       sesion.timerHabla = window.setTimeout(() => {
         sesion.timerHabla = null
         if (sesionRef.current !== sesion || sesion.detenida) return
@@ -466,12 +631,15 @@ export function useVozCeleste({
       if (sesion.timerTurno !== null) {
         window.clearTimeout(sesion.timerTurno)
       }
-      // Respaldo si no llegara audio con señal: cierra tras 6 s sin texto.
+      // Respaldo si no llegara audio con señal: cierra cuando termina el audio
+      // en cola (o tras 6 s sin texto si no hubo audio).
+      const msCola = restanteAudioSesion(sesion) * 1000
+      const espera = Math.min(20000, Math.max(6000, msCola + 1200))
       sesion.timerTurno = window.setTimeout(() => {
         sesion.timerTurno = null
         if (sesionRef.current !== sesion || sesion.detenida) return
         finalizarTurnoVoz(sesion)
-      }, 6000)
+      }, espera)
     },
     [finalizarTurnoVoz]
   )
@@ -590,6 +758,30 @@ export function useVozCeleste({
         }
         return
       }
+      if (tipo === "voz.interrupcion") {
+        // El usuario habló encima de Celeste: se corta el audio de inmediato y
+        // se publica lo que alcanzó a decir.
+        const audioMs = typeof evento.audio_ms === "number" ? evento.audio_ms : 0
+        const texto = respuestaRef.current.trim()
+        detenerReproduccion(sesion)
+        sesion.ignorarSalida = true
+        enviarDiag(sesion, "interrupcion", {
+          audio_ms: audioMs,
+          chars: texto.length,
+        })
+        if (texto) {
+          finalizarTurnoVoz(sesion, { interrumpido: true })
+        } else {
+          respuestaRef.current = ""
+          setRespuestaVoz("")
+        }
+        setEstado("escuchando")
+        return
+      }
+      if (tipo === "voz.respuesta_iniciada") {
+        sesion.ignorarSalida = false
+        return
+      }
       if (tipo === "session.input_transcript.delta") {
         const delta = typeof evento.delta === "string" ? evento.delta : ""
         if (delta) {
@@ -602,6 +794,7 @@ export function useVozCeleste({
         return
       }
       if (tipo === "session.output_transcript.delta") {
+        if (sesion.ignorarSalida) return
         const delta = typeof evento.delta === "string" ? evento.delta : ""
         if (delta) {
           respuestaRef.current = (respuestaRef.current + delta).slice(-4000)
@@ -611,10 +804,43 @@ export function useVozCeleste({
         return
       }
       if (tipo === "session.output_audio.delta") {
+        if (sesion.ignorarSalida) return
         const delta = typeof evento.delta === "string" ? evento.delta : ""
         if (delta) {
-          const conSenal = reproducirAudio(sesion, delta)
-          if (conSenal) {
+          const ctx = sesion.audioCtx
+          if (ctx && ctx.state !== "running") {
+            // El navegador dejó el AudioContext suspendido (autoplay móvil):
+            // se reintenta reanudar y se avisa en la UI para otro toque.
+            void ctx.resume().catch(() => undefined)
+            if (!audioBloqueadoRef.current) {
+              audioBloqueadoRef.current = true
+              setAudioBloqueado(true)
+              enviarDiag(sesion, "audio_bloqueado", { estado: ctx.state })
+            }
+          } else if (ctx && audioBloqueadoRef.current) {
+            audioBloqueadoRef.current = false
+            setAudioBloqueado(false)
+          }
+          const primerAudio = sesion.primerAudioMs === null
+          if (primerAudio) sesion.primerAudioMs = Date.now()
+          const pico = encolarAudioSesion(sesion, delta)
+          if (primerAudio) {
+            enviarDiag(sesion, "primer_audio", {
+              estado: ctx?.state ?? "sin_ctx",
+              sr: ctx?.sampleRate ?? 0,
+              pico,
+              chars: delta.length,
+            })
+          }
+          if (sesion.errorAudio) {
+            const mensaje = sesion.errorAudio
+            sesion.errorAudio = null
+            enviarDiag(sesion, "error_audio", {
+              mensaje,
+              estado: ctx?.state ?? "sin_ctx",
+            })
+          }
+          if (pico > 30) {
             setEstado("hablando")
             programarFinHabla(sesion)
           }
@@ -667,7 +893,6 @@ export function useVozCeleste({
       finalizarTurnoVoz,
       programarFinHabla,
       programarFinTurno,
-      reproducirAudio,
     ]
   )
 
@@ -708,11 +933,18 @@ export function useVozCeleste({
         audioCtx: null,
         fuentes: new Set(),
         nextPlayTime: 0,
+        colaAudio: [],
+        colaTimer: null,
+        audioDeltas: 0,
+        audioChars: 0,
+        primerAudioMs: null,
+        errorAudio: null,
         started: false,
         activada: !precalentada,
         detenida: false,
         timerHabla: null,
         timerTurno: null,
+        ignorarSalida: false,
       }
       sesionRef.current = sesion
       ws.onmessage = (evento: MessageEvent) => {
@@ -841,6 +1073,29 @@ export function useVozCeleste({
         activandoRef.current = false
         return
       }
+      audioCtx.onstatechange = () => {
+        if (
+          audioCtx &&
+          audioCtx.state === "running" &&
+          audioBloqueadoRef.current
+        ) {
+          audioBloqueadoRef.current = false
+          setAudioBloqueado(false)
+        }
+      }
+      if (audioCtx.state !== "running") {
+        audioBloqueadoRef.current = true
+        setAudioBloqueado(true)
+        if (sesion) {
+          enviarDiag(sesion, "audio_bloqueado", {
+            estado: audioCtx.state,
+            fase: "activacion",
+          })
+        }
+      } else if (audioBloqueadoRef.current) {
+        audioBloqueadoRef.current = false
+        setAudioBloqueado(false)
+      }
 
       // La sesión precalentada pudo morir mientras se concedía el micrófono.
       if (
@@ -865,6 +1120,12 @@ export function useVozCeleste({
       if (!sesion.activada) marcarSesionActivada(sesion)
       const sesionActiva = sesion
       adjuntarCapturaAudio(sesionActiva, stream, audioCtx)
+      enviarDiag(sesionActiva, "activado", {
+        estado: audioCtx.state,
+        sr: audioCtx.sampleRate,
+        bloqueado: audioBloqueadoRef.current,
+        precalentada: Boolean(actual && actual === sesionActiva),
+      })
       await configurarCaptura(sesionActiva, (base64) => {
         if (sesionRef.current !== sesionActiva) return
         if (!sesionActiva.started || sesionActiva.detenida) return
@@ -894,12 +1155,16 @@ export function useVozCeleste({
       }
       const sesionActual = sesionRef.current
       if (sesionActual) {
+        const yaAdjunto = Boolean(audioCtx) && sesionActual.audioCtx === audioCtx
         sesionRef.current = null
         limpiarAudioSesion(sesionActual)
         try {
           sesionActual.ws.close()
         } catch {
           // nada
+        }
+        if (audioCtx && !yaAdjunto) {
+          void audioCtx.close().catch(() => undefined)
         }
       } else {
         stream?.getTracks().forEach((track) => track.stop())
@@ -1066,6 +1331,38 @@ export function useVozCeleste({
     setAvisoVoz(null)
   }, [])
 
+  const reanudarAudio = useCallback(() => {
+    const ctx = sesionRef.current?.audioCtx ?? null
+    if (!ctx) return
+    void ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === "running") {
+          audioBloqueadoRef.current = false
+          setAudioBloqueado(false)
+        }
+      })
+      .catch(() => undefined)
+  }, [])
+
+  // Cualquier toque en la pantalla con la voz activa reintenta reanudar el
+  // AudioContext si el navegador lo hubiera suspendido.
+  useEffect(() => {
+    if (!activa) return
+    const alTocar = () => {
+      const ctx = sesionRef.current?.audioCtx ?? null
+      if (ctx && ctx.state !== "running") {
+        void ctx.resume().catch(() => undefined)
+      }
+    }
+    window.addEventListener("pointerdown", alTocar, true)
+    window.addEventListener("touchstart", alTocar, true)
+    return () => {
+      window.removeEventListener("pointerdown", alTocar, true)
+      window.removeEventListener("touchstart", alTocar, true)
+    }
+  }, [activa])
+
   return {
     disponible,
     activa,
@@ -1074,9 +1371,11 @@ export function useVozCeleste({
     respuestaVoz,
     errorVoz,
     avisoVoz,
+    audioBloqueado,
     iniciar,
     precalentar,
     detener,
+    reanudarAudio,
     limpiarAvisos,
   }
 }

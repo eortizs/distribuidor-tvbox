@@ -1,4 +1,4 @@
-import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 export const OSCURO = "#13222C" // fondo de marca (cierre / contrastes)
 export const AZUL = "#4DB8E6" // acento: rellenos, píldoras, iconos, texto sobre OSCURO
@@ -30,7 +30,7 @@ export const SECCION = "relative w-full min-h-[100svh] py-16 md:py-24" // escena
  * del header (56px base / 64px desde sm). Sin promo quedan los offsets
  * históricos. Las clases se escriben literales para que Tailwind las genere.
  */
-const PROMO_BAR = PROMO_ENERO_2027.activa
+const PROMO_BAR = PROMO_PRIMER_MES.activa
 
 /** Top de las barras de progreso fijas: justo debajo de la barra + header. */
 export const CHROME_TOP = PROMO_BAR
@@ -42,7 +42,7 @@ export const CHROME_PT = PROMO_BAR
   ? "pt-[105px] sm:pt-[113px]"
   : "pt-14 sm:pt-16"
 
-/** Scroll margin de las anclas (#rutas, #calculadora, #promo-enero). */
+/** Scroll margin de las anclas (#rutas, #calculadora, #promo-primer-mes). */
 export const SCROLL_MT_CHROME = PROMO_BAR
   ? "scroll-mt-[105px] sm:scroll-mt-[113px]"
   : "scroll-mt-14 sm:scroll-mt-16"

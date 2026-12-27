@@ -2,14 +2,14 @@ import Link from "next/link"
 
 import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
 import { PromoBar } from "@/components/peoplecheck/promo-bar"
-import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 import { VersionSelector } from "./version-selector"
 
 /**
  * `waUrl` llega horneado del build (página de servidor): la env no existe en
- * el bundle cliente. `waPromo` es el enlace de la promo enero 2027 (Lite) para
- * la barra superior, también horneado en la RSC.
+ * el bundle cliente. `waPromo` es el enlace de la promoción permanente (Lite)
+ * para la barra superior, también horneado en la RSC.
  */
 export function SiteHeader({
   variante,
@@ -20,9 +20,9 @@ export function SiteHeader({
   waUrl: string | null
   waPromo: string | null
 }) {
-  const promoLite = PROMO_ENERO_2027.activa && variante === "lite"
+  const promoLite = PROMO_PRIMER_MES.activa && variante === "lite"
   const etiquetaLite = promoLite
-    ? "Activar 30 días gratis de PeopleCheck Lite"
+    ? "Activar el primer mes gratis de PeopleCheck Lite"
     : "Activar por $249/mes"
   return (
     <div className="fixed inset-x-0 top-0 z-50">
@@ -45,7 +45,7 @@ export function SiteHeader({
                   promoLite ? (
                     <>
                       <span className="md:hidden">Activar</span>
-                      <span className="hidden md:inline">Activar 30 días gratis</span>
+                      <span className="hidden md:inline">Activar el primer mes gratis</span>
                     </>
                   ) : (
                     <>

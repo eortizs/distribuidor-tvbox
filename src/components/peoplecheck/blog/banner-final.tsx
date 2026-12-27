@@ -1,7 +1,7 @@
 import Link from "next/link"
 
 import { PeopleCheckLogo } from "@/components/peoplecheck/logo"
-import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
+import { PROMO_PRIMER_MES } from "@/lib/peoplecheck-site"
 
 /**
  * Cierre de conversión del artículo: banner oscuro de marca con la oferta Lite
@@ -9,7 +9,7 @@ import { PROMO_ENERO_2027 } from "@/lib/peoplecheck-site"
  * primario abre WhatsApp; sin él (fail-closed) lleva a la landing de activación.
  */
 export function BannerFinal({ waUrl }: { waUrl: string | null }) {
-  const promo = PROMO_ENERO_2027
+  const promo = PROMO_PRIMER_MES
   return (
     <section className="bg-[#13222C] px-5 py-12 sm:py-16">
       <div className="mx-auto flex w-full max-w-2xl flex-col items-center gap-5 text-center">
@@ -37,10 +37,9 @@ export function BannerFinal({ waUrl }: { waUrl: string | null }) {
         <p className="max-w-md text-base leading-relaxed text-white/85">
           {promo.activa ? (
             <>
-              Opera todo enero sin costo: {promo.quincenas} quincenas completas
-              ({promo.dias} días) hasta {promo.empleadosMax} empleados, sin
-              plazos forzosos. Tu equipo registra entrada y salida desde
-              WhatsApp, con bitácoras listas para exhibir.
+              Opera tu primer mes sin costo: hasta {promo.empleadosMax}{" "}
+              empleados, sin plazos forzosos. Tu equipo registra entrada y
+              salida desde WhatsApp, con bitácoras listas para exhibir.
             </>
           ) : (
             <>

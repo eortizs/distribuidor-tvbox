@@ -13,6 +13,8 @@ import {
   calcularCostoUsd,
   claveDiaCdmx,
   construirSessionUpdate,
+  construirTruncate,
+  debeInterrumpir,
   esFlagActiva,
   tieneContenidoParaDelegar,
   huellaIp,
@@ -21,6 +23,7 @@ import {
   normalizarModeloVoz,
   origenPermitido,
   origenesPermitidos,
+  segundosAudioBase64,
   tokensIguales,
   validarMensajeCliente,
   palabrasDeContenido,
@@ -246,6 +249,23 @@ function crearServidor() {
     return bucket.count <= MAX_CONEXIONES_POR_MINUTO
   }
 
+  // Pico (amplitud máxima PCM16) de un chunk del micrófono en base64.
+  function picoPcm16Base64(b64) {
+    try {
+      const buf = Buffer.from(b64, "base64")
+      const n = Math.floor(buf.length / 2)
+      let pico = 0
+      for (let i = 0; i < n; i++) {
+        const v = buf.readInt16LE(i * 2)
+        const a = v < 0 ? -v : v
+        if (a > pico) pico = a
+      }
+      return pico
+    } catch {
+      return -1
+    }
+  }
+
   class SesionVoz {
     constructor({ cliente, ip, config: sesionConfig, precalentamiento = false }) {
       this.cliente = cliente
@@ -267,6 +287,11 @@ function crearServidor() {
       this.upstreamSessionId = null
       this.timers = {}
       this.audioBytes = 0
+      // Diagnóstico del micrófono del cliente: pico PCM16 observado en los
+      // chunks recibidos (para distinguir micrófono mudo vs audio con voz).
+      this.chunksEntrada = 0
+      this.picoEntrada = 0
+      this.picosMuestra = []
       this.delegaciones = 0
       this.errores = 0
       this.sinDelegacionTimer = null
@@ -289,6 +314,23 @@ function crearServidor() {
       // Llamadas de función pendientes de entregar (response_id → llamada).
       this.llamadasPendientes = new Map()
       this.turnoNuevoTrasLlamada = false
+      // `session.started` al cliente solo se emite cuando el upstream confirmó
+      // la configuración (`session.updated`): si el usuario habla antes, la
+      // sesión todavía tendría los valores por defecto (sin instrucciones, sin
+      // detección de turno). Respaldo: si `session.updated` no llega, se emite
+      // a los 6 s para no dejar al cliente colgado.
+      this.sesionLista = false
+      this.timerSesionLista = null
+      // Audio de la respuesta en curso (para detectar respuestas sin voz).
+      this.respuestaTextoChars = 0
+      this.respuestaAudioChars = 0
+      // Interrupción (barge-in): el usuario habla encima de Celeste.
+      this.respuestaActiva = false
+      this.itemAsistenteId = null
+      this.audioReenviadoSeg = 0
+      this.ultimoAudioMs = null
+      this.interrumpido = false
+      this.interrupcionEnviada = false
     }
 
     enviarCliente(evento) {
@@ -337,6 +379,68 @@ function crearServidor() {
           ? Math.max(0, this.activadaMs - this.inicioSesionMs)
           : null,
         transcurrido_ms: this.activadaMs - this.inicioMs,
+      })
+    }
+
+    /**
+     * El usuario empezó a hablar mientras Celeste respondía: se avisa al
+     * cliente para que corte la reproducción de inmediato y se trunca el item
+     * del asistente en el upstream, para que la memoria del modelo no conserve
+     * audio que el usuario nunca escuchó (el upstream cancela la respuesta pero
+     * NO trunca solo).
+     */
+    interrumpirRespuesta(motivo) {
+      const msDesdeUltimoAudio =
+        this.ultimoAudioMs === null ? null : Date.now() - this.ultimoAudioMs
+      if (
+        !debeInterrumpir({
+          respuestaActiva: this.respuestaActiva,
+          msDesdeUltimoAudio,
+          yaEnviada: this.interrupcionEnviada,
+        })
+      ) {
+        return false
+      }
+      this.interrupcionEnviada = true
+      this.interrumpido = true
+      const audioEndMs = Math.round(this.audioReenviadoSeg * 1000)
+      const truncate = construirTruncate({
+        itemId: this.itemAsistenteId,
+        audioEndMs,
+      })
+      if (!this.precargada) {
+        this.enviarCliente({
+          type: "voz.interrupcion",
+          motivo,
+          audio_ms: audioEndMs,
+        })
+      }
+      if (truncate) this.enviarUpstream(truncate)
+      logEvento("peoplecheck.voz_interrupcion", {
+        sesion: this.id,
+        motivo,
+        audio_ms: audioEndMs,
+        truncado: Boolean(truncate),
+      })
+      return true
+    }
+
+    // Avisa al navegador que la sesión upstream ya está CONFIGURADA
+    // (session.updated aplicado): a partir de aquí el micrófono puede hablar.
+    marcarSesionLista() {
+      if (this.sesionLista || this.finalizada) return
+      this.sesionLista = true
+      if (this.timerSesionLista) {
+        clearTimeout(this.timerSesionLista)
+        this.timerSesionLista = null
+      }
+      this.enviarCliente({
+        type: "session.started",
+        session: {
+          id: this.upstreamSessionId,
+          model: this.config.modelo,
+          voice: this.config.voiceId,
+        },
       })
     }
 
@@ -454,6 +558,12 @@ function crearServidor() {
       }
       if (mensaje.type === "session.input_audio.append") {
         this.activarSiPrecalentada()
+        this.chunksEntrada += 1
+        if (this.chunksEntrada <= 3 || this.chunksEntrada % 20 === 0) {
+          const pico = picoPcm16Base64(mensaje.audio)
+          if (this.picosMuestra.length < 6) this.picosMuestra.push(pico)
+          if (pico > this.picoEntrada) this.picoEntrada = pico
+        }
         const bytes = Math.floor((mensaje.audio.length * 3) / 4)
         this.audioBytes += bytes
         if (this.audioBytes > MAX_AUDIO_BYTES_POR_SESION) {
@@ -487,6 +597,15 @@ function crearServidor() {
       }
       if (mensaje.type === "session.close") {
         this.solicitarCierre("cliente")
+        return
+      }
+      if (mensaje.type === "session.diag") {
+        logEvento("peoplecheck.voz_diag_cliente", {
+          sesion: this.id,
+          nombre: mensaje.nombre,
+          ...mensaje.datos,
+        })
+        return
       }
     }
 
@@ -507,14 +626,16 @@ function crearServidor() {
           this.ultimaActividadMs = this.inicioSesionMs
           this.upstreamSessionId =
             typeof evento.session?.id === "string" ? evento.session.id : null
-          this.enviarCliente({
-            type: "session.started",
-            session: {
-              id: this.upstreamSessionId,
-              model: this.config.modelo,
-              voice: this.config.voiceId,
-            },
-          })
+          // `session.started` NO se emite aquí: primero debe llegar
+          // `session.updated` (configuración aplicada). Respaldo a los 6 s.
+          if (this.timerSesionLista) clearTimeout(this.timerSesionLista)
+          this.timerSesionLista = setTimeout(() => {
+            this.timerSesionLista = null
+            this.marcarSesionLista()
+          }, 6000)
+          if (typeof this.timerSesionLista?.unref === "function") {
+            this.timerSesionLista.unref()
+          }
           this.iniciarTemporizadores()
           logEvento("peoplecheck.voz_sesion", {
             fase: "inicio",
@@ -550,6 +671,15 @@ function crearServidor() {
         case "input_audio_buffer.speech_started":
         case "input_audio_buffer.committed": {
           this.marcarActividad()
+          if (evento.type === "input_audio_buffer.speech_started") {
+            logEvento("peoplecheck.voz_habla_detectada", {
+              sesion: this.id,
+              chunks_entrada: this.chunksEntrada,
+              pico_entrada: this.picoEntrada,
+            })
+            // Barge-in: si Celeste está hablando, se corta de inmediato.
+            this.interrumpirRespuesta("habla_usuario")
+          }
           // El usuario empezó (o cerró) un turno nuevo mientras una llamada
           // de función corre: la continuación con response.create se salta
           // para no hablar encima del turno nuevo.
@@ -558,6 +688,24 @@ function crearServidor() {
         }
         case "response.created": {
           this.marcarActividad()
+          this.respuestaTextoChars = 0
+          this.respuestaAudioChars = 0
+          this.respuestaActiva = true
+          this.interrumpido = false
+          this.interrupcionEnviada = false
+          this.itemAsistenteId = null
+          this.audioReenviadoSeg = 0
+          if (!this.precargada) {
+            // El cliente vuelve a aceptar audio de salida tras una interrupción.
+            this.enviarCliente({ type: "voz.respuesta_iniciada" })
+          }
+          return
+        }
+        case "response.output_item.added": {
+          const item = evento.item
+          if (item?.role === "assistant" && typeof item.id === "string") {
+            this.itemAsistenteId = item.id
+          }
           return
         }
         case "response.function_call_arguments.done": {
@@ -586,9 +734,23 @@ function crearServidor() {
         }
         case "response.done": {
           this.marcarActividad()
+          this.respuestaActiva = false
           const responseId =
             typeof evento.response?.id === "string" ? evento.response.id : null
           const status = evento.response?.status
+          // Vigilancia "siempre con voz": si una respuesta completada trajo
+          // texto y CERO audio, queda constancia en el log para diagnóstico.
+          if (
+            status === "completed" &&
+            !this.interrumpido &&
+            this.respuestaTextoChars > 0 &&
+            this.respuestaAudioChars === 0
+          ) {
+            logEvento("peoplecheck.voz_respuesta_sin_audio", {
+              sesion: this.id,
+              texto_chars: this.respuestaTextoChars,
+            })
+          }
           const llamada = responseId
             ? this.llamadasPendientes.get(responseId)
             : null
@@ -607,9 +769,13 @@ function crearServidor() {
         case "response.output_audio_transcript.delta":
         case "response.audio_transcript.delta": {
           if (this.precargada) return
+          // Respuesta interrumpida: su texto ya no se reenvía (el cliente
+          // publica lo que alcanzó a decir).
+          if (this.interrumpido) return
           this.marcarActividad()
           const delta = typeof evento.delta === "string" ? evento.delta : ""
           if (delta) {
+            this.respuestaTextoChars += delta.length
             this.enviarCliente({
               type: "session.output_transcript.delta",
               delta,
@@ -625,13 +791,25 @@ function crearServidor() {
           // como en GPT-Live), así que no cuentan como actividad: la
           // transcripción de salida sí la marca.
           if (this.precargada) return
+          // Respuesta interrumpida: el audio que siga llegando pertenece a la
+          // respuesta cancelada y el usuario ya no debe escucharlo.
+          if (this.interrumpido) return
           const delta = typeof evento.delta === "string" ? evento.delta : ""
           if (delta) {
+            this.respuestaAudioChars += delta.length
+            this.audioReenviadoSeg += segundosAudioBase64(delta)
+            this.ultimoAudioMs = Date.now()
             this.enviarCliente({
               type: "session.output_audio.delta",
               delta,
             })
           }
+          return
+        }
+        case "output_audio_buffer.cleared": {
+          // Respaldo: si el upstream cancela la respuesta y no alcanzó a
+          // llegarnos el `speech_started`, el cliente se entera igual.
+          this.interrumpirRespuesta("upstream_cancelo")
           return
         }
         case "openrouter.session.started": {
@@ -661,8 +839,13 @@ function crearServidor() {
         case "openrouter.keepalive":
         case "rate_limits.updated":
         case "conversation.created":
-        case "session.updated":
           return
+        case "session.updated": {
+          // Configuración de la sesión ya aplicada por el upstream.
+          logEvento("peoplecheck.voz_sesion_actualizada", { sesion: this.id })
+          this.marcarSesionLista()
+          return
+        }
         case "error": {
           const codigo = evento.error?.code ?? evento.code ?? "upstream_error"
           this.logError("upstream_evento_error", {
@@ -981,6 +1164,10 @@ function crearServidor() {
         clearTimeout(this.timers.cierre)
         delete this.timers.cierre
       }
+      if (this.timerSesionLista) {
+        clearTimeout(this.timerSesionLista)
+        this.timerSesionLista = null
+      }
       this.detenerTemporizadores()
       this.abortController.abort()
 
@@ -1058,6 +1245,9 @@ function crearServidor() {
         session_id_upstream: this.upstreamSessionId ?? undefined,
         delegaciones: this.delegaciones,
         audio_bytes: this.audioBytes,
+        chunks_entrada: this.chunksEntrada,
+        pico_entrada: this.picoEntrada,
+        picos_muestra: this.picosMuestra,
         errores: this.errores,
         precalentamiento: this.precalentamiento,
         precalentamiento_activado: this.activadaMs !== null,

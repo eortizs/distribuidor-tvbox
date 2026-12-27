@@ -2,13 +2,13 @@ import type { Metadata } from "next"
 import { LiteLanding } from "@/components/peoplecheck/lite-landing"
 import {
   peoplecheckBaseUrl,
-  PROMO_ENERO_2027,
+  PROMO_PRIMER_MES,
   salesWaUrl,
 } from "@/lib/peoplecheck-site"
 
 const TITLE = "PeopleCheck Lite — Tu reloj checador en WhatsApp"
-const DESCRIPTION = PROMO_ENERO_2027.activa
-  ? "Sistema de asistencia 100% en WhatsApp para equipos de 1 a 10 empleados. Promo enero 2027: prueba 30 días gratis (2 quincenas completas); después $249 pesos al mes."
+const DESCRIPTION = PROMO_PRIMER_MES.activa
+  ? "Sistema de asistencia 100% en WhatsApp para equipos de 1 a 10 empleados. Primer mes gratis; después $249 pesos al mes."
   : "Sistema de asistencia 100% en WhatsApp para equipos de 1 a 10 empleados. Cero cables, cero aparatos. $249 pesos al mes."
 
 export const metadata: Metadata = {

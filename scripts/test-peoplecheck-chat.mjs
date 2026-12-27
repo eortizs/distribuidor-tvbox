@@ -155,7 +155,7 @@ check("cambiar precio, promo o blog cambia el conocimiento y su huella", () => {
   assert.notEqual(cambiado.huella, base.huella)
   assert.ok(cambiado.texto.includes("$999 MXN/mes"))
   assert.ok(cambiado.texto.includes("NO hay ninguna promoción"))
-  assert.ok(!cambiado.texto.includes("30 días gratis en PeopleCheck Lite"))
+  assert.ok(!cambiado.texto.includes("Primer mes gratis en PeopleCheck Lite"))
   assert.ok(cambiado.texto.includes("Guía nueva de prueba"))
   const estado = construirEstadoVigencia(datos)
   assert.equal(estado.promoActiva, false)
@@ -342,6 +342,7 @@ check("rechaza promociones y $0 cuando NO hay promoción vigente", () => {
     "Tienes 30 días gratis en PeopleCheck Lite.",
     "Aprovecha la promo enero 2027 con 2 quincenas sin costo.",
     "El primer mes te cuesta $0 MXN el primer mes.",
+    "Tu primer mes es gratis en PeopleCheck Lite.",
     "Es una prueba gratis de dos quincenas.",
   ]) {
     const r = validarRespuestaVigente(texto, estadoSinPromo)

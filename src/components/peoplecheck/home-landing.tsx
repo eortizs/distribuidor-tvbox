@@ -8,7 +8,7 @@ import { HomeHeader } from "@/components/peoplecheck/home-header"
 import { SiteFooter } from "@/components/peoplecheck/site-footer"
 import { crearMotionMovilHome } from "@/components/peoplecheck/home/movil-motion"
 import { HomeEscena1Problema } from "@/components/peoplecheck/home/escena-1-problema"
-import { PromoEneroHome } from "@/components/peoplecheck/home/promo-enero-home"
+import { PromoPrimerMesHome } from "@/components/peoplecheck/home/promo-primer-mes-home"
 import { HomeEscena2Solucion } from "@/components/peoplecheck/home/escena-2-solucion"
 import { HomeEscena3ComoFunciona } from "@/components/peoplecheck/home/escena-3-como-funciona"
 import { HomeEscena4Rutas } from "@/components/peoplecheck/home/escena-4-rutas"
@@ -422,7 +422,7 @@ export function HomeLanding({
       <HomeHeader waPromo={waLite} />
       <main>
         <HomeEscena1Problema />
-        <PromoEneroHome waUrl={waLite} />
+        <PromoPrimerMesHome waUrl={waLite} />
         <HomeEscena2Solucion />
         <HomeEscena3ComoFunciona />
         <HomeEscena4Rutas />
